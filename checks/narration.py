@@ -54,8 +54,12 @@ def markdown_files() -> list[pathlib.Path]:
 
 EXEMPT = "narration: ok"
 
+# MCP protocol revisions are named by date; a revision name is an identifier,
+# not a timestamp on the comment, so it never counts as "dated".
+MCP_REVISIONS = r"(?:2024-11-05|2025-03-26|2025-06-18|2025-11-25|2026-07-28)"
+
 SIGNATURES = {
-    "dated": r"\b20\d\d-\d\d-\d\d\b",
+    "dated": rf"\b(?!{MCP_REVISIONS}\b)20\d\d-\d\d-\d\d\b",
     "prior state": r"\bused to\b|\bthere was an?\b|\bthis was\b|\bwas DELETED\b"
     r"|\bbefore this\b|\bpreviously\b|\bformerly\b|\boriginally\b",
     "discovery": r"\bturned out\b|\bwe tried\b|\bafter trying\b|\bfound by\b"
