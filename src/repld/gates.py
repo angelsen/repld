@@ -39,9 +39,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import IO, Literal
 
-from . import bg, ipc, tasks
+from . import bg, tasks
 from .channel import push_channel
-from .core_schemas import notification
 from .events import HumanPromptClosed, HumanPromptOpen, HumanPromptResponse, emit
 
 
@@ -90,9 +89,6 @@ _stdin_owned = False
 _YES = frozenset({"y", "yes", "1", "true"})
 _NO = frozenset({"n", "no", "0", "false"})
 
-# Elicitation requests in flight: request id -> (gate_id, the session asked).
-_elicit_pending: dict[str, tuple[str, ipc.Session]] = {}
-
 _PRIMITIVES = {
     str: "string",
     int: "integer",
@@ -106,7 +102,7 @@ _ANSWER = "answer"
 
 
 class GateDeclined(Exception):
-    """The human pressed Decline on an elicitation for a gate with no "no" answer."""
+    """The human pressed Decline on a dialog for a gate with no "no" answer."""
 
 
 async def ask(
@@ -337,7 +333,6 @@ async def _gate(
     # two silent endings it was: `timeout=` expiring, or the awaiting cell
     # being cancelled (`cancel`, or the loop watchdog).
     reason: Literal["timeout", "cancelled", "declined"] = "cancelled"
-    elicit_id: str | None = None
     # `kind` is part of this, not just pinnedness: the pill is a row of
     # buttons with no text input, so `_show_gate` renders confirm and
     # choose and returns without drawing anything for an ask. Deciding on
@@ -355,7 +350,6 @@ async def _gate(
         emit(HumanPromptOpen(gate_id, kind, prompt, options, schema))
         if on_open is not None:
             on_open(gate_id)
-        elicit_id = _send_elicitation(gate_id, prompt, schema, tab)
 
         # Route to pill UI if tab is pinned.
         if use_pill and tab is not None:
@@ -383,8 +377,6 @@ async def _gate(
         # the one that names the prompt nobody answered.
         raise TimeoutError(f"no response to {prompt!r} within {timeout}s") from None
     finally:
-        if elicit_id is not None:
-            _cancel_elicitation(elicit_id)
         with _gates_lock:
             gate = _gates.pop(gate_id, None)
         if gate is not None:
@@ -453,92 +445,6 @@ def _refresh_waiting(task_id: str | None) -> None:
             g.task_id == task_id and not g.future.done() for g in _gates.values()
         )
         tasks.set_gate_waiting(task_id, waiting)
-
-
-def _send_elicitation(gate_id: str, prompt: str, schema: dict, tab) -> str | None:
-    """Ask the origin session's client to put this gate in front of the human.
-
-    Returns the request id, or None when the origin cannot be elicited (no
-    session, no matching `elicitation` capability, a `bg` worker, a peer): such
-    a gate keeps the `awaiting_human` push as its only announcement.
-    """
-    session = tasks.current_origin()
-    request_id = f"repld-elicit-{gate_id}"
-    if session is None or not ipc.can_elicit(session):
-        return None
-    message = prompt
-    if tab is not None and getattr(tab, "_pinned", False):
-        message = f"{tab.url}\n{prompt}"
-    params = {"message": message, "requestedSchema": schema}
-    _elicit_pending[request_id] = (gate_id, session)
-    session.write(
-        {
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "method": "elicitation/create",
-            "params": params,
-        }
-    )
-    return request_id
-
-
-def _cancel_elicitation(request_id: str) -> None:
-    """Close the client's modal for a gate that ended; a no-op once it answered."""
-    pending = _elicit_pending.pop(request_id, None)
-    if pending is None:
-        return
-    pending[1].write(
-        notification(
-            "notifications/cancelled",
-            {"requestId": request_id, "reason": "gate closed"},
-        )
-    )
-
-
-def parse_elicit_result(
-    schema: dict, field: str | None, result: dict
-) -> tuple[Literal["accept", "decline", "cancel"], str | bool | dict | None]:
-    """Map an `elicitation/create` result to the action and gate value it means.
-
-    Content that does not fit `schema` reads as `cancel`: the gate stays open
-    for the other surfaces rather than taking a value nobody chose. A `field`
-    unwraps the one-field object a wrapper gate asked for.
-    """
-    action = result.get("action")
-    if action == "decline":
-        return "decline", None
-    if action != "accept":
-        return "cancel", None
-    try:
-        content = validate_form(result.get("content"), schema)
-    except ValueError, TypeError:
-        return "cancel", None
-    return "accept", content if field is None else content[field]
-
-
-def handle_elicit_result(
-    request_id: str, result: dict | None, error: dict | None
-) -> None:
-    """Apply the client's reply to an elicitation request; unknown ids are ignored.
-
-    Accept answers the gate. Decline is a "no": `False` for `confirm`, else
-    `GateDeclined` raised into the cell. Cancel or an error answers nothing.
-    """
-    pending = _elicit_pending.pop(request_id, None)
-    if pending is None or error is not None or result is None:
-        return
-    gate_id = pending[0]
-    with _gates_lock:
-        gate = _gates.get(gate_id)
-    if gate is None:
-        return
-    action, value = parse_elicit_result(gate.schema, gate.field, result)
-    if action == "accept":
-        resolve_gate(gate_id, value)
-    elif action == "decline" and gate.kind == "confirm":
-        resolve_gate(gate_id, False)
-    elif action == "decline":
-        _decline_gate(gate)
 
 
 def _decline_gate(gate: _Gate) -> None:

@@ -1216,3 +1216,19 @@ seat pid, park, outbox, successors, `say_goodbye`, the `initialize` state and
 "Key subsystems"), `help.py` still tells the model about the nudge and the channel push, and
 phase 20 still asserts the old `-p` and `--bg` behaviour: it was not run in part 1 and will
 fail as written.
+
+## Session 2b: the cutover, part 2
+
+2026-11-28, on `agent-cutover` from `ec4133c9`. Claude Code 2.1.332, Haiku 5.5. Commits 7 to
+10 of "Order for 2b", with commit 8 redefined by the owner.
+
+### Decided by the owner after part 1
+
+- **The idle-session gap after someone else restarts the kernel stays** (decision 7 of
+  Session 2a stands): the bridge does not register again when its held connection ends with
+  no request in hand.
+- **Code Mode is kept and supported properly**, not deleted: the owner will use it more.
+  Commit 8 is its rows and what they show is needed.
+- **The outbox stays** (`channel.push_owed`, `ipc.deliver`, `_owe`, `_drain_outbox`,
+  `_outbox`, `_Owed`, `expire_outbox`, `Post.QUEUED`): break 16 gave it a caller again. Park,
+  successors and rebind still go, and `_owe`'s walk of `_successors` with them.

@@ -3166,8 +3166,8 @@ def _no_display_delegates() -> None:
     )
 
 
-def _elicitation_pure() -> None:
-    """Form schemas, form answers and the mapping of an elicitation result."""
+def _form_schemas() -> None:
+    """Form schemas and form answers, bounds and enums included."""
     schema = gates.build_form_schema(
         {"env": ["a", "b"], "n": int, "x": float, "ok": bool}
     )
@@ -3202,9 +3202,6 @@ def _elicitation_pure() -> None:
             _raises(gates.parse_response, "form", text, None, schema), f"rejects {text}"
         )
 
-    def one(prop):
-        return gates._one_field(prop)
-
     bounded = gates.build_form_schema(
         {
             "n": {"type": "integer", "minimum": 1, "maximum": 5},
@@ -3227,48 +3224,6 @@ def _elicitation_pure() -> None:
             _raises(gates.parse_response, "form", bad, None, bounded),
             f"a bound or a value outside the enum refuses {bad}",
         )
-
-    confirm = one({"type": "boolean"})
-    pick = one({"type": "string", "enum": ["p", "q"]})
-    free = one({"type": "string"})
-
-    def parse(sch, result, field: str | None = "answer"):
-        return gates.parse_elicit_result(sch, field, result)
-
-    def accept(content):
-        return {"action": "accept", "content": content}
-
-    assert_eq(
-        parse(confirm, accept({"answer": True})), ("accept", True), "accept confirm"
-    )
-    assert_eq(parse(free, {"action": "decline"}), ("decline", None), "decline")
-    for result in (
-        {"action": "cancel"},
-        {"action": "accept"},
-        accept({"answer": "yes"}),
-        accept({"answer": 1}),
-        accept({"answer": True, "extra": 1}),
-    ):
-        assert_eq(parse(confirm, result)[0], "cancel", f"cancel for {result}")
-    assert_eq(
-        parse(pick, accept({"answer": "z"}))[0],
-        "cancel",
-        "an option the gate lacks is no answer",
-    )
-    assert_eq(
-        parse(free, accept({"answer": "anything"})),
-        ("accept", "anything"),
-        "optionless text takes any string",
-    )
-    assert_eq(
-        parse(schema, accept({"env": "q"}), None)[0],
-        "cancel",
-        "invalid form content is no answer",
-    )
-    whole = {"env": "a", "n": 2, "x": 1, "ok": False}
-    assert_eq(
-        parse(schema, accept(whole), None), ("accept", whole), "a form keeps its dict"
-    )
 
 
 def _nofile_limit() -> None:
@@ -3314,7 +3269,7 @@ def _nofile_limit() -> None:
 def phase_2_pure() -> None:
     _own_group_signal()
     _gate_coercion()
-    _elicitation_pure()
+    _form_schemas()
     _answer_split()
     _preview()
     _display_as_json()

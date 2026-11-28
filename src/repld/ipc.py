@@ -293,25 +293,6 @@ def _run_callbacks(callbacks: list[tuple[Callable[[bool], None], bool]]) -> None
             pass  # a broken callback must not break the flush
 
 
-def can_elicit(session: Session) -> bool:
-    """Whether a form-mode `elicitation/create` can reach a human via `session`."""
-    return session.elicit_form and _is_elicitable(session)
-
-
-def _is_elicitable(session: Session) -> bool:
-    """Whether `session` is a live client with a return path.
-
-    A `bg` worker's only return path is its one-way inbox, and a peer
-    connection is no client at all.
-    """
-    return (
-        session.initialized
-        and not session.closed
-        and not session.peer
-        and session.claude_session_kind != "bg"
-    )
-
-
 # ---------------------------------------------------------------------------
 # Session (one connection)
 # ---------------------------------------------------------------------------
@@ -355,8 +336,6 @@ class Session:
         self.claude_pid: int | None = None
         # `claude_pid` came from the bridge's say-so (`SUPERVISE_SEAT_PID`), not the process tree.
         self.claude_pid_claimed = False
-        # Whether the client's `initialize` declared form-mode elicitation.
-        self.elicit_form = False
         # Whether the bridge stamped `core_schemas.BRIDGE_CODE_MODE_KEY`: this
         # session's `exec` results are shaped for a script, not a reader.
         self.code_mode = False
