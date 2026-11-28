@@ -44,11 +44,6 @@ _SUBCOMMANDS = {
     ),
     "gate": ("gate_cmd", "run_gate", "list / answer pending human gates"),
     "tasks": ("tasks_cmd", "run_tasks", "in-flight tasks and active tickers"),
-    "rebind": (
-        "rebind_cmd",
-        "run_rebind",
-        "SessionStart hook: re-key this pane's connection after /clear or a resume",
-    ),
     "peer-pipe": (
         "peer_pipe_cmd",
         "run_peer_pipe",

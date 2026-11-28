@@ -1906,8 +1906,6 @@ Commands:
   repld gate answer ID VAL Answer one (the route for a headless kernel)
   repld tasks [--json]     In-flight defer() tasks and @every tickers
   repld tasks wait|cancel ID  Block on one task's result, or cancel it
-  repld rebind             SessionStart hook: re-key this pane's connection
-                           after --resume / /clear (reads the hook payload)
   repld bridge             Stdio MCP bridge (Claude Code spawns this)
   repld gist new NAME      Scaffold a tool gist in ./gists/NAME.py
   repld gist fetch URL     Download a GitHub gist into ./gists (--global)
@@ -2394,13 +2392,8 @@ current_session_id()
   exclude= take. None with nothing to attribute to: an ambient context
   (repld_init.py, an @every tick, a bare kernel REPL) or a connected
   client with no Claude Code identity.
-  The id is read once from CLAUDE_CODE_SESSION_ID at bridge start. A
-  `claude --resume`/`--continue` pane can carry a throwaway id there, and
-  nothing on the MCP wire names the resumed conversation, so a SessionStart
-  hook (source resume or clear) must re-key it: `repld rebind` does it from the
-  hook payload, or call ipc.rebind_claude_session(new_id, pid) directly; a push owed to
-  the id the pane's connection carried before is handed to new_id when
-  repld still has that id on record.
+  The id is read once from CLAUDE_CODE_SESSION_ID at bridge start, and a
+  push is written to that session's inbox socket, which outlives /clear.
 """,
     "peers": """\
 peers.list()                                  -> [{name, cwd, pid, socket_path, started_at, self}]

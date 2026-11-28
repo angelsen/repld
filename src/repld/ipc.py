@@ -19,7 +19,6 @@ import json
 import os
 import socket
 import struct
-import subprocess
 import sys
 import threading
 import time
@@ -27,18 +26,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-from .core_schemas import BRIDGE_GOODBYE_METHOD, BRIDGE_REBIND_METHOD, CHANNEL_METHOD
+from .core_schemas import BRIDGE_GOODBYE_METHOD, CHANNEL_METHOD
 from .core_schemas import error as _error
 from .core_schemas import notification as _notification
 from .state import read_lock
 
 Handler = Callable[[dict, "Session"], dict | None]
-# One `ps` snapshot: pid to (ppid, comm).
-type _PsTable = dict[int, tuple[int, str]]
-
-# How long a rebind that found no connection waits for its bridge to register.
-_PENDING_REBIND_TTL = 300.0
-_CLAUDE_IDS_MAX = 256
 _SUCCESSORS_MAX = 256
 
 
@@ -107,128 +100,6 @@ def _resolve_peer_pid(sock: socket.socket) -> int | None:
     return pid or None
 
 
-def _resolve_ancestry(pid: int, table: _PsTable | None = None) -> list[int]:
-    """`pid` and its ancestors, nearest first, via /proc (`table` on macOS); as far as they read.
-
-    With no `table` it forks `ps` for a snapshot of its own on macOS, so never call it that way under `sessions_lock`.
-    """
-    if sys.platform != "darwin":
-        return _walk_ancestry(pid, _read_parent_proc)
-    rows = table if table is not None else _read_ps_table()
-    return _walk_ancestry(pid, lambda p: rows[p][0] if p in rows else None)
-
-
-def _walk_ancestry(pid: int, parent_of: Callable[[int], int | None]) -> list[int]:
-    """`pid` and its ancestors, nearest first, as far as `parent_of` reads them."""
-    chain: list[int] = []
-    while pid > 1 and pid not in chain:
-        chain.append(pid)
-        parent = parent_of(pid)
-        if parent is None:
-            break
-        pid = parent
-    return chain
-
-
-def _bridge_chain(session: Session, table: _PsTable | None = None) -> list[int]:
-    """The bridge's ancestry, with a claimed `claude` pid appended when the tree does not show it."""
-    chain = (
-        _resolve_ancestry(session.peer_pid, table)
-        if session.peer_pid is not None
-        else []
-    )
-    if session.claude_pid_claimed and session.claude_pid not in chain:
-        assert session.claude_pid is not None
-        chain.append(session.claude_pid)
-    return chain
-
-
-def _caller_chain(
-    pid: int, seat_pid: int | None, table: _PsTable | None = None
-) -> list[int]:
-    """`pid`'s ancestry, plus the caller's claimed `claude` pid when the tree shows no `claude`."""
-    chain = _resolve_ancestry(pid, table)
-    if (
-        seat_pid is not None
-        and seat_pid not in chain
-        and not _find_claudes(chain, table)
-    ):
-        chain.append(seat_pid)
-    return chain
-
-
-def _is_claude_process(pid: int) -> bool:
-    """True if `pid` is a Claude Code process (`comm`'s basename is `claude`); False if unreadable."""
-    if sys.platform == "darwin":
-        return pid in _find_claudes([pid])
-    try:
-        return Path(f"/proc/{pid}/comm").read_text().strip() == "claude"
-    except OSError:
-        return False
-
-
-def _find_claudes(chain: list[int], table: _PsTable | None = None) -> set[int]:
-    """The pids of `chain` that are Claude Code processes, read from `table` on macOS (its own snapshot with none)."""
-    if sys.platform != "darwin":
-        return {p for p in chain if _is_claude_process(p)}
-    rows = table if table is not None else _read_ps_table()
-    return {p for p in chain if p in rows and os.path.basename(rows[p][1]) == "claude"}
-
-
-def _read_parent_proc(pid: int) -> int | None:
-    """`pid`'s parent from /proc; None if unreadable."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    # comm (field 2) may itself contain spaces and parens; split after the last ')'.
-    return int(stat.rsplit(")", 1)[1].split()[1])
-
-
-def _read_ps_table() -> _PsTable:
-    """Every process as `pid: (ppid, comm)` from one `ps`; empty when `ps` fails or times out.
-
-    `comm` is the path as invoked on macOS and may hold spaces, so it is the line's remainder;
-    `ww` keeps BSD `ps` from cutting a long path at the terminal width.
-    """
-    try:
-        out = subprocess.run(
-            ["/bin/ps", "-axwwo", "pid=,ppid=,comm="],
-            capture_output=True,
-            check=False,
-            text=True,
-            timeout=2,
-        )
-    except OSError, subprocess.TimeoutExpired:
-        return {}
-    if out.returncode != 0:
-        return {}
-    table: _PsTable = {}
-    for line in out.stdout.splitlines():
-        fields = line.split(None, 2)
-        if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():
-            table[int(fields[0])] = (int(fields[1]), fields[2].strip())
-    return table
-
-
-def _resolve_claude_pid(pid: int | None) -> int | None:
-    """The nearest `claude` process at or above `pid`, else None."""
-    if pid is None:
-        return None
-    table = _read_tree()
-    chain = _resolve_ancestry(pid, table)
-    claudes = _find_claudes(chain, table)
-    return next((p for p in chain if p in claudes), None)
-
-
-def _read_tree() -> _PsTable | None:
-    """The process tree for one whole call: a `ps` snapshot on macOS, None where /proc is read per pid.
-
-    Forks `ps` on macOS: never call it under `sessions_lock`.
-    """
-    return _read_ps_table() if sys.platform == "darwin" else None
-
-
 def _check_inbox_socket(path: object) -> str | None:
     """Validate a bridge-supplied inbox path.
 
@@ -257,20 +128,6 @@ class Post(enum.Enum):
     HELD = "held"        # parked: queued, not yet on the wire
     FAILED = "failed"    # connection closed, or the inbox write failed
     QUEUED = "queued"    # owed to its claude_session_id; no connection carries it yet
-
-
-class Rebind(NamedTuple):
-    """Result of `rebind_claude_session`: what was replaced and how many held pushes flushed."""
-
-    old_id: str | None
-    flushed: int  # parked or outbox pushes this rebind delivered to the successor
-
-
-class _PendingRebind(NamedTuple):
-    """An id a hook asked for before its pane's bridge had connected."""
-
-    new_id: str
-    until: float  # monotonic deadline
 
 
 class _Owed(NamedTuple):
@@ -320,22 +177,15 @@ class Session:
         self.parked_queue: list[_Owed] = []
         self._park_timer: threading.Timer | None = None
         self._closed = False
-        # Set by Server.register_claude_session once `initialize` carries the
-        # bridge-identity fields (core_schemas.BRIDGE_SESSION_ID_KEY etc.).
-        # None for a non-Claude-Code client or a bridge run by hand.
+        # Set by `Server.register_home`. None for a connection that never
+        # registered, or a bridge run outside Claude Code.
         self.claude_session_id: str | None = None
         self.claude_project_dir: str | None = None
         self.claude_session_kind: str | None = None
-        # Order in which connections took their id (`Server._bind_seq`), so a close restores the newest survivor.
-        self.claude_bind_seq = 0
         self.inbox_socket: str | None = None
         # Set by `Server.register_home`: the one connection a 2026-07-28 bridge
         # holds, which its per-request connections stand behind.
         self.registered = False
-        # The `claude` above the bridge, resolved at register (peer_pid alone is the bridge).
-        self.claude_pid: int | None = None
-        # `claude_pid` came from the bridge's say-so (`SUPERVISE_SEAT_PID`), not the process tree.
-        self.claude_pid_claimed = False
         # Whether the bridge stamped `core_schemas.BRIDGE_CODE_MODE_KEY`: this
         # session's `exec` results are shaped for a script, not a reader.
         self.code_mode = False
@@ -611,23 +461,14 @@ class Server:
         self._claude_sessions: dict[str, Session] = {}
         # Bridge pid -> the connection that bridge registered; same lock.
         self._homes: dict[int, Session] = {}
-        self._bind_seq = 0
         # claude_session_id -> pushes owed to whichever connection next
         # carries that id, oldest first. Same lock as `_claude_sessions`, so
         # a register and an enqueue cannot miss each other.
         self._outbox: dict[str, list[_Owed]] = {}
-        # pane `claude` pid -> id its bridge takes when it registers; same lock.
-        self._pending_rebinds: dict[int, _PendingRebind] = {}
         # replaced claude_session_id -> the id a rebind put in its place; same
         # lock. Acyclic: `_succeed` drops the new id's own entry. Bounded by
         # `_SUCCESSORS_MAX`.
         self._successors: dict[str, str] = {}
-        # (`claude` pid, session kind) -> (id its newest connection carries, the
-        # id before it); same lock. A `bg` agent's bridge under a pane's claude
-        # keeps its own entry. Read by a rebind whose matched connection already
-        # carries the new id and by the pending path (kind None); bounded by
-        # `_CLAUDE_IDS_MAX`.
-        self._claude_ids: dict[tuple[int, str | None], tuple[str, str | None]] = {}
         self._stop = False
         # Requests between "handler called" and "reply written", so `stop` can let a
         # reply the shutdown drain just unblocked (a cancelled peer call) reach the wire
@@ -757,220 +598,6 @@ class Server:
             home = self._homes.get(session.peer_pid) if session.peer_pid else None
         return session if home is None or home.closed else home
 
-    def register_claude_session(
-        self,
-        session: Session,
-        session_id: str,
-        project_dir: str | None,
-        session_kind: str | None = None,
-        inbox_socket: str | None = None,
-        seat_pid: object = None,
-    ) -> None:
-        """Bind a Claude Code session id to this connection.
-
-        Replaces any existing entry for the same id without unregistering
-        it first. A reconnecting bridge (kernel restart) presents the same
-        id on a fresh Session, and the old one is already gone or going.
-        Whatever the outbox holds for the id, or for the stale id a pending
-        rebind replaces, is delivered here.
-
-        A rebind that found no connection under this bridge's `claude`
-        (`rebind_claude_session`) wins over `session_id`, the stale id the
-        bridge stamps from its env, and the bridge is told to stamp it from now on.
-
-        `seat_pid` is the bridge's `SUPERVISE_SEAT_PID`: where the process tree
-        shows no `claude` above the bridge, it is taken as that `claude`,
-        claimed and not verified (`Session.claude_pid_claimed`).
-        """
-        # `_read_tree` first: on macOS it forks `ps`, and the pending id is popped, assigned and
-        # installed in one hold, so a rebind cannot land between them.
-        table = _read_tree()
-        chain = (
-            _resolve_ancestry(session.peer_pid, table)
-            if session.peer_pid is not None
-            else []
-        )
-        claudes = _find_claudes(chain, table)
-        claude_pid = next((p for p in chain if p in claudes), None)
-        claimed = False
-        if claude_pid is None and type(seat_pid) is int and seat_pid > 1:
-            claude_pid, claimed = seat_pid, True
-            if seat_pid not in chain:
-                chain.append(seat_pid)
-        session.claude_pid, session.claude_pid_claimed = claude_pid, claimed
-        session.inbox_socket = _check_inbox_socket(inbox_socket)
-        stale_id = session_id
-        with self.sessions_lock:
-            pending_id = self._pop_pending_rebind_locked(chain)
-            if pending_id is not None:
-                session_id = pending_id
-            session.claude_session_id = session_id
-            session.claude_project_dir = project_dir
-            session.claude_session_kind = session_kind
-            # A connection carrying the id itself ends any succession from it.
-            self._successors.pop(session_id, None)
-            holder = self._claude_sessions.get(session_id)
-            if (
-                holder is not None
-                and holder is not session
-                and holder in self.sessions
-                and not holder.closed
-            ):
-                sys.stderr.write(
-                    f"[repld] session id {session_id!r} taken by pid {session.peer_pid}"
-                    f" from live pid {holder.peer_pid}, which loses targeted pushes\n"
-                )
-            self._claude_sessions[session_id] = session
-            self._bind_seq += 1
-            session.claude_bind_seq = self._bind_seq
-            self._note_claude_id_locked(session, session_id)
-        if stale_id != session_id:
-            self._drain_outbox(stale_id, session)
-        self._drain_outbox(session_id, session)
-        if pending_id is not None:
-            session.post_channel(
-                _notification(BRIDGE_REBIND_METHOD, {"session_id": pending_id})
-            )
-
-    def rebind_claude_session(
-        self,
-        new_id: str,
-        pid: int,
-        old_id: str | None = None,
-        seat_pid: int | None = None,
-    ) -> Rebind:
-        """Re-register the Claude Code session sharing `pid`'s process tree under `new_id`.
-
-        `old_id` names the connection being replaced; it disambiguates a pid
-        whose nearest shared ancestor also carries a subagent's own connection.
-        It must still share `pid`'s tree, else LookupError.
-
-        `seat_pid` is the caller's own `SUPERVISE_SEAT_PID`: where `pid`'s tree
-        shows no `claude`, the walk continues at it, so a connection that
-        claimed it at register matches, and it ends the walk like a `claude`.
-
-        Returns the id it replaced and how many parked or outbox pushes the
-        rebind delivered to the successor (0 when nothing was held, or when the
-        park timeout had already delivered them). Raises LookupError on no
-        match and ValueError when two are equally close.
-
-        The match is the connected session whose bridge shares the nearest
-        ancestor with `pid`, the one closest to that ancestor if several do;
-        the walk never passes `pid`'s own `claude` process.
-
-        Pushes owed to the replaced id, now or later, go to `new_id`, also on
-        a refusal when a connection under that claude carries `new_id` or none
-        is connected yet. The replaced id is `old_id`, else the matched
-        connection's own. When that connection already carries `new_id`, or
-        none is connected, it is the one `_claude_ids` records (the matched
-        connection's kind, else the pane's, kind None), and only while nothing
-        live carries it.
-        """
-        with self.sessions_lock:
-            registered = [
-                s
-                for s in self.sessions
-                if s.claude_session_id is not None and s.peer_pid is not None
-            ]
-        # One snapshot for every chain below: a `ps` per connection would grow a rebind's cost with them.
-        table = _read_tree()
-        candidates = [(s, _bridge_chain(s, table)) for s in registered]
-        connected = False
-        caller_chain = _caller_chain(pid, seat_pid, table)
-        claudes = _find_claudes(caller_chain, table)
-        for ancestor in caller_chain:
-            hits = [
-                (s, chain.index(ancestor))
-                for s, chain in candidates
-                if ancestor in chain
-            ]
-            carried = sorted(str(s.claude_session_id) for s, _ in hits)
-            under = [s for s, _ in hits]
-            connected = connected or bool(hits)
-            if old_id is not None:
-                hits = [(s, d) for s, d in hits if s.claude_session_id == old_id]
-            # A pane's bridge hangs directly off its claude; a nested one (a
-            # `claude -p` the pane ran) is deeper under the same ancestor.
-            if len(hits) > 1:
-                nearest = min(d for _, d in hits)
-                hits = [(s, d) for s, d in hits if d == nearest]
-            if len(hits) > 1:
-                ids = ", ".join(sorted(str(s.claude_session_id) for s, _ in hits))
-                raise ValueError(
-                    f"pid {pid} is ambiguous: ancestor {ancestor} is shared by {ids}"
-                )
-            if hits:
-                break
-            # Past the pane's own `claude` the only ancestors left are shared
-            # (tmux, the login session): another pane's bridge would match.
-            if ancestor == seat_pid or ancestor in claudes:
-                # A connection already under this claude that `old_id` filtered
-                # out is a repeat rebind; arming would re-key a later nested bridge.
-                if connected:
-                    # The bridge was restarted and registered `new_id` by itself:
-                    # nothing to re-key, but the old id's pushes are still its.
-                    heir = self.find_claude_session(new_id)
-                    if old_id is not None and heir in under:
-                        self._succeed(old_id, new_id)
-                        self._drain_outbox(new_id, heir)
-                    raise LookupError(
-                        f"no session under pid {pid}'s claude ({ancestor}) carries id {old_id!r}"
-                        f" (it carries {', '.join(carried)})"
-                    )
-                # One hold: a bridge that takes the pending id must find the
-                # moved pushes in `_outbox[new_id]` when it drains.
-                with self.sessions_lock:
-                    self._succeed_locked(
-                        old_id or self._find_replaced_id_locked(ancestor, None, new_id),
-                        new_id,
-                    )
-                    self._pending_rebinds[ancestor] = _PendingRebind(
-                        new_id, time.monotonic() + _PENDING_REBIND_TTL
-                    )
-                    heir = self._claude_sessions.get(new_id)
-                # This claude's bridge registered `new_id` after the snapshot and
-                # drained before the move; another claude's holder is not the heir.
-                if heir is not None and not heir.closed and heir.claude_pid == ancestor:
-                    self._drain_outbox(new_id, heir)
-                raise LookupError(
-                    f"no connected Claude Code session under pid {pid}'s own claude ({ancestor})"
-                )
-        else:
-            raise LookupError(
-                f"no connected Claude Code session shares a process tree with pid {pid}"
-            )
-        session = hits[0][0]
-        with self.sessions_lock:
-            old_id = session.claude_session_id
-            if old_id is not None and self._claude_sessions.get(old_id) is session:
-                del self._claude_sessions[old_id]
-            session.claude_session_id = new_id
-            self._claude_sessions[new_id] = session
-            self._bind_seq += 1
-            session.claude_bind_seq = self._bind_seq
-            # Already carrying `new_id` (a restarted bridge): the id it replaced is the record's.
-            replaced = (
-                old_id
-                if old_id != new_id
-                else self._find_replaced_id_locked(
-                    session.claude_pid, session.claude_session_kind, new_id
-                )
-            )
-            self._note_claude_id_locked(session, new_id)
-            self._succeed_locked(replaced, new_id)
-        if replaced is not None:
-            old_id = replaced
-        # Release before posting anything: a park held for the handoff this
-        # rebind completes must flush to the successor, and unconditionally
-        # calling it costs nothing when nothing was parked (unpark() no-ops).
-        flushed = session.unpark() + self._drain_outbox(new_id, session)
-        # The bridge re-stamps `initialize` from this on every kernel restart,
-        # or the next kernel would re-register the stale id.
-        session.post_channel(
-            _notification(BRIDGE_REBIND_METHOD, {"session_id": new_id})
-        )
-        return Rebind(old_id, flushed)
-
     def find_claude_session(self, session_id: str) -> Session | None:
         """Return the live Session registered under `session_id`, or None."""
         with self.sessions_lock:
@@ -986,33 +613,6 @@ class Server:
                 if session.peer_pid == peer_pid and task_id is not None:
                     return session, task_id
         return None
-
-    def _note_claude_id_locked(self, session: Session, session_id: str) -> None:
-        """Record `session_id` as its claude's newest id for this kind, keeping the one it displaces."""
-        if session.claude_pid is None:
-            return
-        key = (session.claude_pid, session.claude_session_kind)
-        cur = self._claude_ids.pop(key, (None, None))
-        self._claude_ids[key] = (
-            (session_id, cur[1]) if cur[0] == session_id else (session_id, cur[0])
-        )
-        while len(self._claude_ids) > _CLAUDE_IDS_MAX:
-            del self._claude_ids[next(iter(self._claude_ids))]
-
-    def _find_replaced_id_locked(
-        self, claude_pid: int | None, kind: str | None, new_id: str
-    ) -> str | None:
-        """The id that claude's connection of this kind carried before `new_id`, when nothing live still carries it."""
-        if claude_pid is None:
-            return None
-        cur, prev = self._claude_ids.get((claude_pid, kind), (None, None))
-        old = prev if cur == new_id else cur
-        if old is None or old == new_id:
-            return None
-        holder = self._claude_sessions.get(old)
-        if holder is not None and not holder.closed:
-            return None
-        return old
 
     def _succeed(self, old_id: str | None, new_id: str) -> None:
         """Make `new_id` the heir of pushes owed to `old_id`: the outbox's now, `_owe`'s later."""
@@ -1032,15 +632,6 @@ class Server:
         if owed:
             self._outbox.setdefault(new_id, []).extend(owed)
 
-    def _pop_pending_rebind_locked(self, chain: list[int]) -> str | None:
-        """Pop the unexpired pending rebind keyed on an ancestor in `chain` (a bridge's), under `sessions_lock`."""
-        now = time.monotonic()
-        for ancestor in chain:
-            pending = self._pending_rebinds.pop(ancestor, None)
-            if pending is not None and pending.until > now:
-                return pending.new_id
-        return None
-
     def list_claude_sessions(self) -> list[tuple[str | None, str | None, str | None]]:
         """Every registered connection as a (session_id, project_dir, kind) tuple.
 
@@ -1053,18 +644,8 @@ class Server:
             for s in targets
         ]
 
-    def list_claude_connections(
-        self,
-    ) -> list[tuple[int | None, str | None, str | None]]:
-        """Every registered connection as a (claude_pid, session_id, kind) tuple."""
-        with self.sessions_lock:
-            targets = [s for s in self.sessions if s.registered]
-        return [
-            (s.claude_pid, s.claude_session_id, s.claude_session_kind) for s in targets
-        ]
-
     def expire_outbox(self) -> int:
-        """Drop owed pushes and pending rebinds past their deadline; count the pushes, reporting each `False`."""
+        """Drop owed pushes past their deadline; count them, reporting each `False`."""
         now = time.monotonic()
         callbacks: list[tuple[Callable[[bool], None], bool]] = []
         with self.sessions_lock:
@@ -1080,8 +661,6 @@ class Server:
                     self._outbox[sid] = keep
                 else:
                     del self._outbox[sid]
-            for pid in [p for p, r in self._pending_rebinds.items() if r.until <= now]:
-                del self._pending_rebinds[pid]
         _run_callbacks(callbacks)
         return len(callbacks)
 
@@ -1102,9 +681,7 @@ class Server:
             self.sessions.clear()
             self._claude_sessions.clear()
             self._outbox.clear()
-            self._pending_rebinds.clear()
             self._successors.clear()
-            self._claude_ids.clear()
         for s in sessions:
             s.say_goodbye()
             s.close()
@@ -1176,27 +753,11 @@ class Server:
             self.sessions.discard(session)
             if session.peer_pid and self._homes.get(session.peer_pid) is session:
                 del self._homes[session.peer_pid]
-            # Only if it is still this session; a reconnect can have
-            # already replaced the entry via register_claude_session.
+            # Only if it is still this session: a later registration of the id wins.
             sid = session.claude_session_id
-            heir = None
             if sid is not None and self._claude_sessions.get(sid) is session:
                 del self._claude_sessions[sid]
-                # A take-over leaves the loser live but unmapped; hand the id back to the newest one.
-                heir = max(
-                    (
-                        s
-                        for s in self.sessions
-                        if s.claude_session_id == sid and not s.closed and not s.peer
-                    ),
-                    key=lambda s: s.claude_bind_seq,
-                    default=None,
-                )
-                if heir is not None:
-                    self._claude_sessions[sid] = heir
         session.close()
-        if heir is not None and sid is not None:
-            self._drain_outbox(sid, heir)
         self._settle_parked(session)
         for hook in _close_hooks:
             try:
@@ -1375,34 +936,6 @@ def resolve_home(session: Session) -> Session:
     return session if _server is None else _server.resolve_home(session)
 
 
-def register_claude_session(
-    session: Session,
-    session_id: str,
-    project_dir: str | None,
-    session_kind: str | None = None,
-    inbox_socket: str | None = None,
-    seat_pid: object = None,
-) -> None:
-    """Bind a Claude Code session id to a connection (delegates to the server)."""
-    if _server is not None:
-        _server.register_claude_session(
-            session, session_id, project_dir, session_kind, inbox_socket, seat_pid
-        )
-
-
-def rebind_claude_session(
-    new_id: str, pid: int, old_id: str | None = None, seat_pid: int | None = None
-) -> Rebind:
-    """Re-key a live connection under `new_id`.
-
-    For a SessionStart hook after `/clear`, which keeps the MCP connection
-    (and the bridge's env-derived id) alive. See `Server.rebind_claude_session`.
-    """
-    if _server is None:
-        raise LookupError("no IPC server in this process")
-    return _server.rebind_claude_session(new_id, pid, old_id, seat_pid)
-
-
 def park_pushes(session_id: str, timeout_s: float = 300) -> bool:
     """Hold channel pushes bound for the connection registered under `session_id`.
 
@@ -1456,16 +989,3 @@ def list_claude_sessions() -> list[tuple[str | None, str | None, str | None]]:
     if _server is None:
         return []
     return _server.list_claude_sessions()
-
-
-def list_claude_connections() -> list[tuple[int | None, str | None, str | None]]:
-    """All connected non-peer sessions as (claude_pid, session_id, kind) tuples.
-
-    `claude_pid` is the `claude` process above the connection's bridge (the
-    bridge's claimed `SUPERVISE_SEAT_PID` where the tree shows none), None
-    when none is found or the connection never registered an id. Lets a
-    supervisor map a seat's pid to the id its connection currently carries.
-    """
-    if _server is None:
-        return []
-    return _server.list_claude_connections()

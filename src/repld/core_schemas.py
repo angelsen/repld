@@ -71,19 +71,11 @@ BRIDGE_SESSION_KIND_KEY = "_claude_session_kind"
 # `--bg` worker drops channel pushes but accepts a line there, so the kernel
 # delivers `bg` sessions' pushes through it (`ipc.Session._write_inbox`).
 BRIDGE_INBOX_SOCKET_KEY = "_claude_inbox_socket"
-# The bridge's SUPERVISE_SEAT_PID, sent only when that pid is the bridge's
-# parent (or its parent before `bind.rebind_exec`): the `claude` a supervise
-# host forked. For a kernel that reads no `claude` in the process tree, the
-# claude above this connection, claimed.
-BRIDGE_SEAT_PID_KEY = "_claude_seat_pid"
 # True when the bridge's own REPLD_CODE_MODE is "1": whoever launched it
 # promises a client whose scripts consume `exec` results (Claude Code's Code
 # Mode). Nothing the client sends at `initialize` tells the two apart.
 BRIDGE_CODE_MODE_KEY = "_repld_code_mode"
 CHANNEL_METHOD = "notifications/claude/channel"
-# Kernel to bridge only, consumed by the bridge and never relayed to the
-# client: `ipc.rebind_claude_session` telling it the id to stamp from now on.
-BRIDGE_REBIND_METHOD = "notifications/repld/session_rebound"
 # Kernel to bridge only: the last frame of a clean shutdown. A socket EOF with
 # no goodbye before it is a crash, and the bridge says so to its own client.
 BRIDGE_GOODBYE_METHOD = "notifications/repld/goodbye"

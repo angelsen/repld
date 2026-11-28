@@ -22,12 +22,6 @@ import __main__
 from . import ipc
 from .browser_dispatch import BrowserDispatchMixin
 from .core_schemas import (
-    BRIDGE_CODE_MODE_KEY,
-    BRIDGE_INBOX_SOCKET_KEY,
-    BRIDGE_PROJECT_DIR_KEY,
-    BRIDGE_SEAT_PID_KEY,
-    BRIDGE_SESSION_ID_KEY,
-    BRIDGE_SESSION_KIND_KEY,
     CAPABILITIES,
     CORE_TOOLS,
     DOC_HELP_ATTRS,
@@ -917,8 +911,6 @@ class Dispatcher(BrowserDispatchMixin):
             return self._tasks_cancel(rid, params)
         if method == "requests/cancel":
             return self._requests_cancel(rid, params, session)
-        if method == "sessions/rebind":
-            return self._sessions_rebind(rid, params)
         if method == "sessions/register":
             return self._sessions_register(rid, params, session)
         if method == "discover":
@@ -938,22 +930,7 @@ class Dispatcher(BrowserDispatchMixin):
     def _initialize(
         self, rid, params: dict, session: ipc.Session | None = None
     ) -> dict:
-        """Negotiate protocol version and register the bridge's Claude session."""
-        # Bridge-identity fields ride on `initialize`'s own params (see
-        # bridge._replay_handshake) rather than a separate round-trip, so a
-        # kernel restart re-identifies the session for free on replay.
-        claude_id = params.get(BRIDGE_SESSION_ID_KEY)
-        if session is not None:
-            session.code_mode = params.get(BRIDGE_CODE_MODE_KEY) is True
-        if session is not None and claude_id is not None:
-            ipc.register_claude_session(
-                session,
-                claude_id,
-                params.get(BRIDGE_PROJECT_DIR_KEY),
-                params.get(BRIDGE_SESSION_KIND_KEY),
-                params.get(BRIDGE_INBOX_SOCKET_KEY),
-                params.get(BRIDGE_SEAT_PID_KEY),
-            )
+        """Negotiate the protocol version for a CLI connection; a session registers by `sessions/register`."""
         return _response(
             rid,
             {
@@ -1424,29 +1401,6 @@ class Dispatcher(BrowserDispatchMixin):
             params.get("code_mode") is True,
         )
         return _response(rid, {})
-
-    def _sessions_rebind(self, rid, params: dict) -> dict:
-        """Re-key the connection under `params["pid"]`'s `claude` to `params["session_id"]`.
-
-        A `LookupError` (no connection, or one kept pending) is a result, not an
-        error: the hook has nothing further to do. An ambiguous pid is an error.
-        """
-        session_id, pid = params.get("session_id"), params.get("pid")
-        if not isinstance(session_id, str) or not isinstance(pid, int):
-            return _error(rid, -32602, "need session_id (str) and pid (int)")
-        seat_pid = params.get("seat_pid")
-        if type(seat_pid) is not int:
-            seat_pid = None
-        try:
-            rebind = ipc.rebind_claude_session(session_id, pid, seat_pid=seat_pid)
-        except LookupError as exc:
-            return _response(rid, {"rebound": False, "message": str(exc)})
-        except ValueError as exc:
-            return _error(rid, -32602, str(exc))
-        return _response(
-            rid,
-            {"rebound": True, "old_id": rebind.old_id, "flushed": rebind.flushed},
-        )
 
     # ------------------------------------------------------------------
     # Peer calls (kernel-to-kernel, bare JSON-RPC)
