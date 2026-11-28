@@ -1000,6 +1000,18 @@ halves as cases.
    measured. Recommendation: the clean break as decided; the changelog names the version
    measured, not a floor nobody ran.
 
+**Decided by the owner (2026-11-28).** 1: keep Code Mode only if it works; 2b runs its row
+first. 2 to 8: as recommended. On 2, two client limits bound `timeout` (docs, not run):
+Claude Code backgrounds a main-conversation tool call still running after two minutes, and
+that background task does not survive exit, where an MCP task does
+(`code.claude.com/docs/en/mcp.md:/still running after two minutes/`); and a stdio call with
+no response or progress for the idle window (30 min default,
+`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`) aborts. The spec gives the client no say
+(`seps/2663-tasks-extension.md:/sole decider/`), so `timeout` stays repld's own input. 2b's
+live check runs two rows: an interactive `exec` with `timeout` over 120 s (clamp the inline
+wait under 120 s if the client backgrounds it), and a `-p` cell held past a short
+`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` (send progress while holding if it aborts).
+
 ### Left behind
 
 Nothing running: the scratch kernel (four pids over the run, the last for a second wire run of `form`), its unit, its state
