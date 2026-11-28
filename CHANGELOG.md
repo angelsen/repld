@@ -6,6 +6,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [0.25.0] - 2026-11-29
+
 **Breaking: repld speaks MCP 2026-07-28 and nothing older.** Measured against Claude Code 2.1.332; no other client or version was tried. The server entry is unchanged (`repld bridge`, no arguments or `env` per launch). The evidence for each line below is in `RUNLOG.md`.
 
 ### Changed
