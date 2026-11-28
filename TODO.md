@@ -816,6 +816,8 @@ rather than an architectural one — the exact pattern already exists twice in t
   whether a wedge that stalls every session should still reach all of them.
 
 ## Infra
+- [ ] Code Mode may not need `CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1`: a bridge that holds a Code Mode session's `exec` inline (as it does for `claude -p`) instead of returning a task could hand the script its value with no client setting. Not run. One live row decides it: a Code Mode script's `exec` of 30 s and of 150 s with the variable unset, against Claude Code's 120 s auto-backgrounding and the 10-minute foreground script limit (RUNLOG, Session 2b part 2, Code Mode rows).
+- [ ] `basedpyright` reports 23 errors in `probes/mcp2_bridge.py` and `probes/mcp2_wire.py` (the session 1 spike): Optional access without a check. The probes are evidence, not product; fix them when one is next run, or exclude `probes/` from the type check.
 - [x] The mymechanic-prod cairn called the removed `channel.set_meta_augmenter` from its `repld_init.py`; the cairn dropped supervise 1.x and that file in its cbbc97b, so a 0.25 kernel there boots clean.
 
 - [ ] House style rule 10 (ASCII only, no em dashes) is not held in the tracked Python files, counted 2026-11-24: 482 em dashes in 29 files (196 in `src`, 275 in `tests`, 10 in `scripts`, 1 in `examples`). Em dashes are not the whole breach: `src` holds 512 non-ASCII characters in 10 files (also 183 `→`, 102 `─`, and `·`, `×`, `✗`, `…`), some of them what `render.py` draws, which the rule has no exception for; `tests` holds 915, an uncounted part of them in the printed and asserted messages the rule excepts. A sweep rewords the prose ones and the rule then says what rendering may use; whether a lint can hold it is unchecked.
