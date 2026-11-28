@@ -1,10 +1,11 @@
-"""Phase 20: human gates under a real `claude -p` and `claude --bg`.
+"""Phase 20: a real `claude -p` and `claude --bg` in front of the bridge.
 
-Phase 17 drives the gate wiring with a hand-written client. This phase puts the
-real Claude Code binary in front of it for the two kinds that have no modal: a
-one-shot `-p` run is gone before anyone answers, and a `--bg` worker takes its
-pushes through an inbox socket. Both cost a few cents on haiku, so the phase
-runs only when named (`--phases 20`) and skips cleanly with no `claude` on PATH.
+The other phases drive the bridge with a hand-written client. This phase puts
+the real Claude Code binary there for the two kinds no interactive check
+covers: a one-shot `-p` run declares no tasks, so its call is held open and
+its gate comes back as text, and a `--bg` worker is woken by a push on its
+inbox socket. Both cost a few cents on haiku, so the phase runs only when
+named (`--phases 20`) and skips cleanly with no `claude` on PATH.
 
 The project dir sits under the repo's gitignored `.live.local/` because
 `claude --bg` refuses a workspace it has not been told to trust and inherits
@@ -27,7 +28,7 @@ from phases.tasks_cli import _tasks_cli
 
 LIVE_ROOT = REPO / ".live.local"
 GATE_WAIT_S = 90.0
-DEFER_AFTER_S = 1.5  # past the prompts' `timeout 1`
+WAKE_WAIT_S = 120.0
 CLAUDE_FLAGS = (
     "--model",
     "haiku",
@@ -51,8 +52,9 @@ def phase_20_live_claude(kernel: Kernel) -> None:
     live = Kernel(proj)
     try:
         _write_mcp_config(proj)
-        _print_mode_leaves_gate_open(live)
-        _bg_worker_gets_inbox_push(live)
+        _print_mode_holds_a_slow_cell(live)
+        _print_mode_names_its_gate(live)
+        _bg_worker_woken_by_inbox_push(live)
     finally:
         live.stop()
         shutil.rmtree(proj, ignore_errors=True)
@@ -105,9 +107,6 @@ def _wait_for_gate(live: Kernel, prompt: str) -> dict:
 
 def _answer_and_finish(live: Kernel, gate: dict, task_id: str) -> dict:
     """Answer `gate` yes from the CLI and return task `task_id` once it is done."""
-    (task,) = [t for t in _tasks(live) if t["task_id"] == task_id]
-    # Answered inside the agent's `timeout 1`, the cell returns inline and owes no push.
-    time.sleep(max(0.0, task["started_at"] + DEFER_AFTER_S - time.time()))
     ok = _gate_cli(live, "answer", gate["gate_id"], "y")
     assert_eq(ok.returncode, 0, f"CLI answer lands (stderr: {ok.stderr})")
     deadline = time.monotonic() + 15.0
@@ -119,25 +118,33 @@ def _answer_and_finish(live: Kernel, gate: dict, task_id: str) -> dict:
     raise AssertionError("the cell never finished after the CLI answer")
 
 
-def _wait_push_settled(live: Kernel, task_id: str) -> dict:
-    """Task `task_id` once its completion push has an outcome; the task is `done` slightly before."""
-    deadline = time.monotonic() + 15.0
-    task: dict = {}
-    while time.monotonic() < deadline:
-        (task,) = [t for t in _tasks(live) if t["task_id"] == task_id]
-        if task["push_delivered"] is not None:
-            return task
-        time.sleep(0.2)
-    raise AssertionError(f"the completion push never settled (last: {task})")
+def _print_mode_holds_a_slow_cell(live: Kernel) -> None:
+    """A `claude -p` call past the 2 s wait is held open and answered with the cell's output."""
+    proc = _claude(
+        live,
+        ("-p", "--no-session-persistence"),
+        "Call the repld exec tool once with code: import asyncio; "
+        "await asyncio.sleep(4); print('held-' + 'ae44') and no timeout argument. "
+        "Reply with exactly the text the tool returned. Call no other tool.",
+    )
+    assert_eq(proc.returncode, 0, f"claude -p exits 0 (stderr: {proc.stderr[-300:]})")
+    assert_true(
+        "held-ae44" in proc.stdout,
+        f"the held call returned the cell's output (got {proc.stdout[-300:]!r})",
+    )
+    (task,) = _tasks(live)
+    assert_eq(task["done"], True, "the cell had ended when the call returned")
+    print("  ✓ claude -p: a 4 s cell is held open and answered inline")
 
 
-def _print_mode_leaves_gate_open(live: Kernel) -> None:
-    """A `claude -p` run exits with its gate still pending, and the CLI can still answer it."""
+def _print_mode_names_its_gate(live: Kernel) -> None:
+    """A `claude -p` run is told its gate and the answer command, exits, and the CLI answers."""
     proc = _claude(
         live,
         ("-p", "--no-session-persistence"),
         "Call the repld exec tool once with code: print(await confirm('Live p?')) "
-        "and timeout 1. It will defer. Then stop; do not poll or answer it.",
+        "Then reply with the text the tool returned, verbatim, and stop. "
+        "Call no other tool and do not answer the gate.",
     )
     assert_eq(proc.returncode, 0, f"claude -p exits 0 (stderr: {proc.stderr[-300:]})")
     gate = _wait_for_gate(live, "Live p?")
@@ -146,29 +153,31 @@ def _print_mode_leaves_gate_open(live: Kernel) -> None:
         "boolean",
         "gate carries its schema",
     )
-    (task,) = _tasks(live)
-    assert_eq(task["done"], False, "the cell outlives the claude -p process")
-    print("  ✓ claude -p exits with its confirm gate still pending")
+    assert_true(
+        gate["gate_id"] in proc.stdout,
+        f"the call's text named the gate (got {proc.stdout[-400:]!r})",
+    )
+    (task,) = [t for t in _tasks(live) if not t["done"]]
+    print("  ✓ claude -p is told its gate by name and exits with it pending")
 
     task = _answer_and_finish(live, gate, task["task_id"])
     assert_eq(task["exception"], None, "the cell finished cleanly")
     assert_eq(task["origin_kind"], None, "a -p run is not a bg worker")
-    assert_eq(
-        task["push_state"], "queued", "the completion push waits for its gone session"
-    )
-    print("  ✓ the CLI answers it, and the push for the departed session is queued")
+    print("  ✓ the CLI answers it and the cell finishes")
 
 
-def _bg_worker_gets_inbox_push(live: Kernel) -> None:
-    """A `claude --bg` worker is told of the gate by inbox push; the CLI answer reaches it."""
+def _bg_worker_woken_by_inbox_push(live: Kernel) -> None:
+    """A `claude --bg` worker is woken by a `defer()` completion on its inbox and acts on it."""
     for task in _tasks(live):
-        assert_true(task["done"], "no cell left over from the -p case")
+        assert_true(task["done"], "no cell left over from the -p cases")
+    before = {t["task_id"] for t in _tasks(live)}
     proc = _claude(
         live,
         ("--bg",),
-        "Call the repld exec tool once with code: print(await confirm('Live bg?')) "
-        "and timeout 1. It will defer. Do not answer it. When the task_done push "
-        "arrives, reply with exactly: DONE <printed value>.",
+        "Call the repld exec tool once with code: import asyncio; "
+        "defer(asyncio.sleep(8, 'bgval'), 'live-bg') Then end your turn. "
+        "When a message headed [repld push kind=\"task_done\" arrives, call the "
+        "repld exec tool once with code: woken = 'yes' and then stop.",
     )
     if "Workspace not trusted" in proc.stdout + proc.stderr:
         print("  - claude --bg refused the workspace as untrusted, case skipped")
@@ -180,22 +189,24 @@ def _bg_worker_gets_inbox_push(live: Kernel) -> None:
     assert started is not None
     worker = started.group(1)
     try:
-        gate = _wait_for_gate(live, "Live bg?")
-        running = next(t for t in _tasks(live) if not t["done"])
-        assert_eq(running["origin_kind"], "bg", "the cell is attributed to a bg worker")
-        print("  ✓ claude --bg opens its gate as kind='bg'")
-
-        done = _answer_and_finish(live, gate, running["task_id"])
-        done = _wait_push_settled(live, done["task_id"])
-        assert_eq(
-            done["push_delivered"], True, "the completion push reached the worker"
-        )
-        assert_eq(
-            done["push_state"], "written", "it went down the worker's inbox socket"
-        )
-        print(
-            "  ✓ the CLI answer completes the cell and the worker's inbox gets the push"
-        )
+        deferred = _wait_for_task(live, before, label="live-bg")
+        assert_eq(deferred["origin_kind"], "bg", "the task belongs to a bg worker")
+        print("  ✓ claude --bg defers a task as kind='bg'")
+        seen = before | {deferred["task_id"]}
+        deadline = time.monotonic() + WAKE_WAIT_S
+        woken: list[dict] = []
+        while not woken and time.monotonic() < deadline:
+            time.sleep(1.0)
+            fresh = [t for t in _tasks(live) if t["task_id"] not in seen]
+            (deferred,) = [t for t in _tasks(live) if t["label"] == "live-bg"]
+            woken = [
+                t
+                for t in fresh
+                if deferred["finished_at"] and t["started_at"] > deferred["finished_at"]
+            ]
+        assert_true(bool(woken), "the worker ran a cell after the completion push")
+        assert_eq(woken[0]["origin_kind"], "bg", "and it was the worker's own cell")
+        print("  ✓ the completion push on its inbox woke the worker, which ran a cell")
     finally:
         subprocess.run(
             ["claude", "stop", worker],
@@ -204,3 +215,18 @@ def _bg_worker_gets_inbox_push(live: Kernel) -> None:
             timeout=60,
             check=False,
         )
+
+
+def _wait_for_task(live: Kernel, before: set[str], *, label: str) -> dict:
+    """The task labelled `label` that is not in `before`, once the worker has started it."""
+    deadline = time.monotonic() + GATE_WAIT_S
+    while time.monotonic() < deadline:
+        found = [
+            t
+            for t in _tasks(live)
+            if t["task_id"] not in before and t["label"] == label
+        ]
+        if found:
+            return found[0]
+        time.sleep(0.5)
+    raise AssertionError(f"no task labelled {label!r} was started")
