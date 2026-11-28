@@ -3648,9 +3648,12 @@ class _BridgeHarness:
         self.b.handshake()
 
     def exec(self, code: str, timeout: float = 20) -> str:
-        return content_text(
-            self.b.exec(code, timeout=timeout, call_timeout=timeout + 10)
-        )
+        resp = self.b.exec(code, timeout=timeout, call_timeout=timeout + 10)
+        if resp["result"]["_meta"].get("done") is False:
+            # A gate the cell opened ends its inline wait at once under
+            # 2026-07-28, even one the cell answers itself: the output is the task's.
+            return self.b.wait_cell(resp, timeout=timeout + 10)
+        return content_text(resp)
 
     def tool(self, name: str, args: dict, timeout: float = 30) -> dict:
         """Raw response — callers pick result or error by what they assert."""

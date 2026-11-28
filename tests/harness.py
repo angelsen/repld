@@ -436,12 +436,19 @@ class Bridge:
             f"no response to {method} within {timeout}s; bridge stderr tail:\n{tail}"
         )
 
-    def wait_task(self, task_id: str, *, timeout: float = 10.0) -> dict:
-        """Poll `tasks/get` as a client does until the task leaves `working`; that result."""
+    def wait_task(
+        self, task_id: str, *, timeout: float = 10.0, past_gates: bool = False
+    ) -> dict:
+        """Poll `tasks/get` as a client does until the task leaves `working`; that result.
+
+        `past_gates` keeps polling through `input_required`, for a cell whose
+        gate something other than this client answers.
+        """
+        still = ("working", "input_required") if past_gates else ("working",)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             task = self.call("tasks/get", {"taskId": task_id})["result"]
-            if task["status"] != "working":
+            if task["status"] not in still:
                 return task
             time.sleep(0.1)
         raise TimeoutError(f"task {task_id} still working after {timeout}s")
@@ -453,7 +460,7 @@ class Bridge:
         """
         task_id = resp["result"]["_meta"]["task_id"]
         if self.mcp2:
-            task = self.wait_task(task_id, timeout=timeout)
+            task = self.wait_task(task_id, timeout=timeout, past_gates=True)
             return task["result"]["content"][0]["text"]
         push = self.wait_notification(
             CHANNEL_METHOD,
