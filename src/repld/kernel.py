@@ -720,7 +720,7 @@ async def _task_scope(task_id: str):
     Sets _current_task ContextVar so that asyncio.create_task() calls inside
     user code inherit it via copy_context(), preserving per-task output
     attribution for fire-and-forget background tasks. Finalizes (emits
-    CellDone, pushes channel) on the way out regardless of how the body exits.
+    CellDone, pushes a `defer()` completion) on the way out regardless of how the body exits.
     """
     tasks.set_current_task(task_id)
     task = tasks.get(task_id)
@@ -745,8 +745,8 @@ async def _run_cell(task_id: str, src: str, n: int, *, wait_ready: bool = True) 
     so without this the first `exec` after a lazy spawn races it and sees a
     bare `__main__`. Waiting here rather than delaying the bind keeps lazy
     spawn working and costs nothing once the bootstrap is done: the cell still
-    gets its task_id immediately, and a wait past `exec`'s timeout degrades
-    into the ordinary `{task_id, done:false}` plus a completion push.
+    gets its task_id immediately, and a wait past `exec`'s timeout is the
+    ordinary unfinished answer, which the bridge turns into a task or a held call.
 
     `wait_ready=False` for the bootstrap itself, which runs through here and
     would otherwise wait on its own completion.
@@ -1171,8 +1171,7 @@ class _Context:
         *,
         origin=None,
     ):
-        """Schedule a resolved `peer/call` target as a tracked task. Not nudged:
-        the connection waits on `done_event`, so no completion push is owed."""
+        """Schedule a resolved `peer/call` target as a tracked task; the connection waits on its `done_event`."""
         task_id, task = tasks.new_task(origin=origin)
         task["label"] = f"peer:{target}"
         task["caller"] = caller
@@ -1188,8 +1187,8 @@ class _Context:
 
         The blocking sibling of `_run_cell`'s `await _init_done.wait()`, for the
         tool calls that have no deferral to degrade into. `exec` gets its
-        task_id immediately and turns a long wait into the ordinary
-        `{task_id, done:false}` plus a completion push, so it must *not* come
+        task_id immediately and turns a long wait into the ordinary unfinished
+        answer (a task or a held call at the bridge), so it must *not* come
         through here, but a gist or browser tool answers inline or not at all,
         and one arriving before `repld_init.py` finished sees a bare `__main__`.
         That is not hypothetical since lazy spawn: `tools/call` is what spawns

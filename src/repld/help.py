@@ -1,6 +1,6 @@
 """Canonical user-facing docs for repld.
 
-`build_instructions()` composes the MCP `initialize.instructions` dynamically
+`build_instructions()` composes the MCP server instructions dynamically
 based on kernel state (browser connected? which gists available?). `OVERVIEW`
 and `_TOPICS` back the `repld help` command / `browser.help()`. Four surfaces
 at different depths, not duplicate content — Topics are terse signature
@@ -1782,8 +1782,8 @@ _COLD_START = (
 def static_instructions() -> str:
     """`build_instructions` minus everything that needs a live kernel.
 
-    The bridge answers `initialize` from here when no kernel has ever run in
-    this project and there is no cache to read, so this is the instruction
+    The bridge answers `server/discover` from here when no kernel is up and
+    there is no cache to read, so this is the instruction
     text for exactly the sessions that start cold. It was `_EXEC_MODEL` alone,
     which left the first session in a project — the one deciding how to
     structure the work — never told that ./gists is on sys.path, that _tool_*
@@ -1945,8 +1945,9 @@ exec(code, timeout=2.0)
   ends, whatever timeout said. An exec cell sends no completion push.
   timeout is only how long to wait inline; leave it out unless you want a
   longer inline wait. A client with tasks waits 110 s at most, then gets
-  the task: Claude Code takes a call from the model after 120 s anyway. A cell that asks a human (ask/confirm/choose/form)
-  hands over at once: the human gets a dialog on that task.
+  the task: Claude Code takes a call from the model after 120 s anyway.
+  A cell that asks a human (ask/confirm/choose/form) hands over at once:
+  the human gets a dialog on that task.
   The result is text; a value is its Python repr, so print(json.dumps(x))
   for a caller that parses it. The task id the client names is the kernel's:
   get_task and cancel take it, from any session, for an hour after it ends.

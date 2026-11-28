@@ -207,7 +207,7 @@ async def form(
     A field is `str`, `int`, `float`, `bool`, a list of strings (a choice), or
     a dict holding a primitive JSON-schema property (`minimum`, `format`,
     `description`...). `minimum`, `maximum`, `minLength`, `maxLength` and
-    `enum` bind every surface; `format` shapes the Claude Code modal only.
+    `enum` bind every surface; `format` shapes the Claude Code dialog only.
     All are required unless `required=` narrows it. Raises
     `ValueError` before asking if a field is not one of those.
     """

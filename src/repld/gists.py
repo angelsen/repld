@@ -1004,7 +1004,7 @@ def scan_tools() -> list[dict]:
     Schemas come from ``inspect.signature`` plus the docstring's first line, so
     the owning gist has to be imported. A gist that fails to import or whose
     signature can't be inspected is skipped with a warning rather than crashing
-    the scan (and with it, ``tools/list`` / ``initialize``).
+    the scan (and with it, ``tools/list`` / ``discover``).
     """
     results: list[dict] = []
     seen: set[str] = set()

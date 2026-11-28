@@ -23,7 +23,7 @@ _parse_cache: dict[str, tuple[float, ast.Module | None]] = {}
 def _parse(path: Path) -> ast.Module | None:
     """Return the parsed AST of *path*, or None if unreadable or unparseable.
 
-    Memoized on (path, mtime): a single MCP initialize touches each gist
+    Memoized on (path, mtime): a single `discover` touches each gist
     file several times (scan, signature, usage, tools), and mtime-keyed
     staleness matches the reload semantics of `_check_reload`.
     """
