@@ -24,6 +24,8 @@ from harness import (
     content_text,
     fake_claude,
     lock_path_for,
+    mcp2_only,
+    old_only,
     stop_kernel_at,
 )
 
@@ -247,6 +249,7 @@ def _bridge_served_tools(tmp: Path) -> None:
     b = Bridge(tmp)
     try:
         _handshake(b)
+        b.exec("pass", call_timeout=40)
         first_pid = _wait_lock(tmp)["pid"]
 
         listed = b.call("tools/list", {}, timeout=30)["result"]["tools"]
@@ -297,32 +300,41 @@ def _bridge_served_tools(tmp: Path) -> None:
         # back and report `pid N → N`. A live kernel is indistinguishable from
         # a draining one here, which is what makes it testable.
         from repld import bridge as _bridge
+        from repld import front as _front
         from repld import paths
 
+        def attempt(pid: int | None, born: str | None = None):
+            """One connect that excludes `pid`: the socket, or a string when refused."""
+            if not b.mcp2:  # old framing, gone at the flip
+                found = _bridge.Bridge(paths.socket_path(tmp))._connect_excluding(
+                    pid, born
+                )
+                return found if isinstance(found, str) else found[0]
+            found = _front.Bridge(paths.socket_path(tmp))._connect_once(pid, born)
+            return "refused" if found is None else found[0]
+
         live_pid = int(_lock(tmp)["pid"])
-        probe = _bridge.Bridge(paths.socket_path(tmp))
-        refused = probe._connect_excluding(live_pid)
         assert_true(
-            isinstance(refused, str) and str(live_pid) in refused,
-            f"the kernel being replaced is refused, not reattached (got {refused!r})",
+            isinstance(attempt(live_pid), str),
+            "the kernel being replaced is refused, not reattached",
         )
         born = state.read_proc_start(live_pid)
-        refused = probe._connect_excluding(live_pid, born)
         assert_true(
-            isinstance(refused, str), "refused by pid and start time together too"
+            isinstance(attempt(live_pid, born), str),
+            "refused by pid and start time together too",
         )
         for label, accepted in (
-            ("the same kernel attaches unexcluded", probe._connect_excluding(None)),
+            ("the same kernel attaches unexcluded", attempt(None)),
             (
                 "a kernel on the excluded pid that started at another time attaches",
-                probe._connect_excluding(live_pid, "another-start"),
+                attempt(live_pid, "another-start"),
             ),
         ):
             assert_true(not isinstance(accepted, str), label)
             if not isinstance(
                 accepted, str
             ):  # narrowing: assert_true isn't a TypeGuard
-                accepted[0].close()
+                accepted.close()
         print("  ✓ restart refuses to reattach to the kernel it is replacing")
     finally:
         b.close()
@@ -339,7 +351,8 @@ def _lazy_discovery_from_cache(tmp: Path) -> None:
     assert_true(
         cache_path.exists(), f"kernel.cache persisted after shutdown ({cache_path})"
     )
-    cached_names = {t["name"] for t in json.loads(cache_path.read_text())["tools"]}
+    cached = json.loads(cache_path.read_text())
+    cached_names = {t["name"] for t in cached["tools"]}
     assert_true(
         {"exec", "get_task", "cancel"} <= cached_names,
         f"cache carries the full tool list (got {sorted(cached_names)})",
@@ -351,15 +364,20 @@ def _lazy_discovery_from_cache(tmp: Path) -> None:
         assert_true(
             not lock_path_for(tmp).exists(), "handshake alone did not spawn a kernel"
         )
-        # The other half of the drift guard in phase 3. This `initialize` is
-        # answered by the bridge with no kernel in existence, and it is the one
-        # the client actually negotiates against for the whole session — a
-        # capability the kernel declares but this path forgets would be
-        # unusable in every cold-started session.
+        # The other half of the drift guard in phase 3: this answer comes from
+        # the bridge with no kernel in existence, and it is the one the client
+        # holds for the whole session.
         assert_eq(
             init["result"]["capabilities"],
-            core_schemas.CAPABILITIES,
-            "kernel-less initialize negotiates the same capabilities",
+            core_schemas.SERVER_CAPABILITIES if b.mcp2 else core_schemas.CAPABILITIES,
+            "a kernel-less session is told the same capabilities",
+        )
+        # Instructions are read once per session (RUNLOG, Session 2a, the `f`
+        # row), so a cold one must get the gist list from the cache.
+        assert_eq(
+            init["result"]["instructions"],
+            cached["instructions"],
+            "and the last kernel's instructions",
         )
 
         listed = b.call("tools/list", {}, timeout=10)["result"]["tools"]
@@ -393,7 +411,10 @@ def _lazy_discovery_from_cache(tmp: Path) -> None:
         # the old fall-through to _ensure_kernel meant either one silently
         # spawned a kernel and paid the full 5s spawn-and-wait.
         resp = b.call("ping", {}, timeout=10)
-        assert_eq(resp["result"], {}, "ping answered {} by the bridge, no kernel")
+        if b.mcp2:
+            assert_eq(resp["error"]["code"], -32601, "2026-07-28 has no ping")
+        else:  # old framing, gone at the flip
+            assert_eq(resp["result"], {}, "ping answered {} by the bridge, no kernel")
         assert_true(not lock_path_for(tmp).exists(), "ping did not spawn a kernel")
         resp = b.call("prompts/list", {}, timeout=10)
         assert_eq(
@@ -560,6 +581,11 @@ def _bridge_tool_bypass_error(tmp: Path) -> None:
     """
     from repld import ipc
 
+    starter = Bridge(tmp)
+    try:
+        starter.exec("pass", call_timeout=40)  # whatever ran before, a kernel is up
+    finally:
+        starter.close()
     result = ipc.connect_to_kernel(lock_path_for(tmp))
     if isinstance(result, str):  # str is the failure channel, not a socket
         # Harness precondition, not a caller type contract — AssertionError
@@ -583,6 +609,39 @@ def _bridge_tool_bypass_error(tmp: Path) -> None:
     finally:
         sock.close()
     print("  ✓ bridge tool reaching the kernel directly gets a named error")
+
+
+def _lost_request_answered(tmp: Path) -> None:
+    """A kernel that hangs up before its reply costs the request `-31001`, written once and never retried.
+
+    Driven in-process: the front's kernel connection is one end of a socket
+    pair whose other end is already closed.
+    """
+    import socket
+
+    from repld import front
+
+    b = front.Bridge(tmp / "nonexistent.sock")
+    sent: list[dict] = []
+    b._to_client = sent.append  # pyright: ignore[reportAttributeAccessIssue]
+    ours, theirs = socket.socketpair()
+    theirs.close()
+    connects: list[dict] = []
+    b._connect = lambda **kw: connects.append(kw) or ours  # pyright: ignore[reportAttributeAccessIssue]
+    stamp = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+    call = {"name": "exec", "arguments": {"code": "1"}, "_meta": stamp}
+    line = json.dumps(
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": call}
+    )
+    msg = b._parse_line(line)
+    assert msg is not None
+    b._handle_message(msg)
+    assert_eq(len(sent), 1, f"the request got an answer (got {sent})")
+    assert_eq(sent[0]["id"], 7, "answer carries the client's id")
+    assert_eq(sent[0]["error"]["code"], -31001, "answered as a lost request")
+    assert_eq(len(connects), 1, "and it was written to one kernel connection, once")
+    assert_eq(b._calls, {}, "and the call is no longer tracked")
+    print("  ✓ a request whose kernel hung up is answered -31001, never retried")
 
 
 def _inflight_never_stranded(tmp: Path) -> None:
@@ -1589,6 +1648,64 @@ def _id_collision_warning(tmp: Path) -> None:
         a.close()
 
 
+def _inbox_for_every_kind(tmp: Path) -> None:
+    """Every session's pushes go to its inbox socket; one that named no inbox gets none."""
+    job = {"CLAUDE_JOB_DIR": str(tmp)}
+    bg = Bridge(tmp, env={"CLAUDE_CODE_SESSION_ID": "bg-sess", **job})
+    pane = Bridge(tmp, env={"CLAUDE_CODE_SESSION_ID": "pane-sess"})
+    elsewhere = {"CLAUDE_CODE_MESSAGING_SOCKET": str(tmp / "elsewhere.sock")}
+    rogue = Bridge(tmp, env={"CLAUDE_CODE_SESSION_ID": "rogue-sess", **elsewhere})
+    try:
+        for b in (bg, pane, rogue):
+            _handshake(b)
+            b.exec("pass", call_timeout=40)  # a kernel is up and knows this session
+        out = content_text(
+            pane.exec(
+                "r = [notify('hello', session=s, kind='probe', task_id='t1', roster='x' * 50)"
+                " for s in ('bg-sess', 'pane-sess', 'rogue-sess')]\nprint(r)",
+                call_timeout=40,
+            )
+        )
+        assert_true(
+            "[True, True, False]" in out,
+            f"a session with no valid inbox reports undelivered (got {out!r})",
+        )
+        for b in (bg, pane):
+            params = b.wait_notification(CHANNEL, kind="probe", timeout=10)["params"]
+            assert_eq(params["content"], "hello", "the frame carries the content")
+            assert_eq(
+                params["meta"],
+                {"kind": "probe", "task_id": "t1"},
+                "kind and task_id lead its text, roster stays out",
+            )
+        try:
+            rogue.wait_notification(CHANNEL, kind="probe", timeout=1.5)
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError("a path that is no cc-socks inbox was written to")
+        print("  ✓ every session kind takes its pushes on its inbox socket")
+
+        bg._inbox_server.close()
+        assert bg._inbox_dir is not None
+        (bg._inbox_dir / "cc-socks" / "b.sock").unlink()
+        out = content_text(
+            pane.exec(
+                "print(notify('gone', session='bg-sess', kind='probe'))\n"
+                "print(sorted(s for s, _, _ in claude_sessions()))",
+                call_timeout=40,
+            )
+        )
+        assert_true(
+            out.lstrip().startswith("False") and "bg-sess" in out,
+            f"a dead inbox reports False and leaves the session listed (got {out!r})",
+        )
+        print("  ✓ a dead inbox socket reports False without closing the session")
+    finally:
+        for b in (bg, pane, rogue):
+            b.close()
+
+
 def _bg_inbox_fallback(tmp: Path) -> None:
     """A `bg` session's pushes go to its inbox socket, not the channel; a
     non-`bg` session, or a `bg` one with a non-inbox path, stays on the channel."""
@@ -1933,6 +2050,11 @@ def _no_display_skips_queue(tmp: Path) -> None:
 
 def _event_log(tmp: Path) -> None:
     """The headless kernel writes an event log and `repld log` reads it back."""
+    b = Bridge(tmp)
+    try:
+        b.exec("notify('event log marker')", call_timeout=40)
+    finally:
+        b.close()
     out = subprocess.run(
         ["uv", "run", "--project", str(REPO), "repld", "log", "-n", "500"],
         cwd=str(tmp),
@@ -1943,7 +2065,8 @@ def _event_log(tmp: Path) -> None:
     )
     assert_eq(out.returncode, 0, "repld log exits 0")
     assert_true(
-        "ambient" in out.stdout, f"repld log shows activity (got {out.stdout[-400:]!r})"
+        "event log marker" in out.stdout,
+        f"repld log shows activity (got {out.stdout[-400:]!r})",
     )
     print("  ✓ repld log replayed the headless kernel's activity")
 
@@ -2303,10 +2426,13 @@ def phase_15_ephemeral_bridge(_kernel: Kernel) -> None:
         pid = None
         try:
             resp = _handshake(b)
+            info = (
+                resp["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]
+                if b.mcp2
+                else resp["result"]["serverInfo"]  # old framing, gone at the flip
+            )
             assert_eq(
-                resp["result"]["serverInfo"]["name"],
-                "repld",
-                "ephemeral bridge answers initialize from an already-live kernel",
+                info["name"], "repld", "ephemeral bridge answers from a live kernel"
             )
 
             after = set(ephemeral_root.iterdir()) if ephemeral_root.is_dir() else set()
@@ -2398,16 +2524,17 @@ def phase_15_headless(_kernel: Kernel) -> None:
     tmp = Path(tempfile.mkdtemp(prefix="repld-headless-"))
     try:
         _front_cold_start()
-        _autospawn_and_heal(tmp)
+        old_only(_autospawn_and_heal, tmp)  # its 2026-07-28 form is `_front_cold_start`
         _bridge_served_tools(tmp)
         _lazy_discovery_from_cache(tmp)
         _cold_jsonrpc_edges(tmp)
-        _version_mismatch_cache_discarded(tmp)
-        _cache_survives_reboot(tmp)
-        _new_project_uses_global_cache()
+        old_only(_version_mismatch_cache_discarded, tmp)
+        old_only(_cache_survives_reboot, tmp)
+        old_only(_new_project_uses_global_cache)
         _bridge_tool_bypass_error(tmp)
-        _inflight_never_stranded(tmp)
-        _targeted_push(tmp)
+        old_only(_inflight_never_stranded, tmp)  # 2026-07-28: `_lost_request_answered`
+        _lost_request_answered(tmp)
+        old_only(_targeted_push, tmp)
         _no_display_skips_queue(tmp)
         _event_log(tmp)
         _tasks_listing(tmp)
@@ -2415,22 +2542,23 @@ def phase_15_headless(_kernel: Kernel) -> None:
         _tasks_version_skew(tmp)
         _project_flags(tmp)
         _start_cmd(tmp)
-        _session_rebind(tmp)  # SIGKILLs the kernel the cases above read back
-        _rebind_prefers_nearest_bridge(tmp)
-        _rebind_stops_at_own_claude(tmp)
-        _deferred_rebind(tmp)
-        _repeat_rebind_arms_nothing(tmp)
-        _seat_pid_claim(tmp)
-        _rebind_carries_owed_pushes(tmp)
-        _rebind_carries_owed_pushes(tmp, via_cmd=True)
-        _rebind_cmd(tmp)
-        _id_collision_warning(tmp)
-        _bg_inbox_fallback(tmp)
-        _push_state_broadcast()
+        old_only(_session_rebind, tmp)  # SIGKILLs the kernel the cases above read back
+        old_only(_rebind_prefers_nearest_bridge, tmp)
+        old_only(_rebind_stops_at_own_claude, tmp)
+        old_only(_deferred_rebind, tmp)
+        old_only(_repeat_rebind_arms_nothing, tmp)
+        old_only(_seat_pid_claim, tmp)
+        old_only(_rebind_carries_owed_pushes, tmp)
+        old_only(_rebind_carries_owed_pushes, tmp, True)
+        old_only(_rebind_cmd, tmp)
+        old_only(_id_collision_warning, tmp)
+        old_only(_bg_inbox_fallback, tmp)
+        mcp2_only(_inbox_for_every_kind, tmp)
+        old_only(_push_state_broadcast)
         _log_renderer_covers_every_event()
-        _bridge_reattaches_to_successor(tmp)
-        _clean_stop_is_not_a_crash(tmp)
-        _elicitation_cancelled_on_kernel_death(tmp)  # SIGKILLs the kernel
+        old_only(_bridge_reattaches_to_successor, tmp)
+        old_only(_clean_stop_is_not_a_crash, tmp)
+        old_only(_elicitation_cancelled_on_kernel_death, tmp)  # SIGKILLs the kernel
         stop_kernel_at(tmp)
         _concurrent_boots(tmp)
     finally:

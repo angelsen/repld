@@ -446,6 +446,23 @@ class Bridge:
             time.sleep(0.1)
         raise TimeoutError(f"task {task_id} still working after {timeout}s")
 
+    def wait_cell(self, resp: dict, *, timeout: float = 10.0) -> str:
+        """The output of an `exec` that outran its wait, as its client learns of it.
+
+        The polled task's result under 2026-07-28, else the `task_done` push.
+        """
+        task_id = resp["result"]["_meta"]["task_id"]
+        if self.mcp2:
+            task = self.wait_task(task_id, timeout=timeout)
+            return task["result"]["content"][0]["text"]
+        push = self.wait_notification(
+            CHANNEL_METHOD,
+            kind="task_done",
+            where=lambda m: m["params"]["meta"].get("task_id") == task_id,
+            timeout=timeout,
+        )
+        return push["params"]["content"]
+
     def wait_notification(
         self,
         method: str,
@@ -601,6 +618,12 @@ class Kernel:
 def old_only(case: Callable[..., None], *args: object) -> None:
     """Run a case only the old bridge can pass: skipped under `--mcp2`, deleted at the flip."""
     if not MCP2:
+        case(*args)
+
+
+def mcp2_only(case: Callable[..., None], *args: object) -> None:
+    """Run a case only the 2026-07-28 front can pass: skipped without `--mcp2` until the flip."""
+    if MCP2:
         case(*args)
 
 
