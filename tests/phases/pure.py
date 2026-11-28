@@ -2868,6 +2868,19 @@ def _lease_routes() -> None:
     print("  ✓ lease open route: derived from a /cdp/<lease> url, nothing else")
 
 
+def _clamp_timeout() -> None:
+    """The bridge caps a tasks-capable `exec` wait and leaves malformed arguments to the kernel."""
+    from repld import bridge
+
+    cap = bridge.INLINE_MAX_S
+    clamp = bridge._clamp_timeout
+    assert_eq(clamp({"code": "1", "timeout": 150}), {"code": "1", "timeout": cap}, "above the cap")
+    assert_eq(clamp({"code": "1", "timeout": 5.5}), {"code": "1", "timeout": 5.5}, "below it")
+    for untouched in ({"code": "1"}, {"code": "1", "timeout": "150"}, ["code"], "x", None):
+        assert_eq(clamp(untouched), untouched, f"passes through: {untouched!r}")
+    print("  ✓ bridge._clamp_timeout: capped above 110 s, everything else untouched")
+
+
 def _taken_id_returns_when_the_taker_closes() -> None:
     """A session id a later registration took goes back to the newest live one when the taker closes."""
     import socket
@@ -3088,6 +3101,7 @@ def phase_2_pure() -> None:
     _channel_meta_keys()
     _ws_ping_policy()
     _taken_id_returns_when_the_taker_closes()
+    _clamp_timeout()
     _nofile_limit()
     _reconnect_waiters()
     _cli_args()

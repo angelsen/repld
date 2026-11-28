@@ -1387,3 +1387,14 @@ failing run, before any change.
     back to the newest live registered connection carrying it and drains the outbox there
     (`src/repld/ipc.py:/A take-over leaves the earlier holder/`). ran: phase 2,
     `_taken_id_returns_when_the_taker_closes`, failing before the fix.
+28. **The progress tick outlived the call it spoke for, and only `exec` had one.** It
+    checked the call's end alone, so it kept ticking after a cancel whose `requests/cancel`
+    missed and could write once after the final response; and a forwarded gist or browser
+    `tools/call` was as silent as a held `exec` (the kernel waits up to 30 s on the
+    bootstrap before it runs one). Every forwarded `tools/call` with a `progressToken` now
+    ticks until it is answered or cancelled, checked under the stdout lock
+    (`src/repld/bridge.py:/def _start_progress/`). source; no run.
+
+Also from that review, all confirmed in source and none refuted: stale docstrings naming
+`initialize`, the nudge and the modal; a pure case for `_clamp_timeout`; the changelog's
+"holds no session state" (it keeps no handshake or task state); the `exec` topic's wrap.

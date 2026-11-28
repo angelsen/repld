@@ -67,7 +67,7 @@ KERNEL_GONE = -31001
 UNSUPPORTED_VERSION = -32022
 
 POLL_INTERVAL_MS = 1000
-# How often an `exec` call still unanswered tells the client it is alive.
+# How often a forwarded call still unanswered tells the client it is alive.
 # Claude Code aborts a call that sent no response or progress for its idle
 # window, 30 s at the shortest setting (RUNLOG, break 25).
 PROGRESS_EVERY_S = 10.0
@@ -330,6 +330,7 @@ class Bridge:
             if call is None:
                 return
             call.cancelled = True
+            call.quiet.set()
             task_id, kernel_rid = call.task_id, call.kernel_rid
         with contextlib.suppress(_KernelGone, _RpcError):
             if task_id is not None:
@@ -488,10 +489,15 @@ class Bridge:
             return self._bridge_tool(str(name), params.get("arguments") or {})
         if name != "exec":
             forwarded = {"name": name, "arguments": params.get("arguments") or {}}
-            return self._complete(self._kernel("tools/call", forwarded, spawn=True))
+            answered = threading.Event()
+            self._start_progress(params, answered)
+            try:
+                return self._complete(self._kernel("tools/call", forwarded, spawn=True))
+            finally:
+                answered.set()
         with self._state_lock:
             call = self._calls[rid]
-        self._start_progress(params, call)
+        self._start_progress(params, call.quiet)
         try:
             result = self._exec(params, call)
         except _KernelGone:
@@ -500,17 +506,20 @@ class Bridge:
             result = None
         finally:
             call.done.set()
+            call.quiet.set()
             with self._state_lock:
                 del self._calls[rid]
         # A cancelled request is owed no response, finished or not.
         return None if call.cancelled else result
 
-    def _start_progress(self, params: dict, call: _Call) -> None:
-        """Send `notifications/progress` on the call's token until the call ends.
+    def _start_progress(self, params: dict, quiet: threading.Event) -> None:
+        """Send `notifications/progress` on the request's token until `quiet` is set.
 
-        A call held open (a long `timeout`, or a client with no tasks) is
-        silent for as long as its cell runs, and the client aborts a silent
-        call past its idle window, leaving the cell running (RUNLOG, break 25).
+        A forwarded call is silent for as long as the kernel works on it (a
+        held `exec`, a gist tool waiting on the bootstrap), and the client
+        aborts a silent call past its idle window, leaving the work running
+        (RUNLOG, break 25). `quiet` is checked under the stdout lock, so
+        nothing is written once the call was answered or cancelled.
         """
         token = (params.get("_meta") or {}).get("progressToken")
         if token is None:
@@ -518,10 +527,13 @@ class Bridge:
 
         def tick() -> None:
             for count in itertools.count(1):
-                if call.done.wait(PROGRESS_EVERY_S):
+                if quiet.wait(PROGRESS_EVERY_S):
                     return
                 progress = {"progressToken": token, "progress": count}
-                self._to_client(_notification("notifications/progress", progress))
+                with self._stdout_lock:
+                    if quiet.is_set():
+                        return
+                    self._write(_notification("notifications/progress", progress))
 
         threading.Thread(target=tick, daemon=True, name="repld-bridge-progress").start()
 
@@ -905,11 +917,15 @@ class Bridge:
     def _to_client(self, msg: dict) -> None:
         """Write one message to the client under the stdout lock."""
         with self._stdout_lock:
-            try:
-                sys.stdout.write(json.dumps(msg) + "\n")
-                sys.stdout.flush()
-            except BrokenPipeError, OSError, ValueError:
-                pass
+            self._write(msg)
+
+    def _write(self, msg: dict) -> None:
+        """Write one message to the client; the caller holds the stdout lock."""
+        try:
+            sys.stdout.write(json.dumps(msg) + "\n")
+            sys.stdout.flush()
+        except BrokenPipeError, OSError, ValueError:
+            pass
 
 
 class _Call:
@@ -922,6 +938,8 @@ class _Call:
         self.task_id: str | None = None
         self.sock: socket.socket | None = None
         self.done = threading.Event()
+        # Set once the call was answered or cancelled: no progress after it.
+        self.quiet = threading.Event()
 
 
 class _RpcError(Exception):
