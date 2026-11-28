@@ -1372,3 +1372,18 @@ sweep reclaims them, and they were not removed by hand.
 session 1 (`mcp2_bridge.py`, `mcp2_wire.py`, optional members); the three probe files added
 here add none. They were not fixed: the two spike files are evidence for rows already
 recorded, and the real bridge replaced them.
+
+### Review of ec4133c9..d355cb2d
+
+A second code review gave seven candidates. Each was confirmed in source, and the first by a
+failing run, before any change.
+
+27. **The taken-id handoff went with rebind, and it was not rebind's.** Section 1 listed "the
+    taken-id restore" for deletion because it "restored a holder for owed and parked
+    pushes, which no longer exist"; the outbox came back with break 16, and the restore
+    did not. With bridges A then B registered under one id and B closing, A stayed live
+    while `find_claude_session` read None, `notify(session=)` answered False and a `defer()`
+    push owed to the id sat in the outbox until it expired. `_on_reader_done` hands the id
+    back to the newest live registered connection carrying it and drains the outbox there
+    (`src/repld/ipc.py:/A take-over leaves the earlier holder/`). ran: phase 2,
+    `_taken_id_returns_when_the_taker_closes`, failing before the fix.

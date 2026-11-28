@@ -24,6 +24,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `get_task` snapshots carry `started_at` (epoch seconds), in `structuredContent` and the tool's `outputSchema`.
 
+### Fixed
+
+- A session id taken over by a second connection (a resume of the same conversation in another pane) went unmapped when that connection closed, so targeted pushes to the still-live first one returned False; the id now returns to the newest live connection carrying it, and the outbox is drained to it.
+
 ### Removed
 
 - **`repld rebind`, and everything that re-keyed a connection**: `ipc.rebind_claude_session`, `park_pushes`, `unpark_pushes`, `list_claude_connections`, the `SUPERVISE_SEAT_PID` claim, the `sessions/rebind` method. A session is identified by what its bridge registers, and the inbox socket outlives `/clear` and a resume. Remove any SessionStart hook that runs `repld rebind`. **supervise 1.x calls these and stays on the last 0.24 release.**

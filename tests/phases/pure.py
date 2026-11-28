@@ -2868,6 +2868,49 @@ def _lease_routes() -> None:
     print("  ✓ lease open route: derived from a /cdp/<lease> url, nothing else")
 
 
+def _taken_id_returns_when_the_taker_closes() -> None:
+    """A session id a later registration took goes back to the newest live one when the taker closes."""
+    import socket
+    import tempfile
+
+    from repld import channel, ipc
+
+    with tempfile.TemporaryDirectory() as d:
+        srv = ipc.Server(Path(d) / "k.sock", lambda msg, session: None)
+        pairs = [socket.socketpair() for _ in range(3)]
+        try:
+            old, mid, new = (ipc.Session(ours) for ours, _ in pairs)
+            for s in (old, mid, new):
+                with srv.sessions_lock:
+                    srv.sessions.add(s)
+                srv.register_home(s, "shared", None, None, None)
+            assert_true(srv.find_claude_session("shared") is new, "the newest takes it")
+            srv._on_reader_done(new)
+            assert_true(
+                srv.find_claude_session("shared") is mid,
+                "the newest survivor carries it again when the taker closes",
+            )
+            srv._on_reader_done(mid)
+            assert_true(
+                srv.find_claude_session("shared") is old,
+                "and the older one after that",
+            )
+            owed = channel._build_channel_msg("owed", {"kind": "owed"})
+            srv._outbox["shared"] = [ipc._Owed(owed, time.monotonic() + 30)]
+            srv._on_reader_done(old)
+            assert_true(
+                srv.find_claude_session("shared") is None, "none left, none held"
+            )
+            assert_true(
+                "shared" in srv._outbox, "an unclaimed id keeps its owed pushes"
+            )
+        finally:
+            for ours, theirs in pairs:
+                ours.close()
+                theirs.close()
+    print("  ✓ a taken session id returns to the live connection when the taker closes")
+
+
 def _stop_flushes_inflight_reply() -> None:
     import json
     import socket
@@ -3044,6 +3087,7 @@ def phase_2_pure() -> None:
     _testing_standin()
     _channel_meta_keys()
     _ws_ping_policy()
+    _taken_id_returns_when_the_taker_closes()
     _nofile_limit()
     _reconnect_waiters()
     _cli_args()

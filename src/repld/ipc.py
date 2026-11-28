@@ -158,6 +158,9 @@ class Session:
         self.claude_project_dir: str | None = None
         self.claude_session_kind: str | None = None
         self.inbox_socket: str | None = None
+        # The order in which connections registered (`Server._register_seq`),
+        # so a close hands a taken id back to the newest survivor.
+        self.register_seq = 0
         # Set by `Server.register_home`: the one connection a 2026-07-28 bridge
         # holds, which its per-request connections stand behind.
         self.registered = False
@@ -324,6 +327,7 @@ class Server:
         self._claude_sessions: dict[str, Session] = {}
         # Bridge pid -> the connection that bridge registered; same lock.
         self._homes: dict[int, Session] = {}
+        self._register_seq = 0
         # claude_session_id -> pushes owed to whichever connection next
         # carries that id, oldest first. Same lock as `_claude_sessions`, so
         # a register and an enqueue cannot miss each other.
@@ -403,7 +407,8 @@ class Server:
     ) -> None:
         """Make `session` the home of its bridge process, under `session_id` when it has one.
 
-        The latest registration of an id or of a bridge pid wins.
+        The latest registration of an id or of a bridge pid wins, and the
+        id goes back to the newest earlier holder when that one closes.
         Whatever is owed to `session_id` (a `defer()` completion whose bridge
         had gone) is delivered here.
         """
@@ -414,6 +419,8 @@ class Server:
             session.claude_session_kind = session_kind
             session.inbox_socket = _check_inbox_socket(inbox_socket)
             session.code_mode = code_mode
+            self._register_seq += 1
+            session.register_seq = self._register_seq
             if session_id is not None:
                 self._claude_sessions[session_id] = session
             if session.peer_pid is not None:
@@ -552,16 +559,34 @@ class Server:
                 self._inflight_cv.notify_all()
 
     def _on_reader_done(self, session: Session) -> None:
-        """Clean up after a reader thread exits: unregister, close, run the close hooks."""
+        """Clean up after a reader thread exits: unregister, hand its id back, close, run the close hooks."""
         with self.sessions_lock:
             self.sessions.discard(session)
             if session.peer_pid and self._homes.get(session.peer_pid) is session:
                 del self._homes[session.peer_pid]
             # Only if it is still this session: a later registration of the id wins.
             sid = session.claude_session_id
+            heir = None
             if sid is not None and self._claude_sessions.get(sid) is session:
                 del self._claude_sessions[sid]
+                # A take-over leaves the earlier holder live but unmapped (a
+                # resume of the same conversation in another pane); without
+                # this its pushes are refused and what is owed to the id waits
+                # in the outbox until it expires.
+                heir = max(
+                    (
+                        s
+                        for s in self.sessions
+                        if s.registered and s.claude_session_id == sid and not s.closed
+                    ),
+                    key=lambda s: s.register_seq,
+                    default=None,
+                )
+                if heir is not None:
+                    self._claude_sessions[sid] = heir
         session.close()
+        if heir is not None and sid is not None:
+            self._drain_outbox(sid, heir)
         for hook in _close_hooks:
             try:
                 hook(session)
