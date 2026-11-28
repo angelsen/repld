@@ -1232,3 +1232,21 @@ fail as written.
 - **The outbox stays** (`channel.push_owed`, `ipc.deliver`, `_owe`, `_drain_outbox`,
   `_outbox`, `_Owed`, `expire_outbox`, `Post.QUEUED`): break 16 gave it a caller again. Park,
   successors and rebind still go, and `_owe`'s walk of `_successors` with them.
+
+### Commit 7: the kernel deletions
+
+One commit each: elicitation; rebind, ancestry, the seat pid and `repld rebind`; park and
+successors; `initialize` and negotiation (with `repld exec`'s handshake and its push
+rendering); the durable cache copies. The goodbye frame was not deleted (break 23).
+`register_claude_session` went with rebind, so `initialize` registered nothing for the one
+commit it outlived it; nothing but `repld exec` sent it.
+
+Breaks, numbered on from part 1's twenty-two:
+
+23. **The goodbye frame has a reader the design did not count.** Section 1 deleted
+    `Session.say_goodbye` because the bridge's crash push was its reason. A calling peer
+    kernel reads it too: `PeerDisconnected.clean` is true only after it
+    (`src/repld/peer.py:/async def _read_reply/`), and phase 19 asserts both sides
+    (`tests/phases/peers.py:/clean only after a goodbye/`). The frame stays, under the name
+    `GOODBYE_METHOD`, with its comment saying who reads it. source, found by grep before
+    the deletion.

@@ -27,7 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-from .core_schemas import BRIDGE_GOODBYE_METHOD, CHANNEL_METHOD
+from .core_schemas import CHANNEL_METHOD, GOODBYE_METHOD
 from .core_schemas import error as _error
 from .core_schemas import notification as _notification
 from .state import read_lock
@@ -205,11 +205,11 @@ class Session:
     def say_goodbye(self) -> None:
         """Mark the coming EOF as a clean shutdown.
 
-        Addressed to the bridge or a calling peer, never the client.
+        A calling peer reads it; a bridge ignores it.
         """
         with self.write_lock:
             if not self._closed:
-                self._write_msg(_notification(BRIDGE_GOODBYE_METHOD, {}))
+                self._write_msg(_notification(GOODBYE_METHOD, {}))
 
     # -- private helpers (called under write_lock) --------------------------
 

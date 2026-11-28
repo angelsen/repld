@@ -2897,7 +2897,7 @@ def _stop_flushes_inflight_reply() -> None:
         methods = [json.loads(ln).get("method", "reply") for ln in lines]
         assert_eq(
             methods,
-            ["reply", ipc.BRIDGE_GOODBYE_METHOD],
+            ["reply", ipc.GOODBYE_METHOD],
             "the in-flight reply reaches the wire before the goodbye",
         )
         c.close()

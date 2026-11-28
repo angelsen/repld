@@ -44,7 +44,7 @@ from typing import Any, NamedTuple
 
 from . import ipc, paths, sessions, tasks
 from .core_schemas import (
-    BRIDGE_GOODBYE_METHOD,
+    GOODBYE_METHOD,
     PEER_CALL_METHOD,
     PEER_ERR_REFUSED,
     PEER_ERR_UNRESOLVED,
@@ -793,7 +793,7 @@ class Peer:
     async def _read_reply(self, reader: asyncio.StreamReader) -> tuple[dict, bool]:
         """Read lines until the reply arrives; return it with its goodbye flag.
 
-        The goodbye flag is True when the callee sent `BRIDGE_GOODBYE_METHOD`
+        The goodbye flag is True when the callee sent `GOODBYE_METHOD`
         before disconnecting (an orderly stop), False otherwise.
         """
         goodbye = False
@@ -807,7 +807,7 @@ class Peer:
                 continue
             if msg.get("id") == _REQUEST_ID:
                 return msg, goodbye
-            if msg.get("method") == BRIDGE_GOODBYE_METHOD:
+            if msg.get("method") == GOODBYE_METHOD:
                 goodbye = True
 
     async def _request(self, method: str, params: dict) -> dict:

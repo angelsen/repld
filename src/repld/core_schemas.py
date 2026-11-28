@@ -26,9 +26,10 @@ TASKS_EXTENSION = META + "tasks"
 
 
 CHANNEL_METHOD = "notifications/claude/channel"
-# Kernel to bridge only: the last frame of a clean shutdown. A socket EOF with
-# no goodbye before it is a crash, and the bridge says so to its own client.
-BRIDGE_GOODBYE_METHOD = "notifications/repld/goodbye"
+# The last frame a kernel writes on every connection at a clean shutdown. A
+# calling peer reads it to tell an orderly stop from a crash
+# (`PeerDisconnected.clean`); the bridge ignores it (RUNLOG, break 23).
+GOODBYE_METHOD = "notifications/repld/goodbye"
 
 
 # -- Peer protocol -----------------------------------------------------------
