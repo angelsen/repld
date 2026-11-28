@@ -30,10 +30,7 @@ before the dict goes on the wire (`wire()`).
 # `initialize` handshake outright. Adopting it is a bridge rearchitecture,
 # not a version bump. Everything repld uses from 2025-06-18 (tool annotations,
 # structuredContent/outputSchema, resource templates) is additive, which is
-# what makes serving the older revisions from the same code correct. The one
-# exception is URL-mode elicitation (a secret gate): it is sent on a 2025-06-18
-# session because the client declared `elicitation.url`, which only a client
-# implementing 2025-11-25 does, and a version gate would disable it for all.
+# what makes serving the older revisions from the same code correct.
 PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 

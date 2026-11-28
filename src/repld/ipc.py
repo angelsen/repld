@@ -298,11 +298,6 @@ def can_elicit(session: Session) -> bool:
     return session.elicit_form and _is_elicitable(session)
 
 
-def can_elicit_url(session: Session) -> bool:
-    """Whether a URL-mode `elicitation/create` can reach a human via `session`."""
-    return session.elicit_url and _is_elicitable(session)
-
-
 def _is_elicitable(session: Session) -> bool:
     """Whether `session` is a live client with a return path.
 
@@ -362,8 +357,6 @@ class Session:
         self.claude_pid_claimed = False
         # Whether the client's `initialize` declared form-mode elicitation.
         self.elicit_form = False
-        # Same for URL mode, which a client declares separately from form.
-        self.elicit_url = False
         # Whether the bridge stamped `core_schemas.BRIDGE_CODE_MODE_KEY`: this
         # session's `exec` results are shaped for a script, not a reader.
         self.code_mode = False

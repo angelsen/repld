@@ -949,7 +949,6 @@ class Dispatcher(BrowserDispatchMixin):
             session.elicit_form = isinstance(elicitation, dict) and (
                 not elicitation or "form" in elicitation
             )
-            session.elicit_url = isinstance(elicitation, dict) and "url" in elicitation
             session.code_mode = params.get(BRIDGE_CODE_MODE_KEY) is True
         if session is not None and claude_id is not None:
             ipc.register_claude_session(

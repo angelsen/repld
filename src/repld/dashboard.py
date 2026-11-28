@@ -4,10 +4,6 @@ Pure-stdlib async HTTP server on an ephemeral port.  Two routes:
   GET /       inline HTML page (`dashboard_html.PAGE`)
   POST /api   JSON-RPC commands (state, browser.connect, browser.watch, etc.)
 
-and `/secret/<gate_id>`, the page where a human answers an `ask(secret=True)`
-gate. It is gated by that gate's own nonce, not the dashboard token, so the URL
-can be handed to an MCP client without handing it the API.
-
 The markup lives in `dashboard_html.py`. This module is the server: routing,
 the auth ladder, and the JSON-RPC dispatch.
 """
@@ -27,9 +23,6 @@ from . import tasks
 from .channel import push_kind
 from .dashboard_html import (
     PAGE,
-    SECRET_DONE_PAGE,
-    SECRET_GONE_PAGE,
-    SECRET_PAGE,
     UNAUTHORIZED_PAGE,
 )
 from .state import atomic_write_json
@@ -48,10 +41,6 @@ _token: str = ""
 # sender is on loopback. Holding the token is not licence to OOM the process
 # the token exists to protect.
 _MAX_BODY_BYTES = 1 << 20
-
-# Ceiling on a `POST /secret/...` body, which is read before its nonce is
-# checked (the nonce is in the body), so it is tighter than `_MAX_BODY_BYTES`.
-_MAX_SECRET_BYTES = 1 << 16
 
 # Ceiling on the request's header block. The same argument as `_MAX_BODY_BYTES`
 # (an unbounded read on loopback is an OOM the token was supposed to prevent)
@@ -619,45 +608,6 @@ async def _handle_page(
     )
 
 
-async def _handle_secret(
-    reader: asyncio.StreamReader,
-    writer: asyncio.StreamWriter,
-    method: str,
-    path: str,
-    query: str,
-    content_length: int,
-) -> None:
-    """Serve a secret gate's form (GET) or take its answer (POST)."""
-    from html import escape
-    from urllib.parse import parse_qs
-
-    from . import gates
-
-    gate_id = path.removeprefix("/secret/")
-    html = "text/html; charset=utf-8"
-    if method == "GET":
-        nonce = parse_qs(query).get("n", [""])[0]
-        prompt = gates.secret_prompt(gate_id, nonce)
-        if prompt is None:
-            await _send_response(writer, 404, SECRET_GONE_PAGE.encode(), html)
-            return
-        page = SECRET_PAGE.replace("__PROMPT__", escape(prompt)).replace(
-            "__NONCE__", escape(nonce)
-        )
-        await _send_response(writer, 200, page.encode(), html)
-        return
-    if content_length > _MAX_SECRET_BYTES:
-        await _send_response(writer, 413, b'{"error":"request body too large"}')
-        return
-    body = await asyncio.wait_for(reader.readexactly(content_length), timeout=5.0)
-    form = parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True)
-    nonce, value = form.get("n", [""])[0], form.get("value", [""])[0]
-    if not gates.submit_secret(gate_id, nonce, value):
-        await _send_response(writer, 404, SECRET_GONE_PAGE.encode(), html)
-        return
-    await _send_response(writer, 200, SECRET_DONE_PAGE.encode(), html)
-
-
 async def _handle_api_post(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
@@ -730,10 +680,6 @@ async def _handle_request(
 
     if method_http == "POST" and path == "/api":
         await _handle_api_post(reader, writer, headers, content_length, origin)
-        return
-
-    if path.startswith("/secret/") and method_http in ("GET", "POST"):
-        await _handle_secret(reader, writer, method_http, path, query, content_length)
         return
 
     await _send_response(writer, 404, b'{"error":"not found"}', origin=origin)

@@ -18,6 +18,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 
+- **Breaking: `ask(secret=True)` raises `RuntimeError` instead of asking.** The secret route is gone: the dashboard's `/secret/<gate_id>` page, the URL-mode elicitation that opened it, the `secret` key of `repld gate --json` and of the event log's gate entries. A secret must not pass through the MCP client, and the move to MCP 2026-07-28 leaves no way to send the page to one. Read a password or token from the environment (`./.env`).
+
 ## [0.24.3] - 2026-11-24
 
 ### Fixed
