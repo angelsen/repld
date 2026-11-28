@@ -816,6 +816,7 @@ rather than an architectural one — the exact pattern already exists twice in t
   whether a wedge that stalls every session should still reach all of them.
 
 ## Infra
+- [ ] Owner's call before 0.25.0 reaches it: `~/Projects/work/mymechanic-prod/repld_init.py` (a supervise 1.x cairn) calls the removed `channel.set_meta_augmenter` on its last line, so a 0.25 kernel there boots with `init_error`. Either drop that line (the file is supervise 1.x wiring throughout) or keep that cairn on 0.24 like supervise-pin.
 
 - [ ] House style rule 10 (ASCII only, no em dashes) is not held in the tracked Python files, counted 2026-11-24: 482 em dashes in 29 files (196 in `src`, 275 in `tests`, 10 in `scripts`, 1 in `examples`). Em dashes are not the whole breach: `src` holds 512 non-ASCII characters in 10 files (also 183 `→`, 102 `─`, and `·`, `×`, `✗`, `…`), some of them what `render.py` draws, which the rule has no exception for; `tests` holds 915, an uncounted part of them in the printed and asserted messages the rule excepts. A sweep rewords the prose ones and the rule then says what rendering may use; whether a lint can hold it is unchecked.
 - [ ] CI + lint pass — `ruff` and `basedpyright` are trivial to wire; the smoketest is the
