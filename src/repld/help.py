@@ -44,21 +44,22 @@ INSTRUCTIONS_BUDGET = 4096
 # Builtins recap also in GUIDE's `== Builtins ==` section; keep in sync.
 _EXEC_MODEL = (
     "Execution model: "
-    "exec runs code in shared __main__ (top-level await, _ / _N history). Past "
-    "`timeout` it returns the text `[task <id> still running after <timeout>s; "
-    "completion will arrive via channel]` and pushes a channel message on "
-    "completion, but a session that ends its turn may never see the push "
-    "(`claude -p` never does; an idle `claude --bg` worker only sometimes), so "
-    "poll get_task(task_id) before finishing if you need the result. "
+    "exec runs code in shared __main__ (top-level await, _ / _N history). It "
+    "answers inline when the cell ends within `timeout` (default 2 s). Past "
+    "that the call becomes a background task and you are given its result when "
+    "the cell ends, so leave `timeout` out unless you want to wait longer "
+    "inline (`claude -p` has no tasks: its call is held until the cell ends). "
     "Output is a head+tail preview; the full text is at [full output: /path], "
     "read it with Read/Grep. "
-    "defer(coro, label) runs a background task and pushes on completion (same "
-    "caveat). every(seconds, delay=0)(fn) runs fn periodically (fn.cancel(), "
-    "every.list()). "
-    "notify(content, *, session=None, exclude=None, **meta) pushes a channel "
-    "message; meta keys are letters, digits and underscores. "
-    "ask()/confirm()/choose()/form() block the cell on a human; declining "
-    "raises GateDeclined (confirm() returns False). "
+    "defer(coro, label) runs a background task and returns its id; the result "
+    "arrives later as a `[repld push kind=\"task_done\" ...]` message, which a "
+    "session that has ended (`claude -p`) never sees, so poll get_task(task_id) "
+    "before finishing if you need it. every(seconds, delay=0)(fn) runs fn "
+    "periodically (fn.cancel(), every.list()). "
+    "notify(content, *, session=None, exclude=None, **meta) sends such a push; "
+    "meta keys are letters, digits and underscores. "
+    "ask()/confirm()/choose()/form() block the cell on a human, who gets a "
+    "dialog; declining raises GateDeclined (confirm() returns False). "
     "no_display(value) returns value without re-printing it. "
     "A task that could run continuously (monitoring, polling, watching) should "
     "become defer() + notify() or @every. "
@@ -1532,8 +1533,8 @@ interrupted: its task is cancelled and its result discarded, but the thread runs
 to completion. If B must survive the caller going away, have the target defer()
 the work inside B and return a handle.
 
-A long peer call from an exec cell defers the cell like any slow cell: the
-`[task <id> still running ...]` reply, then a channel push with the value.
+A long peer call from an exec cell is a slow cell like any other: the call
+becomes a task and its result is the value.
 
 == Identity ==
 
@@ -1888,8 +1889,8 @@ Runtime state lives in $XDG_RUNTIME_DIR/repld/projects/<slug>/, never in
 the project directory.
 
 One asyncio loop, one __main__ namespace shared with the agent. Cells run
-via the MCP `exec` tool. Long tasks defer; channel pushes wake the agent
-when work completes, files change, webhooks fire, or human gates resolve.
+via the MCP `exec` tool. A slow cell becomes an MCP task; pushes wake the
+agent when deferred work completes, files change or webhooks fire.
 
 Commands:
   repld                    Start a kernel in cwd (with the live display)
@@ -1922,7 +1923,7 @@ Commands:
                            this worktree)
 
 Topics:
-  exec      exec / defer / get_task / cancel + channel kinds
+  exec      exec / defer / get_task / cancel + push kinds
   browser   Tab and Browser Python API
   gists     Auto-reloading module directories
   gates     ask / confirm / choose / form + notify
@@ -1937,13 +1938,22 @@ Topics:
 _TOPICS: dict[str, str] = {
     "exec": """\
 exec(code, timeout=2.0)
-  Inline within timeout; else this line, any output so far, + channel push:
-    [task <id> still running after <timeout>s; completion will arrive via channel]
-  The result is text. The task id is in that line, not a field; a value is
-  its Python repr, so print(json.dumps(x)) for a caller that parses it.
-  One session's calls (exec, get_task, cancel, tools) run one at a time on
-  its connection: concurrent calls (a script's Promise.all) run in sequence,
-  and an exec with a long timeout holds the others until it returns.
+  Inline when the cell ends within timeout. Past it, a client that takes MCP
+  tasks (interactive Claude Code, `claude --bg`) gets a task: the call
+  returns, the client polls, and the result is delivered when the cell ends.
+  A client with no tasks (`claude -p`) has its call held open until the cell
+  ends, whatever timeout said. An exec cell sends no completion push.
+  timeout is only how long to wait inline; leave it out unless you want a
+  longer inline wait. A cell that asks a human (ask/confirm/choose/form)
+  hands over at once: the human gets a dialog on that task.
+  The result is text; a value is its Python repr, so print(json.dumps(x))
+  for a caller that parses it. The task id the client names is the kernel's:
+  get_task and cancel take it, from any session, for an hour after it ends.
+  Calls from one session run concurrently: each rides a kernel connection
+  of its own.
+  Escape (a cancelled call) stops the cell; ending the session does not.
+  A kernel that dies under a task fails the task; the next call starts a
+  fresh kernel with an empty __main__.
 
   REPLD_CODE_MODE=1 in the bridge's environment (read once, at bridge start)
   shapes that session's exec results for a script (Claude Code's Code Mode):
@@ -1989,7 +1999,7 @@ no_display(value) → value
   binds _/_N). For functions that already print(...) their own output.
 
 defer(coro, label=None) → task_id
-  Fire-and-forget. Channel push on done. Visible to get_task/cancel.
+  Fire-and-forget. A task_done push on done. Visible to get_task/cancel.
   coro can also be a zero-arg callable that builds the awaitable —
   defer(lambda: asyncio.gather(a(), b())) — so gather()/create_task()
   construct on the kernel's loop instead of a sync cell's own thread.
@@ -2007,10 +2017,10 @@ every.cancel_all()  → None  stop all tickers
 get_task(task_id)  → {done, text, spill_path, ...}
 cancel(task_id)    → {cancelled: bool}
 
-Channel kinds:
-  task_done             exec or defer finished
+Push kinds (each arrives as a message headed [repld push kind="..." ...]):
+  task_done             a defer() task finished (an exec cell sends none)
   every                 periodic tick result or error (kind=every, label=fn_name)
-  awaiting_human        ask/confirm/choose/form pending (carries the answer command when headless)
+  awaiting_human        a gate with no dialog is pending (from defer() or the bootstrap; carries the answer command when headless)
   bg_task_error         uncaught exception in background task
   loop_blocked          asyncio loop blocked > 5s (task + stack holding it in meta/content)
   loop_kill             watchdog requested cancellation of the task holding the loop
@@ -2032,8 +2042,6 @@ Channel kinds:
   tab_closed            a tab you claim was closed from outside repld
   browser_disconnected  a url= browser was retired (reason in the text); broadcast
   browser_reconnected   Chrome reconnected and some tabs were lost; broadcast
-  kernel_started        the bridge's lazy spawn landed; the full tool list follows
-  kernel_crashed        the kernel died without a goodbye (pid, reason in meta); __main__ is gone
   browser_warning       a drag endpoint was occluded by another element (target in meta)
   pin_lost              pinned tab navigated cross-origin — pin contract broken (target in meta)
   browser_disconnect    dashboard disconnected a Chrome connection or tab
@@ -2343,33 +2351,35 @@ form() asks several typed fields in one prompt. A field is str, int, float,
 bool, a list of strings (a choice) or a dict holding a primitive JSON-schema
 property ({"type": "integer", "minimum": 1}); nested values raise ValueError.
 minimum, maximum, minLength, maxLength and enum bind every surface; format
-only shapes the Claude Code modal.
-Without a Claude Code modal it is answered as one JSON object.
+only shapes the Claude Code dialog.
+Without a dialog it is answered as one JSON object.
 
 Blocks the cell until a human answers. Five surfaces can answer, and
 they race — first one wins:
-  Claude Code      an MCP elicitation modal on the session that ran the cell
-                   (client declares `elicitation`; never for `bg` workers).
-                   Accept answers. Decline is a no: confirm() returns False,
-                   the others raise GateDeclined. Esc answers nothing and the
-                   gate stays open for the surfaces below.
+  Claude Code      a dialog on the session that ran the cell, for a gate the
+                   cell itself opened. Accept answers. Decline is a no:
+                   confirm() returns False, the others raise GateDeclined.
+                   Esc answers nothing and the gate stays open for the
+                   surfaces below. `claude -p` asks nobody: its call returns
+                   text naming the gate and the answer command. A gate
+                   opened from defer() has no dialog.
   kernel pane      only if the kernel was started as `repld` in a terminal
   pin pill         pass tab= (requires tab.pin()); confirm/choose only
   repld gate       any kernel, from the project dir — the headless answer
   dashboard        the strip above the tabs (`repld dashboard`)
 An auto-spawned kernel (Claude Code's bridge, `repld restart`) has no pane,
-so `repld gate` is the usual route; the awaiting_human push says so and
-carries the gate id. `repld gate` lists what's pending, `repld gate answer
+so `repld gate` is the usual route outside the dialog; for a gate with no
+dialog the awaiting_human push says so and carries the gate id. `repld gate` lists what's pending, `repld gate answer
 <id> <value>` resolves it, and `repld log -f` shows gates as they open.
 ask() accepts tab= for symmetry, but the pill has no text input.
 No gate takes a secret: ask(secret=True) raises, since the answer would pass
 through the client. Read a password or token from the environment (./.env).
 TimeoutError if no default and timeout expires — pass timeout= for any gate
 that must not park a cell indefinitely.
-Emits awaiting_human channel while blocked.
+A gate with no dialog pushes awaiting_human while blocked.
 
 notify(content, *, session=None, exclude=None, **meta)
-  One-shot channel push. With no session=, broadcasts to all MCP sessions.
+  One-shot push. With no session=, broadcasts to all MCP sessions.
   session=<claude_session_id> targets one Claude Code session by the id
   claude_sessions() lists — returns True if delivered, False if that
   session isn't connected. No
@@ -2493,12 +2503,11 @@ REPL session — import libraries, build up objects, iterate.
 === Timing and deferred tasks ===
 
 If code finishes within timeout (default 2s), result is returned inline.
-Otherwise exec returns the line
-`[task <id> still running after <timeout>s; completion will arrive via channel]`
-(the task id is in that text, not a field) and pushes a channel
-notification when done. Output spills to a file; the inline response
-shows a head+tail preview with a path to the full output. Use Read/Grep
-on that path for the full result.
+Otherwise the call becomes an MCP task: it returns, the client polls it,
+and you are given the result when the cell ends (`claude -p` has no tasks,
+so its call is held open until then). No push is sent for it. Output
+spills to a file; the response shows a head+tail preview with a path to the
+full output. Use Read/Grep on that path for the full result.
 
 For intentionally long work, use defer():
 
@@ -2512,8 +2521,8 @@ pre-built awaitable, so the gather() call happens on the kernel's loop:
 
   defer(lambda: asyncio.gather(one("a"), one("b"), return_exceptions=True))
 
-This returns the task_id immediately. The channel notification arrives
-when the coroutine completes (or fails).
+This returns the task_id immediately. A `[repld push kind="task_done" ...]`
+message arrives when the coroutine completes (or fails).
 
 === Dispatching a subprocess ===
 
@@ -2677,7 +2686,7 @@ Both the agent and the human see the same live objects.
 Injected into __main__:
 
   notify(content, *, session=None, exclude=None, **meta)
-                               push a channel notification. With no session=,
+                               push a message to sessions. With no session=,
                                broadcasts to every connected MCP session.
                                session=<claude_session_id> targets one by the
                                id claude_sessions() lists — returns False if
@@ -2700,7 +2709,7 @@ Injected into __main__:
   peer_caller()                inside a call another kernel made to this one:
                                who asked (kernel, Claude session, call chain);
                                None otherwise.
-  defer(coro, label=)          fire-and-forget; channel push on completion
+  defer(coro, label=)          fire-and-forget; task_done push on completion
   every(seconds, delay=0)(fn)  periodic ticker; fn.cancel() stops it.
                                delay= defers the first tick — a watchdog
                                registered as a resource comes up would
@@ -2709,16 +2718,17 @@ Injected into __main__:
                                 re-printing it (still binds _/_N)
   ask(prompt) / confirm(prompt) / choose(prompt, options) / form(prompt, fields)
                                block the cell on human input. Answered from
-                               a Claude Code modal (elicitation),
+                               a Claude Code dialog (for a gate the cell
+                               itself opened),
                                the kernel's pane, from a pinned tab's pill
                                (confirm/choose, via tab=), or with
                                `repld gate answer <id> <value>` — the last
                                is the only one a headless kernel has, and
                                headless is the usual case. Pass timeout=
                                for a gate that must not park a cell forever.
-                               Declining the modal is a no: confirm() returns
+                               Declining the dialog is a no: confirm() returns
                                False, the rest raise GateDeclined; Esc answers
-                               nothing. The push tells you which surface to use.
+                               nothing.
 
 == Browser ==
 
@@ -2846,7 +2856,7 @@ HMR reload behind a native confirm dialog nothing can dismiss.
 
 Gate write operations. Anything that mutates state should call
 tab.confirm(prompt) or tab.choose(prompt, options) first. The gate appears
-on every surface at once (the Claude Code modal, the pill, the pane, the
+on every surface at once (the Claude Code dialog, the pill, the pane, the
 dashboard, `repld gate`) — first resolution wins.
 
 That's repld's own gate — separate from a native confirm()/prompt() the

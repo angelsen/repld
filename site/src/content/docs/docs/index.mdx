@@ -1,6 +1,6 @@
 ---
 title: What is repld?
-description: A live Python kernel for your agent — shared namespace, channel push, browser automation, gists.
+description: A live Python kernel for your agent — shared namespace, push messages, browser automation, gists.
 ---
 
 repld is a persistent Python kernel that runs in your project directory. You and your agent share one namespace — the same `__main__`, the same variables, the same running state.
@@ -14,22 +14,22 @@ The browser is a first-class object: attach to your logged-in Chrome tabs, disco
 ## How it works
 
 ```
-Terminal 1:  claude --dangerously-load-development-channels server:repld
+Terminal 1:  claude                   # the agent, with repld registered
 Terminal 2:  repld exec               # you — same namespace, same state
 ```
 
 You don't start the kernel. Claude Code spawns `repld bridge`, which attaches to a kernel already running for the project or spawns a headless one the first time a repld tool is actually used. Run `repld` yourself only when you want the live TUI display instead.
 
-The agent calls `exec` to run Python. Short code returns inline; long-running tasks return a `task_id` and push a channel notification when done. You can inspect or modify anything the agent created from your own REPL.
+The agent calls `exec` to run Python. Short code returns inline; a long-running cell becomes a background task whose result is delivered when it ends. You can inspect or modify anything the agent created from your own REPL.
 
 ## Core primitives
 
 | Primitive           | What it does                                                  |
 | ------------------- | ------------------------------------------------------------- |
 | `exec`              | Run Python in the shared kernel                               |
-| `defer(coro)`       | Fire-and-forget background task, pushes channel on completion |
+| `defer(coro)`       | Fire-and-forget background task, pushes on completion         |
 | `@every(seconds)`   | Periodic ticker — survives past the exec that started it      |
-| `notify(content)`   | Push a channel notification to the agent                      |
+| `notify(content)`   | Push a message to the agent                                   |
 | `browser.get(glob)` | Attach to a Chrome tab by URL pattern                         |
 | `tab.fetch(url)`    | In-page fetch — inherits the browser's session                |
 

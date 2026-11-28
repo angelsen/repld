@@ -1,6 +1,6 @@
 # repld
 
-A live Python kernel for your agent. Shared namespace, channel push, a scriptable browser, and one-off code that hardens into tools.
+A live Python kernel for your agent. Shared namespace, push notifications, a scriptable browser, and one-off code that hardens into tools.
 
 ```bash
 uv tool install repld-tool
@@ -10,7 +10,7 @@ uv tool install repld-tool
 
 - **Persistent kernel** — one long-running Python process in your project directory. State survives across turns.
 - **Shared namespace** — you and the agent operate on the same `__main__`. Inspect its variables, patch its functions, take over mid-task.
-- **Channel push** — long jobs, timers, file watchers, and webhooks push back as notifications. The agent reacts; it never polls.
+- **Push** — a slow cell becomes a background task whose result comes back by itself; deferred jobs, timers, file watchers, and webhooks push a message to the session. The agent reacts; it never polls.
 - **Browser** — attach to your logged-in Chrome via CDP. Every mutation settles, then returns the accessibility tree, network delta, and console delta.
 - **Gists** — plain Python files the kernel hot-reloads. Reverse-engineer an API once, import it forever, link it across projects, register it as an MCP tool.
 
@@ -21,10 +21,10 @@ uv tool install repld-tool        # global install (recommended)
 
 cd your-project
 claude mcp add repld -- repld bridge   # register it with the client
-
-# channel push is a research preview, so it takes a development flag
-claude --dangerously-load-development-channels server:repld
+claude
 ```
+
+repld speaks MCP revision 2026-07-28 only (measured with Claude Code 2.1.332).
 
 You don't have to start the kernel yourself: `repld bridge` spawns a headless
 one for the project if none is running, and restarts it if it dies. Run `repld`
@@ -52,7 +52,7 @@ For browser integration, start the kernel with `repld browser` instead of `repld
 import httpx
 httpx.get("https://api.example.com/status").json()
 
-# long-running — returns task_id, pushes channel notification on completion
+# long-running — becomes a background task; its result is delivered when it ends
 import asyncio
 await asyncio.sleep(30)
 notify("done", kind="migration")
@@ -68,7 +68,7 @@ async def check_overdue():
                kind="overdue", invoice_id=inv.id)
 ```
 
-The kernel runs the watcher; the agent reacts to each channel notification.
+The kernel runs the watcher; the agent reacts to each pushed message.
 
 ## With an existing app
 
@@ -95,7 +95,7 @@ Nothing to pass — open `claude` (or run `repld` for the live display) and the 
 
 | Tool | What it does |
 |------|-------------|
-| `exec` | Execute Python. Returns inline within timeout (default 2s); otherwise returns `task_id` and pushes channel on completion. |
+| `exec` | Execute Python. Returns inline within timeout (default 2s); otherwise the call becomes an MCP task and its result is delivered when the cell ends. |
 | `get_task` | Status + head/tail preview of a running task's output. |
 | `cancel` | Cancel a running task by id. |
 | `repld_restart` | Restart the kernel, discarding in-memory state. The MCP session survives — the bridge respawns and replays the handshake. Not needed for gist edits; those auto-reload. |
@@ -143,11 +143,11 @@ Output from every cell spills to `$XDG_RUNTIME_DIR/repld/` — the inline respon
 ## Kernel builtins
 
 ```python
-notify(content, **meta)        # channel push to the agent (session=/exclude= to target)
+notify(content, **meta)        # push a message to the agent (session=/exclude= to target)
 await ask(prompt)              # block on free-form human input
 await confirm(prompt)          # block on yes/no
 await choose(prompt, options)  # block on pick-one
-defer(coro, label=None)        # fire-and-forget, channel push on completion
+defer(coro, label=None)        # fire-and-forget, a push on completion
 @every(seconds, delay=0)       # periodic ticker, fn.cancel() to stop
 no_display(value)              # return a value without re-printing it
 claude_sessions()              # connected Claude Code sessions
@@ -211,9 +211,6 @@ Re-importing after edits auto-reloads. Gists can declare dependencies (`__repld_
 ## Scope
 
 `repld` executes arbitrary Python in your project environment. It is a **dev-time tool** — never a runtime dependency. The IPC socket is localhost-only with user-only permissions.
-
-Channel push is a research preview, so it takes a development flag:
-`claude --dangerously-load-development-channels server:repld`.
 
 ## License
 

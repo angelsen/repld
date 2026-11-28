@@ -120,11 +120,11 @@ CORE_TOOLS: list[dict] = [
         "title": "Get task",
         "description": (
             "Fetch current status and a head+tail preview of a task's output. "
-            "Use Read on the returned `spill_path` for full content. Poll this "
-            "yourself, in a loop, before ending your turn if you need the "
-            "result: a one-shot client (`claude -p`) never sees a later channel "
-            "push, and an idle `claude --bg` worker is woken only without "
-            "bypassPermissions and before the host retires the idle job."
+            "Use Read on the returned `spill_path` for full content. For a "
+            "defer() task, poll this before ending your turn if you need the "
+            "result: a session that has ended (`claude -p`) never sees the "
+            "completion push. A slow exec's result is delivered by the client; "
+            "this reads it from another session, or after a relaunch."
         ),
         "inputSchema": {
             "type": "object",

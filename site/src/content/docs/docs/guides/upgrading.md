@@ -92,7 +92,7 @@ mv repl.py repld_init.py
 | `.pyrepl.dashboard`  | `…/kernel.dashboard`                                 |
 | `.gitignore` block   | nothing to ignore                                    |
 | `.mcp.json`          | `claude mcp add repld -- repld bridge`               |
-| `CLAUDE.md` block    | the MCP `initialize` instructions                    |
+| `CLAUDE.md` block    | the MCP server instructions                           |
 | `repl.py` + `--init` | `repld_init.py`, auto-detected                       |
 
 `./gists/`, `./gists/.links` and `./.env` are unchanged — source, not state.

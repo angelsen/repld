@@ -42,10 +42,10 @@ The kernel is then keyed on, and always started from, the repo's main checkout (
 
 ## Connect Claude Code
 
-Launch Claude Code with channel support:
+Launch Claude Code; no flag is needed (repld speaks MCP revision 2026-07-28, measured with Claude Code 2.1.332):
 
 ```bash
-claude --dangerously-load-development-channels server:repld
+claude
 ```
 
 Claude Code spawns `repld bridge` as a stdio subprocess. If a kernel for this project is already running, the bridge attaches to it; if not, MCP discovery is answered from a cache and a headless kernel is spawned lazily on the first real tool call — so a session that never touches repld never pays for one. The agent can now call `exec` to run Python.
@@ -66,7 +66,7 @@ You don't have to start a kernel by hand, but you can watch and control one from
 
 ```bash
 repld status     # pid, uptime, socket, active tasks — plus live kernels elsewhere
-repld log -f     # follow the same cells and channel pushes the display renders
+repld log -f     # follow the same cells and pushes the display renders
 repld tasks      # in-flight defer() tasks and @every tickers, --json for detail
 repld start      # start a headless kernel now (no-op if one is running)
 repld restart    # stop, then start a fresh headless kernel
