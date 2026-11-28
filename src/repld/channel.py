@@ -17,7 +17,6 @@ function-local ``from .kernel import push_channel`` to dodge a cycle.
 """
 
 import time
-from collections.abc import Callable
 
 from . import events, ipc
 from .core_schemas import notification as _notification
@@ -26,23 +25,6 @@ from .tasks import spill_marker as _spill_marker
 from .tasks import spill_text as _spill_text
 
 _META_VALUE_LIMIT = 2000
-
-# Optional single callback, same shape as events.set_sink: a project's
-# repld_init.py registers one so push_channel never has to import anything
-# project-specific.
-_meta_augmenter: Callable[[], dict[str, str]] | None = None
-
-
-def set_meta_augmenter(fn: Callable[[], dict[str, str]] | None) -> None:
-    """Register (or clear) a callback whose returned dict merges into every push's meta.
-
-    Must be synchronous and cheap: push_channel runs on whatever thread or
-    loop called it, including the kernel's shared asyncio loop. Exceptions
-    are swallowed so a broken augmenter drops its own contribution instead
-    of taking every push in the kernel down with it.
-    """
-    global _meta_augmenter
-    _meta_augmenter = fn
 
 
 def push_channel(
@@ -148,11 +130,6 @@ def push_kind(
 
 def _build_channel_msg(content: str, meta: dict | None) -> dict:
     """Compose the JSON-RPC notification dict from `content` and `meta`."""
-    if _meta_augmenter is not None:
-        try:
-            meta = {**_meta_augmenter(), **(meta or {})}
-        except Exception:
-            pass  # a broken augmenter must never break the push (events.set_sink's own rule)
     meta = meta or {}
     sp = _spill_text(content, label="channel")
     content = sp["text"]

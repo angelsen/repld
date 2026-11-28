@@ -10,16 +10,8 @@
 - [ ] `site/src/content/docs/**` has never been audited line by line against `help.py`: only the `py3.12` path and the channel kinds table were compared (recaps 01e56d59, a5fb7c4e). `guides/getting-started.md` keeps its own `load_dotenv` passage, a second copy of the `.env` rules outside `help.py` (recap 5eda672b).
 - [ ] `repld://docs/browser`'s `== Behavior recap ==` (3.6 KB) still restates the `browser` topic and the tool descriptions, and `REPLD_BROWSER_ACTION_GRACE_S` and the 600 s `wait_captcha` limit are named only in passing (recap 665cf1dd).
 
-## Rebind
+## macOS
 
-- [ ] `Server._claude_ids` (r51) has no case for the pending path's record lookup (`rebind_claude_session` with a record and no connection under the claude) or for `_find_replaced_id_locked`'s live-holder refusal; the `via_cmd` leg of `_rebind_carries_owed_pushes` covers the matched path only.
-- [ ] `_claude_ids` entries outlive their `claude`: a reused pid's first `resume` rebind on the pending path would inherit a dead claude's last id. Key the record on the claude's `/proc/<pid>/stat` start time as well.
-- [ ] `_successors`' `_SUCCESSORS_MAX` eviction has no case.
-- [ ] No case fails without the re-key path's `_note_claude_id_locked(session, new_id)` in `rebind_claude_session`: rebind A->B on a kept bridge, a restart registering C, then the hook's rebind(C) would read A, not B, as the replaced id and B's owed push would stay queued.
-- [ ] A hook rebind processed before the old bridge's EOF finds the old id still live, records no succession (`_find_replaced_id_locked` refuses a live holder), and the old id's later pushes sit in `_outbox` until expiry; same as before r51. Shape: record a deferred succession applied when the old connection closes unless the id re-registered.
-- [ ] The known ordering (a rebind arrives before the restarted bridge registers while a background agent's bridge sits under that claude) has no case for the hook's no-`old_id` call, which re-keys the other connection instead of refusing.
-
-- [x] A rebind's cost on macOS grew with the connections (0.30 to 0.35 s with 8 bridges, one `ps` snapshot per walk and per claude check). `register_claude_session` and `rebind_claude_session` now read one snapshot (`ipc._read_tree`) and pass it down; re-measured on macOS 27.2 with the same 8 bridges: 0.039 to 0.065 s, median 0.052 s.
 - [ ] On macOS only phases 2, 5, 15 and 19 have run (all pass on 27.2 arm64); every other phase (1, 3, 4, 6 to 14, 16 to 18, 20) has never run there.
 
 ## Gist deps tooling
@@ -223,11 +215,6 @@ infinite scroll.
     `claude` both resolve, and a rebind with 8 bridges each under its own `claude` re-keys every
     one, 0.052 s median) The one-snapshot `ps` read (`ipc._read_ps_table`) was built and tested on Linux only (procps
     `comm`, a canned macOS-shaped table).
-  - [ ] `SUPERVISE_SEAT_PID` claims a hosted seat's `claude` where the tree shows none; measured on
-    the Mac only with the tree reads emptied, not in a live seat's `/clear`, through
-    `bind.rebind_exec`'s re-exec, or for a pending id taken by a restarted bridge. With the
-    Homebrew `comm` measured as `claude`, no measured case reaches the claim: `ps -o comm=` of a
-    live seat's `claude` under supervise decides whether it is removed.
   - [ ] Unverified: whether a kernel started over ssh on a Mac can codesign. One 2026 write-up
     says no (`errSecInternalComponent`, needs the GUI session via `launchctl asuser` or a
     LaunchAgent); `PEERS_GUIDE` warns, nothing was tested. docduty note:
@@ -823,8 +810,7 @@ rather than an architectural one — the exact pattern already exists twice in t
   35%), so the push said "likely sync I/O"; the process's own `VmSwap` against `VmRSS`, or its
   `majflt` delta across the wedge, would name it. (2) What took that kernel to
   1.67 GB is most likely the event store's unreclaimed deletes, fixed since by rotation (the live kernel was not inspected). `compression=None` on a local-port connect is still a cheap 10x on big frames, but it
-  would not have prevented either wedge. The routing half (a holderless block should reach the
-  master, not every session) is supervise's, in its `TODO.md` under `src/supervise/routing.py`.
+  would not have prevented either wedge.
 - [ ] **Move captured bodies out of DuckDB into a byte-capped map keyed by request id** — the
   `Network.responseBodyCaptured` rows `capture.py` inserts are blobs read back by id
   (`CDPSession.fetch_body`), so the event store adds nothing for them, and they are what makes
@@ -837,7 +823,7 @@ rather than an architectural one — the exact pattern already exists twice in t
   none (a loop callback holds no task), sets `fallback_broadcast=True`: every connected session
   gets it, and on 2026-11-21 each idle armed seat spent a turn answering one that was not its
   own. The kernel cannot tell who should hear it. An opt-in owner session for kernel-level
-  events (a setting the project's supervisor fills, a master's seat in supervise's case) would
+  events (a setting the project's supervisor fills) would
   let a holderless push reach it alone and keep the broadcast as the default where none is set.
   Unbuilt: whether an owner is a session id, a gist-registered callback or an env value, and
   whether a wedge that stalls every session should still reach all of them.
@@ -873,9 +859,6 @@ Follow-ups to 0.11.1-0.11.3 (rebind `old_id=`, bridge `kernel_crashed` push, bri
 - [x] A kernel refuses a signal aimed at its own process group for every project, without per-project init: `os.killpg(own_pgid, ...)` or `os.kill(-own_pgid, ...)` from a cell raises before signalling. 2026-11-01: a worker tore down its dev server with `os.killpg` on a pid whose group was the kernel's, and the SIGKILL took every session's state in it. Today only each project's `repld_init.py` guards it (`gists/kill_guard.py` in bulletins-chat and in the supervise cairn).
 - [x] `rebind_claude_session(new_id, pid, old_id=...)` with no connection in `pid`'s own pane takes another pane's: 2026-11-04 08:4x, four `/clear`s at once in supervise panes whose bridges had not reattached after the 23:46 kernel restart (a gap longer than the 30 s window; each bridge reconnected only on its session's first MCP call, still labelled with its predecessor's id). Each hook's `old_id=` matched nothing, the bare call fell through to the depth tie-break, and the only connection in the tree, the master pane's bridge, was relabelled by each clear in turn (b2eb, 0b12, 67bd, fb70 stole it one after another; the master's `current_session_id()` read `fb704cc9`, its `roster.tell` came back to itself). Wanted: the match bounded to the pane's own `claude` subtree (the hook's ancestor), `LookupError` when that holds no connection, never a walk up to a shared tmux ancestor. Theft fixed in cc2e7b51; the refused pane's mislabel fixed by a kept pending rebind applied when its bridge registers. Fixed by hand with five explicit rebinds (`supervise` ledger `~/supervise-patches/day-2026-11-04-batch.txt`, the 08:5x line).
 - [x] Id-collision warning in `Server.register_claude_session` (a new connection taking an id a live one holds, stderr only) is tested by `_id_collision_warning` in phase 15 (9914a0c1); negative checks 2026-11-06: removing the `stderr.write` and removing the `holder is not session` guard each fail it. Phases 6-14, 16, 18, 19 passed against the deferred-rebind change in `ipc.py` at e5bad543.
-- [ ] (deferred 2026-09-30: `claude_code_research` now reads the whole tag up to `>`, so the 600-char prefix problem is gone on their side) Channel tag order: `kind=` and `task_id=` before `roster=` (peer finding 4; the roster attribute ran to 621 chars) so fixed-prefix parsers work.
-- [ ] Rebind keys on `comm == "claude"` (recaps e655a6b6, 3763948b): if Claude Code ever runs under another process name, `ipc.rebind_claude_session`'s ancestor walk is unbounded again and the pane-theft of 2026-11-04 returns. Re-check after a Claude Code upgrade that changes the binary name.
-- [ ] A rebind with `old_id=` that matches nothing under the pane's `claude` now raises `LookupError` at the claude boundary instead of walking up. The hook's bare-call fallback (the incident's path) was not inspected, so whether a fallback still reaches the raise is unchecked.
 - [ ] Whether Claude Code runs several SessionStart hooks in sequence or in parallel is unmeasured; it matters to anything that pins `repld rebind`'s order against another hook (recap ffe9e89c).
 - [x] A pending rebind (`_PendingRebind`) did not carry pushes already held in `Server._outbox` under the old id. `register_claude_session` now drains the stale id's outbox before the successor's; phase 15 `_deferred_rebind` covers it.
 - [ ] The boot sweep's flock fix (6be58531) leaves a narrow window: a boot contending for a dead project's `kernel.flock` in the instant `state.sweep_dead_project_dirs` holds it, before the unlink, exits 0 as if an incumbent existed. No kernel results until the next trigger; not reproduced.

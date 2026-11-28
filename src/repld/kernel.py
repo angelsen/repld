@@ -280,7 +280,7 @@ def _notify(content, *, session=None, exclude=None, **meta) -> bool | None:
     path (session left at its default None; combining it with an explicit
     session is a contradiction and exclude is silently ignored then): skips
     that one session. For a self-report that already has this update some
-    other way (its own synchronous return value, e.g. roster.report()) and
+    other way (its own synchronous return value) and
     doesn't need it echoed back to itself, current_session_id() is the id
     to pass. An id that doesn't resolve to a connected session (already
     disconnected, never connected) is a no-op, the same as not excluding

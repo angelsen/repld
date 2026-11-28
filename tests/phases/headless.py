@@ -425,7 +425,7 @@ def _inbox_for_every_kind(tmp: Path) -> None:
             b.exec("pass", call_timeout=40)  # a kernel is up and knows this session
         out = content_text(
             pane.exec(
-                "r = [notify('hello', session=s, kind='probe', task_id='t1', roster='x' * 50)"
+                "r = [notify('hello', session=s, kind='probe', task_id='t1')"
                 " for s in ('bg-sess', 'pane-sess', 'rogue-sess')]\nprint(r)",
                 call_timeout=40,
             )
@@ -440,7 +440,7 @@ def _inbox_for_every_kind(tmp: Path) -> None:
             assert_eq(
                 params["meta"],
                 {"kind": "probe", "task_id": "t1"},
-                "kind and task_id lead its text, roster stays out",
+                "kind and task_id lead its text",
             )
         try:
             rogue.wait_notification(CHANNEL, kind="probe", timeout=1.5)

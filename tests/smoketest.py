@@ -116,7 +116,6 @@ from phases.channels import (
     phase_4c_claude_sessions,
     phase_4d_channel_spill,
     phase_4e_exclude_and_current_session_id,
-    phase_4f_meta_augmenter,
 )
 from phases.core import (
     phase_3,
@@ -180,7 +179,6 @@ PHASES = {
         phase_4c_claude_sessions(k),
         phase_4d_channel_spill(k),
         phase_4e_exclude_and_current_session_id(k),
-        phase_4f_meta_augmenter(k),
     ),
     5: lambda k: (
         phase_5(k),

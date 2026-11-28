@@ -250,7 +250,7 @@ class Session:
         """One bare `type:user` line to the session's inbox socket.
 
         It arrives framed as a peer's message with no meta, so `kind`/`task_id`
-        ride in the text (and `roster`, which can run to 600 chars, stays out).
+        ride in the text.
         A failure never closes the session (the bridge connection is fine) but
         reads as `Post.FAILED`. Short timeout: this runs on the kernel loop.
         """
@@ -259,9 +259,7 @@ class Session:
         head = " ".join(
             f'{k}="{meta[k]}"' for k in ("kind", "task_id") if k in meta
         ) + "".join(
-            f' {k}="{v}"'
-            for k, v in meta.items()
-            if k not in ("kind", "task_id", "roster")
+            f' {k}="{v}"' for k, v in meta.items() if k not in ("kind", "task_id")
         )
         text = f"[repld push {head.strip()}]\n{params.get('content', '')}"
         line = json.dumps(
