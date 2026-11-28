@@ -1023,3 +1023,35 @@ owner had running, one second after `~/.repld/gists/gnome_desktop.py` and
 `gnome_desktop_helper.py` changed on disk (not by this session; the scratch kernel's own
 copy, in its scratch state home, was written at 15:22:21). The worktree has a `.venv`
 (gitignored) from `uv run`.
+
+## Session 2b: the cutover, part 1
+
+2026-11-28, on `agent-cutover` off `376e4b06`. Claude Code 2.1.332, Haiku 5.5. Commits 1 to 6
+of "Order for 2b"; commits 7 to 10 are part 2. Two disposable sessions (`cm`, `cm2`) on the
+isolated tmux server of `probes/mcp2_live.sh`, for the Code Mode row only.
+
+### The Code Mode row (open question 1)
+
+Run against the spike, before any change to `src/`. The spike stamps `_repld_code_mode` on
+each `exec` connection when `REPLD_CODE_MODE=1` (`probes/mcp2_bridge.py:/Stamped on `exec` only/`),
+so the kernel shapes the cell's value as it does for the old bridge.
+
+| row | result | how |
+| --- | --- | --- |
+| a launch with `--tools ""` | Code Mode refused to start: "Code Mode (experimental) isn't available: this launch's tool options (--restricted, --tools, --disallowedTools or a deny rule) leave it out". `mcp2_live.sh` passes that flag by default; `MCP2_TOOLS=-` now leaves it out | ran: live, `cm`, the start screen |
+| an inline `exec` from a Code Mode script | usable. `{"a": 1, "b": [2, 3]}` reached the script as an object (`typeof` `object`), `1+1` as a number: the JSON text block of a `resultType: complete` result is parsed, as it was at 2025-06-18 | ran: live, `cm2`, once; `probes/logs/live-code-mode.jsonl` ids 3 and 4 |
+| a cell past the wait, answered `resultType: task` | not usable as a value. The script's call returned a string, the client's own sentence: `MCP tool "repld2/exec" started server-side task <kernel id>. It was moved to the background as task <client id> and keeps running on the server; you'll receive a notification with the result when it completes ...`. The script cannot await the result; it reached the model later as `MCP task <kernel id> (repld2/exec) completed` with the cell's text. The kernel's task id is in the sentence, so a script could cut it out and call `get_task`, which nothing was seen to do | ran: live, `cm2`, once; same log, id 5 and the last `tasks/get` |
+| Escape while a script's call was unanswered | no `notifications/cancelled` was written; the transcript read "No result recorded for 1 call" and the footer kept "1 MCP task", which failed with "Connection closed" on the next `/mcp` Reconnect. (The call was unanswered through a spike fault: the kernel refused `code` passed as an object, the reply carried no `_meta`, and the spike's thread died on it. Fixed in the spike, `probes/mcp2_bridge.py:/carries no `_meta`/`.) | ran: live, `cm2`, once |
+
+What it says for commit 8 (part 2 decides, by the owner's rule "keep only if it works"): the
+half of the shaping a script can still use is the inline one (`print_display(as_json=True)`,
+`null` for no output, the spill pointer as JSON, no `structuredContent`). The half that shaped
+the nudge (`{task_id, done: false}` as JSON text) has no reader left: past the wait the client,
+not repld, writes what the script receives. A script that needs a slow cell's value has to
+pass a `timeout` that covers it. Not run: a script reading a gist tool's dict, `get_task`
+from a script, the spill pointer.
+
+A probe fault found on the way, not a finding about repld: the first cut of the stamp went
+on every kernel connection, `get_task` included, so the kernel dropped `structuredContent`
+from its answer and the spike read every snapshot as "Task not found" (41 `tasks/get` in 40 s,
+break 3's shape). The stamp is on `exec` only now.

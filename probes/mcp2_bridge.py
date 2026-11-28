@@ -22,6 +22,9 @@ Environment:
     MCP2_SHARED          "1": one shared kernel connection for every request,
                          replies matched by id (the row that shows what the
                          kernel does with it)
+    REPLD_CODE_MODE      "1": each `exec` connection first sends the kernel an
+                         `initialize` stamped `_repld_code_mode`, so the cell's
+                         value comes back as JSON text (the Code Mode row)
     MCP2_GONE            "rpc_error": answer `tasks/get` for an unreachable
                          kernel with a JSON-RPC error; otherwise as a `failed`
                          task
@@ -196,6 +199,13 @@ def _roundtrip(req: dict, call: Call | None = None) -> dict:
         sock.connect(KERNEL)
         if call is not None:
             call.abort = lambda: sock.shutdown(socket.SHUT_RDWR)
+        is_exec = req["params"].get("name") == "exec"
+        # Stamped on `exec` only: a stamped `get_task` loses the
+        # `structuredContent` this bridge reads (RUNLOG, Session 2b, Code Mode row).
+        if is_exec and os.environ.get("REPLD_CODE_MODE") == "1":
+            params = {"protocolVersion": "2025-06-18", "_repld_code_mode": True}
+            stamp = {"jsonrpc": "2.0", "id": "cm", "method": "initialize"}
+            sock.sendall((json.dumps({**stamp, "params": params}) + "\n").encode())
         sock.sendall((json.dumps(req) + "\n").encode())
         for line in sock.makefile("r", encoding="utf-8"):
             msg = json.loads(line)
@@ -414,7 +424,8 @@ def tools_call(params: dict, call: Call) -> dict | None:
     wait = float(args.get("timeout", INLINE_S))
     exec_args = {"code": args["code"], "timeout": wait}
     result = kernel("tools/call", {"name": "exec", "arguments": exec_args}, call)
-    meta = result["_meta"]
+    # A call refused on its arguments carries no `_meta` and ran no cell.
+    meta = result.get("_meta") or {"done": True}
     if meta["done"]:
         return complete(content=result["content"], isError=bool(result.get("isError")))
     call.task_id = meta["task_id"]

@@ -17,7 +17,8 @@
 #   mcp2_live.sh down              stop the kernel and the tmux server
 #
 # K=V pairs become the bridge's environment (MCP2_REGISTER=1, MCP2_PAD=6000...).
-# MCP2_CLAUDE_ARGS adds flags to a tui launch (--resume ID); MCP2_TOOLS names built-in tools (default none).
+# MCP2_ENV adds K=V words to claude's own environment (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1).
+# MCP2_CLAUDE_ARGS adds flags to a tui launch (--resume ID); MCP2_TOOLS names built-in tools (default none; `-` passes no --tools flag).
 set -euo pipefail
 
 WT=$(cd "$(dirname "$0")/.." && pwd)
@@ -33,7 +34,7 @@ mkdir -p "$PROJ" "$TMUX_TMPDIR"
 export XDG_CONFIG_HOME=$ROOT/xdg-config XDG_STATE_HOME=$ROOT/xdg-state
 repld() { (cd "$PROJ" && uv run --project "$WT" repld --project "$PROJ" "$@"); }
 sock() { repld status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["kernel"]["socket_path"])'; }
-clean() { env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin TERM=xterm-256color LANG=C.UTF-8 XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" "$@"; }
+clean() { env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin TERM=xterm-256color LANG=C.UTF-8 XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" ${MCP2_ENV:-} "$@"; }
 
 config() { # NAME K=V... -> path of an --mcp-config file
   local name=$1; shift
@@ -48,6 +49,8 @@ PY
 }
 
 FLAGS=(--model haiku --strict-mcp-config --tools "${MCP2_TOOLS:-}" --allowedTools mcp__repld2)
+# Code Mode refuses a launch that names --tools at all, so `MCP2_TOOLS=-` leaves the flag out.
+[ "${MCP2_TOOLS:-}" = - ] && FLAGS=(--model haiku --strict-mcp-config --allowedTools mcp__repld2)
 
 case $1 in
 kernel)
@@ -59,7 +62,7 @@ cell) repld exec "$2" ;;
 tui)
   name=$2; shift 2
   cfg=$(config "$name" "$@")
-  cmd="cd '$PROJ' && env -i HOME='$HOME' USER='$USER' PATH=/usr/bin:/bin TERM=xterm-256color LANG=C.UTF-8 XDG_RUNTIME_DIR='$XDG_RUNTIME_DIR' /usr/bin/claude ${FLAGS[*]@Q} --mcp-config '$cfg' -n 'mcp2-$name' ${MCP2_CLAUDE_ARGS:-}; echo CLAUDE-EXIT \$?; sleep 600"
+  cmd="cd '$PROJ' && env -i HOME='$HOME' USER='$USER' PATH=/usr/bin:/bin TERM=xterm-256color LANG=C.UTF-8 XDG_RUNTIME_DIR='$XDG_RUNTIME_DIR' ${MCP2_ENV:-} /usr/bin/claude ${FLAGS[*]@Q} --mcp-config '$cfg' -n 'mcp2-$name' ${MCP2_CLAUDE_ARGS:-}; echo CLAUDE-EXIT \$?; sleep 600"
   if tmux has-session -t probe 2>/dev/null; then
     tmux new-window -d -t probe -n "$name" "$cmd"
   else
