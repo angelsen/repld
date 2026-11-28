@@ -1360,9 +1360,9 @@ Seen on the way, not breaks:
 ### Left behind
 
 Nothing running: the scratch kernel, its runtime directory, the isolated tmux server and
-its socket directory, `.live.local/` and phase 20's runtime directory are gone. Six probe
-transcripts remain under `~/.claude/projects/` (`r0a`, `r0b`, `lv`, `pidle`, `pidle2` and
-phase 20's sessions are `--no-session-persistence` or stopped `--bg` jobs). The scratch
+its socket directory, `.live.local/` and phase 20's runtime directory are gone. Probe
+transcripts remain under `~/.claude/projects/` for `r0a`, `r0b`, `lv`, `pidle`, `pidle2` and
+phase 20's `--bg` worker (stopped); phase 20's `-p` runs keep none. The scratch
 kernel never wrote under `$XDG_STATE_HOME`: the durable cache writers were already gone.
 `$XDG_RUNTIME_DIR/repld/projects/` holds about a hundred `proj-main-*` directories of dead
 suite kernels (phase 15's worktree case, from these and earlier runs); any kernel's boot
