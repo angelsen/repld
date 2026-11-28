@@ -31,6 +31,7 @@ from .core_schemas import (
     RESOURCE_TEMPLATES,
     STATIC_RESOURCES,
     check_arguments,
+    format_spill_pointer,
     strip_output_schemas,
 )
 from .core_schemas import (
@@ -1022,7 +1023,7 @@ class Dispatcher(BrowserDispatchMixin):
             # A Code Mode script parses the text: no output and no value is `null`.
             text = _format_spill(snap, "null" if code_mode else "(no output)")
             if code_mode and snap["truncated"] and not snap["exception"]:
-                text = _format_spill_pointer(snap["spill_path"])
+                text = format_spill_pointer(snap["spill_path"])
             return _response(
                 rid,
                 {
@@ -1095,7 +1096,7 @@ class Dispatcher(BrowserDispatchMixin):
         exec cell. `structuredContent` carries the dict as-is, it has no
         text-shaped preview to spill. A `content.Image`, or a list holding
         one, becomes one content block per item; an image is never spilled.
-        A Code Mode session gets a spilled block as `_format_spill_pointer`'s
+        A Code Mode session gets a spilled block as `format_spill_pointer`'s
         JSON, as `exec` does, since a cut preview parses as nothing.
         """
         from .content import Image
@@ -1152,7 +1153,7 @@ class Dispatcher(BrowserDispatchMixin):
                 ):
                     body["structuredContent"] = item
                 shown = (
-                    _format_spill_pointer(sp["spill_path"])
+                    format_spill_pointer(sp["spill_path"])
                     if sp["truncated"] and session is not None and session.code_mode
                     else _format_spill(sp, text)
                 )
@@ -1481,21 +1482,6 @@ def _format_spill(sp: dict, fallback: str) -> str:
     if sp["truncated"]:
         parts.append(spill_marker(sp["spill_path"]))
     return "\n".join(parts) or fallback
-
-
-def _format_spill_pointer(spill_path: str) -> str:
-    """Format the JSON a Code Mode script gets for output past the preview size.
-
-    A head+tail preview is neither the data nor parseable; this names the file
-    holding all of it, which the script reads itself.
-    """
-    return json.dumps(
-        {
-            "truncated": True,
-            "spill_path": spill_path,
-            "bytes": os.path.getsize(spill_path),
-        }
-    )
 
 
 def _unknown_task_text(tid: str) -> str:

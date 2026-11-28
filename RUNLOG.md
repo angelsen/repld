@@ -1250,3 +1250,42 @@ Breaks, numbered on from part 1's twenty-two:
     (`tests/phases/peers.py:/clean only after a goodbye/`). The frame stays, under the name
     `GOODBYE_METHOD`, with its comment saying who reads it. source, found by grep before
     the deletion.
+
+### Commit 8: Code Mode
+
+Two disposable Code Mode sessions (`r0a`, `r0b`) against the real bridge of this worktree
+(`probes/live.sh`, a copy of `mcp2_live.sh` whose server entry is `repld bridge` behind
+`probes/tap.py`), `MCP2_TOOLS=-`, `REPLD_CODE_MODE=1`. Log, trimmed by `probes/trim_log.py`:
+`probes/logs/live-code-mode-wait.jsonl`. The brief planned a JSON handle
+(`{"task_id", "done": false}`) for a cell past its wait; row 0 came first, at the owner's
+word, and made it unnecessary. Nothing of that shape was built.
+
+| row | result | how |
+| --- | --- | --- |
+| 0a: a script's `exec` past the wait, answered as a task, with `CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1` | the script's call waited and returned the cell's value as an object (`typeof` `object`, `{"v":42,"s":"done"}`) after about 9 s. The client polled `tasks/get` once a second meanwhile | ran: live, `r0a`, once |
+| 0b: the same with `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` and not the other | the same: `{"v":42}` to the script | ran: live, `r0b`, once |
+| 1: a gate in a script's `exec` (`confirm()` after 4 s) | `input_required` on the task showed the dialog `MCP server "repld" requests your input` while the script waited; Accept sent one `tasks/update` and the script got `{"ok":true}` | ran: live, `r0a`, once |
+| 2: a cell of 135 s, as a task (setting 0a) and held inline (`timeout` 150) | both returned `{"slept":135}` to the script, after 135.35 s and 135.03 s. The footer read `1 background task` while it ran, and nothing was moved away from the script at 120 s. So no clamp of the inline hold for Code Mode | ran: live, `r0a`, once each |
+| 3: the shapes of a task's result | break 24 below | ran: live, `r0a`; again after the fix in `r0b`: `null`, and `{"truncated":true,"spill_path":...,"bytes":198891}` |
+| 4: a cell that raises past the wait | the script's call throws (`McpToolError`) with the traceback text | ran: live, `r0a`, once |
+| 5: a `defer()` completion while a script's 12 s call runs | the inbox frame (`[repld push kind="task_done" ... label="probe"]`, the value, the spill marker) was shown in the transcript about 3 s in, and the model read it during the turn, before the script ended; the script's own values were unaffected | ran: live, `r0a`, once; when the model read it is its own report |
+| 6: Escape during a script's 60 s call | one `tasks/cancel` for the task; the cell's `finally` ran (read back with `repld exec`). The transcript read "No result recorded for 1 call" | ran: live, `r0a`, once |
+| 7: `defer()`, `get_task` and `cancel` from a script | `defer()`'s id came back as a string, `get_task` as an object (the snapshot, `done` false then true), `cancel` as `{"task_id":...,"cancelled":true}` | ran: live, `r0a`, once |
+| a Code Mode session with neither setting | the script gets the client's sentence, a string (part 1's row, against the spike) | ran in part 1; not rerun against the real bridge |
+| foreground Code Mode scripts stop after 10 minutes, background ones (auto or bypass mode) after 2 hours; script variables are lost on resume (repld's `__main__` is not); Claude Code caps how many calls move to the background per user message and cancels past the cap | not run. The cap matters for a fan-out of slow cells from one script | docs (`code.claude.com/docs/en/mcp.md`, `env-vars.md`), as relayed by the owner's coordinator; the cap's text is from the binary |
+
+24. **A task's result was shaped for a reader in a Code Mode session.** Inline results were
+    already JSON (the kernel shapes them); a cell past its wait came back through the
+    bridge's `_build_cell_result`, which wrote `(no output)` and a head+tail preview with
+    its `[full output: ...]` marker. The script got the string `"(no output)"` where the
+    inline answer is `null`, and a cut list as a string. The bridge now gives a Code Mode
+    session's finished cell the inline shapes (`src/repld/bridge.py:/def _build_cell_result/`,
+    `core_schemas.format_spill_pointer`). ran: live, `r0a`, row 3; phase 3 case
+    (`tests/phases/core.py:/a task with no output is null/`).
+
+**What Code Mode needs, then.** The inline JSON shaping that was there, the same shapes on a
+task's result (break 24), and one setting in the owner's `claude` wrapper next to
+`REPLD_CODE_MODE=1`: `CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1` (measured to 135 s;
+`CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` did the same for an 8 s cell and reaches every MCP
+call, so it is the wider knob). `help.py`'s `exec` topic and the tool text say so. Not
+built, because no row asked for it: the handle shape, `get_task(wait=)`, a clamp.

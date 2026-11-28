@@ -463,11 +463,22 @@ def phase_3_code_mode(kernel: Kernel) -> None:
 
         resp = scripted.exec("import time; time.sleep(0.6)", timeout=0.1)
         task_id = resp["result"]["_meta"]["task_id"]
-        # Past the wait the client writes what a script receives, not repld
-        # (RUNLOG, Session 2b, the Code Mode row).
+        # A client told to wait on its tasks hands a script the task's result
+        # (RUNLOG, Session 2b part 2, Code Mode rows 1 and 3).
         assert_eq(resp["result"]["resultType"], "task", "code mode: still a task")
-        scripted.wait_task(task_id)
-        print("  ✓ REPLD_CODE_MODE: JSON values and null inline; plain untouched")
+        assert_eq(scripted.wait_cell(resp), "null", "a task with no output is null")
+        slow = "import time; time.sleep(0.6); "
+        resp = scripted.exec(slow + "{'late': [1, 2]}", timeout=0.1)
+        late = json.loads(scripted.wait_cell(resp))
+        assert_eq(late, {"late": [1, 2]}, "a task's value parses")
+        resp = scripted.exec(slow + "list(range(30000))", timeout=0.1)
+        pointer = json.loads(scripted.wait_cell(resp))
+        assert_eq(pointer["truncated"], True, "a task's big output is a pointer")
+        resp = plain.exec(slow + "x = 5", timeout=0.1)
+        assert_eq(plain.wait_cell(resp), "(no output)", "plain: a task's no output")
+        print(
+            "  ✓ REPLD_CODE_MODE: JSON values and null, inline and as a task; plain untouched"
+        )
 
         get = {"name": "get_task", "arguments": {"task_id": task_id}}
         resp = scripted.call("tools/call", get)

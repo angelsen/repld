@@ -1950,8 +1950,12 @@ exec(code, timeout=2.0)
     value        printed as JSON when json.dumps accepts it (str, bool, None
                  inside containers, dict, list), else its repr as before
     no output    the text `null`, not `(no output)`
-    past timeout the text {"task_id": "...", "done": false}, which the script
-                 receives parsed; no sentence, no output so far
+    past timeout an MCP task, as for any session. The script's call returns
+                 the task's result, in the shapes here, only when Claude Code
+                 waits on MCP tasks: start claude with
+                 CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1. Without it the
+                 script gets the client's "moved to the background" sentence
+                 (a string) and the result reaches the model later.
     big output   {"truncated": true, "spill_path": "/path", "bytes": N} in
                  place of the head+tail preview; the file holds all of it,
                  so a lone value there is still one line of JSON to parse
@@ -1964,16 +1968,12 @@ exec(code, timeout=2.0)
   browser object, e.g. exec("(await browser.get('x')).network()").
   print() output is untouched, so a cell that prints and returns is still
   mixed text.
-  To await a backgrounded cell from a script, run through its shell helper
-    repld tasks wait <task_id> --json      (--project DIR first, outside the project)
-  which blocks until the task ends, exits 0 (1 if it raised), and prints the
-  get_task snapshot: {"done": true, "text": "{\"answer\": 42}\n",
-  "spill_path": ..., "exception": null, ...}. `text` is the output preview,
-  so JSON.parse it, or read spill_path when "truncated" is true.
+  A gate in the cell shows its dialog while the script waits, and Escape
+  cancels the cell. defer() returns its task id to the script, and get_task
+  and cancel take it.
   The variable is a promise by whoever sets it: repld cannot see whether
-  Code Mode is really on, and an ordinary session with it set reads
-  {"task_id": ..., "done": false} with no sentence. Leave it unset for
-  `claude -p` and `--bg`.
+  Code Mode is really on, and an ordinary session with it set reads JSON
+  where it expects prose. Leave it unset for `claude -p` and `--bg`.
   Spill: $XDG_RUNTIME_DIR/repld/{pid}-{tid}.out
   Preview: head+tail + [full output: /path]
 

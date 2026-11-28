@@ -122,6 +122,9 @@ class Bridge:
         self._ephemeral = ephemeral
         self._kernel_pid: int | None = None
         self._kernel_born: str | None = None
+        # A promise by whoever launched this process that the client's scripts
+        # read `exec` results; nothing a request carries says so.
+        self._code_mode = os.environ.get("REPLD_CODE_MODE") == "1"
         # The identity `sessions/register` carries, read from the environment
         # Claude Code sets and from nothing else: a value in the server entry
         # would make a resumed session refuse its tasks (RUNLOG, break 4).
@@ -130,9 +133,7 @@ class Bridge:
             "project_dir": os.environ.get("CLAUDE_PROJECT_DIR"),
             "kind": "bg" if os.environ.get("CLAUDE_JOB_DIR") else None,
             "inbox_socket": os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET"),
-            # A promise by whoever launched this process that the client's
-            # scripts read `exec` results; nothing a request carries says so.
-            "code_mode": os.environ.get("REPLD_CODE_MODE") == "1",
+            "code_mode": self._code_mode,
         }
         self._home: socket.socket | None = None
         self._home_pid: int | None = None
@@ -391,7 +392,7 @@ class Bridge:
                 if cache
                 else core_schemas.CORE_TOOLS + bridge_tools.SCHEMAS
             )
-            if self._identity["code_mode"]:
+            if self._code_mode:
                 tools = core_schemas.strip_output_schemas(tools)
             return self._complete({"tools": tools})
         if method == "resources/list":
@@ -552,7 +553,7 @@ class Bridge:
             wait = {"task_id": call.task_id, "until_gate": True}
             snap = self._kernel("tasks/wait", wait, call=call)
             if snap["done"]:
-                return self._complete(_build_cell_result(snap))
+                return self._complete(_build_cell_result(snap, self._code_mode))
             gate_id = snap.get("gate_id")
         gate = self._find_gate(gate_id)
         if gate is None:
@@ -626,7 +627,7 @@ class Bridge:
             task = _build_task(task_id, "cancelled", started, "cancelled")
             return self._complete(task)
         task = _build_task(task_id, "completed", started)
-        return self._complete({**task, "result": _build_cell_result(snap)})
+        return self._complete({**task, "result": _build_cell_result(snap, self._code_mode)})
 
     def _build_failed(self, task_id: str, message: str) -> dict:
         """The `failed` Task for an id no kernel can report on."""
@@ -992,13 +993,21 @@ def _build_text(text: str, *, is_error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
-def _build_cell_result(snap: dict) -> dict:
-    """A finished cell's snapshot as the tool result the model reads, spill pointer included."""
+def _build_cell_result(snap: dict, code_mode: bool) -> dict:
+    """A finished cell's snapshot as the tool result its caller reads, spill pointer included.
+
+    A Code Mode script parses the text, so for it no output is `null` and
+    output past the preview is the JSON naming the spill file, the shapes the
+    kernel gives an inline result (RUNLOG, Session 2b part 2, Code Mode row 3).
+    """
     text = snap["text"].rstrip()
-    if snap["truncated"]:
+    if code_mode and snap["truncated"] and not snap["exception"]:
+        text = core_schemas.format_spill_pointer(snap["spill_path"])
+    elif snap["truncated"]:
         marker = f"[full output: {snap['spill_path']}]"
         text = f"{text}\n{marker}" if text else marker
-    result = _build_text(text or "(no output)", is_error=bool(snap["exception"]))
+    fallback = "null" if code_mode else "(no output)"
+    result = _build_text(text or fallback, is_error=bool(snap["exception"]))
     meta = {"task_id": snap["task_id"], "done": True}
     meta |= {"spilled": snap["spilled"], "spill_path": snap["spill_path"]}
     return {**result, "_meta": meta}

@@ -1,6 +1,6 @@
 """Protocol-surface data shared by the kernel and the bridge.
 
-Pure data, no imports beyond stdlib. `protocol.py` (kernel-side) composes
+Pure data and a few pure helpers, no imports beyond stdlib. `protocol.py` (kernel-side) composes
 these into its full `tools/list` / `resources/list` responses; `bridge.py`
 uses the same dicts as its fallback when no kernel has ever run in this
 project and no `kernel.cache` exists yet to answer from. Keeping one copy
@@ -13,6 +13,9 @@ serve the same docs out of `help.py`, so riding the source on the entry keeps
 adding a doc to one edit instead of three across three modules. It is stripped
 before the dict goes on the wire (`wire()`).
 """
+
+import json
+import os
 
 # -- Protocol version --------------------------------------------------------
 
@@ -72,6 +75,20 @@ def strip_output_schemas(tools: list[dict]) -> list[dict]:
     return [{k: v for k, v in t.items() if k != "outputSchema"} for t in tools]
 
 
+def format_spill_pointer(spill_path: str) -> str:
+    """Format the JSON a Code Mode script gets for output past the preview size.
+
+    A head+tail preview is neither the data nor parseable; this names the file
+    holding all of it, which the script reads itself.
+    """
+    pointer = {
+        "truncated": True,
+        "spill_path": spill_path,
+        "bytes": os.path.getsize(spill_path),
+    }
+    return json.dumps(pointer)
+
+
 CORE_TOOLS: list[dict] = [
     {
         "name": "exec",
@@ -85,7 +102,7 @@ CORE_TOOLS: list[dict] = [
             "asks a human (ask, confirm, choose, form) hands over at once. A "
             "value displays as its Python repr, so print(json.dumps(x)) when "
             "the caller will parse the result. A bridge started with "
-            "REPLD_CODE_MODE=1 returns JSON values inline (`repld help exec`). "
+            "REPLD_CODE_MODE=1 returns JSON values (`repld help exec`). "
             "Use defer() for background work that should outlive the response."
         ),
         "inputSchema": {
