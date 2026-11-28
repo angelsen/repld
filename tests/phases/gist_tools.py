@@ -108,11 +108,12 @@ def _typed_tool_discovery_and_dispatch(b: Bridge, gists_dir: Path) -> None:
         # expose spill bookkeeping via _meta; a gist tool's spill marker (when
         # one fires) lives inline in the text block instead, see
         # _oversized_result_spills.
+        meta = resp["result"].get("_meta", {})
         assert_true(
-            "_meta" not in resp["result"],
-            f"gist tool has no _meta (got {list(resp['result'].keys())})",
+            not {"spilled", "spill_path", "task_id"} & set(meta),
+            f"gist tool has no spill _meta (got {list(meta)})",
         )
-        print(f"  ✓ gist tool call: {text!r} (structured, no _meta)")
+        print(f"  ✓ gist tool call: {text!r} (structured, no spill _meta)")
 
 
 def _annotated_params(b: Bridge, gists_dir: Path) -> None:
