@@ -32,7 +32,6 @@ from .core_schemas import notification as _notification
 from .state import read_lock
 
 Handler = Callable[[dict, "Session"], dict | None]
-_SUCCESSORS_MAX = 256
 
 
 # ---------------------------------------------------------------------------
@@ -125,29 +124,15 @@ class Post(enum.Enum):
     """
 
     WRITTEN = "written"  # on the wire to the bridge or inbox, or queued only pending `initialized`
-    HELD = "held"        # parked: queued, not yet on the wire
     FAILED = "failed"    # connection closed, or the inbox write failed
     QUEUED = "queued"    # owed to its claude_session_id; no connection carries it yet
 
 
 class _Owed(NamedTuple):
-    """A channel push held in a park queue or the server outbox."""
+    """A channel push waiting in the server outbox for its session id to register."""
 
     msg: dict
-    cb: Callable[[bool], None] | None
-    until: float | None  # monotonic deadline; None = owed to this connection only
-
-
-def _run_callbacks(callbacks: list[tuple[Callable[[bool], None], bool]]) -> None:
-    """Run delivery callbacks with no lock held.
-
-    They are caller code.
-    """
-    for cb, ok in callbacks:
-        try:
-            cb(ok)
-        except Exception:
-            pass  # a broken callback must not break the flush
+    until: float  # monotonic deadline
 
 
 # ---------------------------------------------------------------------------
@@ -156,10 +141,10 @@ def _run_callbacks(callbacks: list[tuple[Callable[[bool], None], bool]]) -> None
 
 
 class Session:
-    """One accepted unix-socket connection, with write serialization and park/queue state."""
+    """One accepted unix-socket connection, with write serialization."""
 
     def __init__(self, sock: socket.socket) -> None:
-        """Wrap an accepted socket with NDJSON read/write handles and push queues."""
+        """Wrap an accepted socket with NDJSON read/write handles."""
         self.sock = sock
         self.peer_pid = _resolve_peer_pid(sock)
         self.rfile = sock.makefile("r", encoding="utf-8")
@@ -171,11 +156,6 @@ class Session:
         # set_initialized() is called. Replaces the prototype's
         # threading.Timer(1.0) retry hack.
         self.pending: list[dict] = []
-        # Channel notifications are held here instead of written while
-        # `parked` is set; see `park()`.
-        self.parked = False
-        self.parked_queue: list[_Owed] = []
-        self._park_timer: threading.Timer | None = None
         self._closed = False
         # Set by `Server.register_home`. None for a connection that never
         # registered, or a bridge run outside Claude Code.
@@ -212,27 +192,11 @@ class Session:
                 return
             self._write_msg(msg)
 
-    def post_channel(
-        self,
-        msg: dict,
-        *,
-        on_parked_flush: Callable[[bool], None] | None = None,
-        owed_until: float | None = None,
-    ) -> Post:
-        """Server-initiated notification (channel push).
+    def post_channel(self, msg: dict) -> Post:
+        """Send a server-initiated notification; `FAILED` for a closed or peer connection, or a failed write.
 
-        Queued until the session is marked initialized, then queued again
-        (separately) while parked. Normal responses (to client requests)
-        should use write() directly.
-
-        `HELD` only when the message was queued because this connection is
-        currently parked: reading it as delivered would say a push landed when
-        it is still held. A push queued only pending notifications/initialized
-        is `WRITTEN`, a startup-only gap nothing has needed to tell apart.
-        `on_parked_flush`, if given, fires with whether the write succeeded
-        once the park releases (`unpark()` or its own timeout), and never for
-        any other path. `owed_until` marks a held push the `Server` outbox
-        takes over if this connection closes before the park releases.
+        Queued until the session is marked initialized, which reads as
+        `WRITTEN`. Responses to client requests use `write()` directly.
         """
         with self.write_lock:
             if self._closed or self.peer:
@@ -240,48 +204,7 @@ class Session:
             if not self.initialized:
                 self.pending.append(msg)
                 return Post.WRITTEN
-            if self.parked:
-                self.parked_queue.append(_Owed(msg, on_parked_flush, owed_until))
-                return Post.HELD
             return Post.WRITTEN if self._emit(msg) else Post.FAILED
-
-    def park(self, timeout_s: float) -> None:
-        """Hold channel pushes destined for this connection instead of
-        writing them, until `unpark()` or `timeout_s` elapses.
-
-        For the gap between a session's handoff recap and the `/clear` that
-        rebinds it (`Server.rebind_claude_session` calls `unpark()`): a push
-        landing in that gap would otherwise wake the conversation that has
-        already decided to leave, in a context about to be dropped. On
-        timeout with no rebind, delivers anyway to whatever conversation the
-        connection currently has. A handoff that never gets its clear must
-        not lose the push outright. Re-parking an already-parked connection
-        is a no-op; it keeps the original deadline.
-        """
-        with self.write_lock:
-            if self._closed or self.parked:
-                return
-            self.parked = True
-            timer = threading.Timer(timeout_s, self._unpark_and_flush)
-            timer.daemon = True
-            self._park_timer = timer
-        timer.start()
-
-    def unpark(self) -> int:
-        """Release a park early and flush whatever queued while it held, in
-        order. Returns how many pushes this call wrote; 0 if nothing is
-        parked (including a park the timeout already released)."""
-        return self._unpark_and_flush()
-
-    def take_parked(self) -> list[_Owed]:
-        """Empty a closed connection's park queue for the `Server` to settle.
-
-        Only after close: `post_channel` refuses then, so nothing lands behind it.
-        """
-        with self.write_lock:
-            assert self._closed
-            queued, self.parked_queue = self.parked_queue, []
-        return queued
 
     def set_initialized(self) -> None:
         """Flush pre-init push queue and mark this session as ready for channel pushes."""
@@ -303,7 +226,7 @@ class Session:
     def say_goodbye(self) -> None:
         """Mark the coming EOF as a clean shutdown.
 
-        Skips `pending`/park on purpose: it is addressed to the bridge, never the client.
+        Skips `pending` on purpose: it is addressed to the bridge, never the client.
         """
         with self.write_lock:
             if not self._closed:
@@ -314,9 +237,7 @@ class Session:
     def _write_msg(self, msg: dict) -> bool:
         """Write one NDJSON line + flush; close the session on I/O failure.
 
-        Caller must hold write_lock. Returns whether the write succeeded;
-        `_unpark_and_flush` needs this to know which queued messages actually
-        went out before reporting outcomes through `on_parked_flush`.
+        Caller must hold write_lock. Returns whether the write succeeded.
         """
         try:
             self.wfile.write(json.dumps(msg) + "\n")
@@ -373,51 +294,14 @@ class Session:
         except OSError:
             return False
 
-    def _unpark_and_flush(self) -> int:
-        """Shared body of `unpark()` and the park timeout.
-
-        Whichever runs first does the flush, the other's guard makes it a
-        no-op. Both can race in from different threads (an explicit rebind
-        vs. the Timer).
-
-        Callbacks fire after `write_lock` is released: they run arbitrary
-        caller code, and calling that
-        while still holding a lock this module's own `write()`/`post_channel`
-        need is an unnecessary way to invite a deadlock later.
-        """
-        callbacks: list[tuple[Callable[[bool], None], bool]] = []
-        flushed = 0
-        with self.write_lock:
-            if self._closed or not self.parked:
-                return 0
-            self.parked = False
-            if self._park_timer is not None:
-                self._park_timer.cancel()
-                self._park_timer = None
-            queued, self.parked_queue = self.parked_queue, []
-            for item in queued:
-                ok = (not self._closed) and self._emit(item.msg)
-                if not ok and self._closed and item.until is not None:
-                    # `take_parked` hands it to the outbox once the reader exits.
-                    self.parked_queue.append(item)
-                    continue
-                flushed += ok
-                if item.cb is not None:
-                    callbacks.append((item.cb, ok))
-        _run_callbacks(callbacks)
-        return flushed
-
     def _close_locked(self) -> None:
-        """Shut down the socket, cancel any park timer, close file handles.
+        """Shut down the socket and close its file handles.
 
         Caller must hold write_lock. Idempotent.
         """
         if self._closed:
             return
         self._closed = True
-        if self._park_timer is not None:
-            self._park_timer.cancel()
-            self._park_timer = None
         try:
             self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -465,10 +349,6 @@ class Server:
         # carries that id, oldest first. Same lock as `_claude_sessions`, so
         # a register and an enqueue cannot miss each other.
         self._outbox: dict[str, list[_Owed]] = {}
-        # replaced claude_session_id -> the id a rebind put in its place; same
-        # lock. Acyclic: `_succeed` drops the new id's own entry. Bounded by
-        # `_SUCCESSORS_MAX`.
-        self._successors: dict[str, str] = {}
         self._stop = False
         # Requests between "handler called" and "reply written", so `stop` can let a
         # reply the shutdown drain just unblocked (a cancelled peer call) reach the wire
@@ -512,54 +392,26 @@ class Server:
             if s is not exclude:
                 s.post_channel(msg)
 
-    def post_to(
-        self,
-        session: Session,
-        msg: dict,
-        *,
-        on_parked_flush: Callable[[bool], None] | None = None,
-    ) -> bool | None:
-        """Post to one session.
+    def post_to(self, session: Session, msg: dict) -> bool:
+        """Post to one session; False if it is gone or the write failed (an inbox that is gone)."""
+        return session.post_channel(msg) is Post.WRITTEN
 
-        False if it is gone; None if it is currently parked (queued, not yet
-        on the wire, see `Session.park`; `on_parked_flush` reports the
-        eventual outcome); True otherwise (written now, or queued only pending
-        notifications/initialized). False also for a write that failed (a
-        `bg` inbox that is gone).
-        """
-        outcome = self.deliver(session, msg, on_flush=on_parked_flush)
-        if outcome is Post.FAILED or session.closed:
-            return False
-        return None if outcome is Post.HELD else True
+    def deliver(self, session: Session, msg: dict, owed_until: float) -> Post:
+        """Post a push owed to `session`'s claude_session_id until `owed_until`, not to the connection.
 
-    def deliver(
-        self,
-        session: Session,
-        msg: dict,
-        *,
-        on_flush: Callable[[bool], None] | None = None,
-        owed_until: float | None = None,
-    ) -> Post:
-        """Post with the outcome spelled out, and optional outbox ownership.
-
-        Given `owed_until` (a `time.monotonic()` deadline), the push is owed
-        to `session`'s claude_session_id rather than to the connection: once
-        `session` is gone it goes to the live connection carrying that id,
-        else the outbox (`Post.QUEUED`) until one registers. `on_flush`
-        fires once for any outcome not known at return (`HELD`, `QUEUED`),
-        `False` on expiry.
+        Once `session` is gone it goes to the live connection carrying that
+        id, else the outbox (`Post.QUEUED`) until one registers (RUNLOG,
+        break 16). `owed_until` is a `time.monotonic()` deadline.
         """
         with self.sessions_lock:
             live = session in self.sessions
         if live and not session.closed:
-            outcome = session.post_channel(
-                msg, on_parked_flush=on_flush, owed_until=owed_until
-            )
+            outcome = session.post_channel(msg)
             if outcome is not Post.FAILED or not session.closed:
                 return outcome
-        if owed_until is None or session.claude_session_id is None:
+        if session.claude_session_id is None:
             return Post.FAILED
-        return self._owe(session.claude_session_id, _Owed(msg, on_flush, owed_until))
+        return self._owe(session.claude_session_id, _Owed(msg, owed_until))
 
     def register_home(
         self,
@@ -614,24 +466,6 @@ class Server:
                     return session, task_id
         return None
 
-    def _succeed(self, old_id: str | None, new_id: str) -> None:
-        """Make `new_id` the heir of pushes owed to `old_id`: the outbox's now, `_owe`'s later."""
-        with self.sessions_lock:
-            self._succeed_locked(old_id, new_id)
-
-    def _succeed_locked(self, old_id: str | None, new_id: str) -> None:
-        """`_succeed` for a caller holding `sessions_lock`."""
-        if old_id is None or old_id == new_id:
-            return
-        self._successors.pop(new_id, None)
-        self._successors[old_id] = new_id
-        # An evicted id's later pushes wait in `_outbox` until they expire.
-        while len(self._successors) > _SUCCESSORS_MAX:
-            del self._successors[next(iter(self._successors))]
-        owed = self._outbox.pop(old_id, [])
-        if owed:
-            self._outbox.setdefault(new_id, []).extend(owed)
-
     def list_claude_sessions(self) -> list[tuple[str | None, str | None, str | None]]:
         """Every registered connection as a (session_id, project_dir, kind) tuple.
 
@@ -645,24 +479,18 @@ class Server:
         ]
 
     def expire_outbox(self) -> int:
-        """Drop owed pushes past their deadline; count them, reporting each `False`."""
+        """Drop owed pushes past their deadline; returns how many."""
         now = time.monotonic()
-        callbacks: list[tuple[Callable[[bool], None], bool]] = []
+        dropped = 0
         with self.sessions_lock:
             for sid in list(self._outbox):
-                keep = []
-                for item in self._outbox[sid]:
-                    expired = item.until is not None and item.until <= now
-                    if not expired:
-                        keep.append(item)
-                    elif item.cb is not None:
-                        callbacks.append((item.cb, False))
+                keep = [item for item in self._outbox[sid] if item.until > now]
+                dropped += len(self._outbox[sid]) - len(keep)
                 if keep:
                     self._outbox[sid] = keep
                 else:
                     del self._outbox[sid]
-        _run_callbacks(callbacks)
-        return len(callbacks)
+        return dropped
 
     def stop(self) -> None:
         """Shut down the server: drain in-flight requests, goodbye each session, remove socket."""
@@ -681,7 +509,6 @@ class Server:
             self.sessions.clear()
             self._claude_sessions.clear()
             self._outbox.clear()
-            self._successors.clear()
         for s in sessions:
             s.say_goodbye()
             s.close()
@@ -748,7 +575,7 @@ class Server:
                 self._inflight_cv.notify_all()
 
     def _on_reader_done(self, session: Session) -> None:
-        """Clean up after a reader thread exits: unregister, close, settle, hooks."""
+        """Clean up after a reader thread exits: unregister, close, run the close hooks."""
         with self.sessions_lock:
             self.sessions.discard(session)
             if session.peer_pid and self._homes.get(session.peer_pid) is session:
@@ -758,7 +585,6 @@ class Server:
             if sid is not None and self._claude_sessions.get(sid) is session:
                 del self._claude_sessions[sid]
         session.close()
-        self._settle_parked(session)
         for hook in _close_hooks:
             try:
                 hook(session)
@@ -766,69 +592,33 @@ class Server:
                 pass
 
     def _owe(self, session_id: str, item: _Owed) -> Post:
-        """Enqueue a push owed to `session_id`, delivering it now if a live session exists."""
-        if item.until is not None and item.until <= time.monotonic():
+        """Deliver a push owed to `session_id` to its live connection, else queue it for the next one."""
+        if item.until <= time.monotonic():
             return Post.FAILED
         with self.sessions_lock:
-            while session_id in self._successors:
-                session_id = self._successors[session_id]
             target = self._claude_sessions.get(session_id)
             if target is None or target.closed or target not in self.sessions:
                 self._outbox.setdefault(session_id, []).append(item)
                 return Post.QUEUED
-        outcome = target.post_channel(
-            item.msg, on_parked_flush=item.cb, owed_until=item.until
-        )
+        outcome = target.post_channel(item.msg)
         if outcome is Post.FAILED and target.closed:
             return self._owe(session_id, item)
         return outcome
 
-    def _drain_outbox(self, session_id: str, session: Session) -> int:
+    def _drain_outbox(self, session_id: str, session: Session) -> None:
         """Post what is owed to `session_id` to `session`, in order.
 
         Call after registering it, so a push owed meanwhile goes to it directly
-        rather than into an outbox nothing drains. Returns how many went out
-        (or were parked).
+        instead of into an outbox nothing drains.
         """
         with self.sessions_lock:
             owed = self._outbox.pop(session_id, [])
-        sent = 0
-        callbacks: list[tuple[Callable[[bool], None], bool]] = []
         now = time.monotonic()
         for item in owed:
-            if item.until is not None and item.until <= now:
-                if item.cb is not None:
-                    callbacks.append((item.cb, False))
+            if item.until <= now:
                 continue
-            outcome = session.post_channel(
-                item.msg, on_parked_flush=item.cb, owed_until=item.until
-            )
-            if outcome is Post.FAILED and session.closed:
-                outcome = self._owe(session_id, item)
-            if outcome is Post.QUEUED or outcome is Post.HELD:
-                sent += outcome is Post.HELD
-                continue
-            sent += outcome is Post.WRITTEN
-            if item.cb is not None:
-                callbacks.append((item.cb, outcome is Post.WRITTEN))
-        _run_callbacks(callbacks)
-        return sent
-
-    def _settle_parked(self, session: Session) -> None:
-        """Move a closed connection's held owed pushes to the outbox; report the rest as failed."""
-        callbacks: list[tuple[Callable[[bool], None], bool]] = []
-        sid = session.claude_session_id
-        for item in session.take_parked():
-            if item.until is not None and sid is not None:
-                outcome = self._owe(sid, item)
-                if outcome is Post.QUEUED or outcome is Post.HELD:
-                    continue
-                ok = outcome is Post.WRITTEN
-            else:
-                ok = False
-            if item.cb is not None:
-                callbacks.append((item.cb, ok))
-        _run_callbacks(callbacks)
+            if session.post_channel(item.msg) is Post.FAILED and session.closed:
+                self._owe(session_id, item)
 
 
 # ---------------------------------------------------------------------------
@@ -836,13 +626,13 @@ class Server:
 # ---------------------------------------------------------------------------
 
 _server: Server | None = None
-# Called on the reader thread once a connection is closed and its parked
-# pushes settled; a hook that must touch the loop hops there itself.
+# Called on the reader thread once a connection is closed; a hook that must
+# touch the loop hops there itself.
 _close_hooks: list[Callable[[Session], None]] = []
 
 
 def on_session_closed(hook: Callable[[Session], None]) -> None:
-    """Register a callback fired after a connection closes and its parked pushes settle."""
+    """Register a callback fired after a connection closes."""
     _close_hooks.append(hook)
 
 
@@ -878,35 +668,23 @@ def broadcast_channel(msg: dict, *, exclude: Session | None = None) -> None:
         _server.broadcast_channel(msg, exclude=exclude)
 
 
-def post_to(
-    session: Session,
-    msg: dict,
-    *,
-    on_parked_flush: Callable[[bool], None] | None = None,
-) -> bool | None:
+def post_to(session: Session, msg: dict) -> bool:
     """Deliver a server-initiated notification to one session only.
 
-    False means the session disconnected. Callers drop the message rather
-    than falling back to a broadcast, which would leak one session's output
-    into every other one. None means it is parked instead (see `Server.post_to`),
-    also not a broadcast case, just not yet on the wire.
+    False means the session disconnected or the write failed. Callers drop
+    the message, never falling back to a broadcast, which would leak one
+    session's output into every other one.
     """
     if _server is None:
         return False
-    return _server.post_to(session, msg, on_parked_flush=on_parked_flush)
+    return _server.post_to(session, msg)
 
 
-def deliver(
-    session: Session,
-    msg: dict,
-    *,
-    on_flush: Callable[[bool], None] | None = None,
-    owed_until: float | None = None,
-) -> Post:
+def deliver(session: Session, msg: dict, owed_until: float) -> Post:
     """See `Server.deliver`: a push owed to a session id, not a connection."""
     if _server is None:
         return Post.FAILED
-    return _server.deliver(session, msg, on_flush=on_flush, owed_until=owed_until)
+    return _server.deliver(session, msg, owed_until)
 
 
 def expire_outbox() -> int:
@@ -934,40 +712,6 @@ def register_home(
 def resolve_home(session: Session) -> Session:
     """The registered connection of `session`'s bridge process, else `session` itself."""
     return session if _server is None else _server.resolve_home(session)
-
-
-def park_pushes(session_id: str, timeout_s: float = 300) -> bool:
-    """Hold channel pushes bound for the connection registered under `session_id`.
-
-    See `Session.park`. Keyed on the connection rather than the id itself,
-    since a push is addressed to the `Session` object;
-    `rebind_claude_session` releases it, or call `unpark_pushes` directly
-    if the handoff gets called off. False if no connected session currently
-    carries that id.
-
-    The 300s default clears the recap-to-`/clear` gaps a supervised clear
-    takes (~200-230s); pass a larger `timeout_s` for a slower handoff.
-    """
-    session = find_claude_session(session_id)
-    if session is None:
-        return False
-    session.park(timeout_s)
-    return True
-
-
-def unpark_pushes(session_id: str) -> bool:
-    """Release a park early for the connection registered under `session_id`.
-
-    Without a rebind, for a handoff that gets called off: the same conversation
-    continues and should get its held pushes at once rather than wait out the
-    park's timeout. False if no connected session currently carries that id;
-    a no-op (still True) if nothing is parked.
-    """
-    session = find_claude_session(session_id)
-    if session is None:
-        return False
-    session.unpark()
-    return True
 
 
 def find_claude_session(session_id: str) -> Session | None:

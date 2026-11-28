@@ -52,7 +52,6 @@ def push_channel(
     session: ipc.Session | None = None,
     fallback_broadcast: bool = False,
     exclude: ipc.Session | None = None,
-    on_parked_flush: Callable[[bool], None] | None = None,
 ) -> bool | None:
     """Send a `notifications/claude/channel` notification and emit a local
     `ChannelPush` event so the pane and the event log mirror what the MCP agent
@@ -94,18 +93,14 @@ def push_channel(
     this only catches what is not.
 
     Returns whether a targeted push reached `session` (False when dropped or
-    downgraded to a broadcast), None for a broadcast, or, for a targeted
-    push, None when `session` is currently parked (`ipc.park_pushes`):
-    queued, not yet on the wire, and not a drop, so `fallback_broadcast`
-    does not fire for it. `on_parked_flush`, ignored unless `session` is
-    set, reports the eventual outcome once the park releases.
+    downgraded to a broadcast), None for a broadcast.
     """
     msg = _build_channel_msg(content, meta)
     delivered = None
     if session is None:
         ipc.broadcast_channel(msg, exclude=exclude)
     else:
-        delivered = ipc.post_to(session, msg, on_parked_flush=on_parked_flush)
+        delivered = ipc.post_to(session, msg)
         if delivered is False and fallback_broadcast and not session.closed:
             ipc.broadcast_channel(msg)
     _emit_local(msg)
@@ -113,22 +108,15 @@ def push_channel(
 
 
 def push_owed(
-    content: str,
-    meta: dict,
-    *,
-    session: ipc.Session,
-    owed_s: float,
-    on_flush: Callable[[bool], None] | None = None,
+    content: str, meta: dict, *, session: ipc.Session, owed_s: float
 ) -> ipc.Post:
-    """A targeted push owed to `session`'s `claude_session_id` for `owed_s`
-    seconds rather than to the connection (`ipc.Server.deliver`): a task
-    result whose session re-registers from a new host still gets it, once.
-    Never a broadcast. `on_flush` reports an outcome `HELD`/`QUEUED` left open.
+    """Push to `session`'s `claude_session_id`, owed for `owed_s` seconds, never to the connection alone.
+
+    A task result whose session registers again from a new bridge still gets
+    it, once (`ipc.Server.deliver`). Never a broadcast.
     """
     msg = _build_channel_msg(content, meta)
-    outcome = ipc.deliver(
-        session, msg, on_flush=on_flush, owed_until=time.monotonic() + owed_s
-    )
+    outcome = ipc.deliver(session, msg, time.monotonic() + owed_s)
     _emit_local(msg)
     return outcome
 

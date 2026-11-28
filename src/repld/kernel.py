@@ -303,10 +303,7 @@ def _notify(content, *, session=None, exclude=None, **meta) -> bool | None:
     id claude_sessions() lists, returning True if delivered, False if that
     session isn't connected or the write failed (a `bg` session's inbox socket
     is gone). No fallback to broadcast on a miss: that would
-    defeat the point of asking for one session specifically. A parked
-    target (ipc.park_pushes) returns None (held, not dropped); the eventual
-    outcome is only observable via push_channel's on_parked_flush=, the way
-    _maybe_push_done does for task completions.
+    defeat the point of asking for one session specifically.
 
     exclude=<claude_session_id>, only meaningful alongside the broadcast
     path (session left at its default None; combining it with an explicit

@@ -2372,7 +2372,7 @@ notify(content, *, session=None, exclude=None, **meta)
   One-shot channel push. With no session=, broadcasts to all MCP sessions.
   session=<claude_session_id> targets one Claude Code session by the id
   claude_sessions() lists — returns True if delivered, False if that
-  session isn't connected, None if it is held by ipc.park_pushes. No
+  session isn't connected. No
   fallback to broadcast and no queue: a miss is dropped. (A task's own
   completion push is different: it is owed to the asking session id for
   an hour and delivered when a connection carrying that id returns.)
@@ -2682,9 +2682,7 @@ Injected into __main__:
                                session=<claude_session_id> targets one by the
                                id claude_sessions() lists — returns False if
                                it's not connected (no fallback to broadcast),
-                               True if delivered, None on a plain broadcast
-                               or when ipc.park_pushes holds the target (held,
-                               not dropped).
+                               True if delivered, None on a plain broadcast.
                                exclude=<claude_session_id> — only with session
                                left None — skips that one session from the
                                broadcast.
