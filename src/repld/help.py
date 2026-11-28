@@ -52,7 +52,7 @@ _EXEC_MODEL = (
     "Output is a head+tail preview; the full text is at [full output: /path], "
     "read it with Read/Grep. "
     "defer(coro, label) runs a background task and returns its id; the result "
-    "arrives later as a `[repld push kind=\"task_done\" ...]` message, which a "
+    'arrives later as a `[repld push kind="task_done" ...]` message, which a '
     "session that has ended (`claude -p`) never sees, so poll get_task(task_id) "
     "before finishing if you need it. every(seconds, delay=0)(fn) runs fn "
     "periodically (fn.cancel(), every.list()). "

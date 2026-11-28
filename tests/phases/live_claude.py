@@ -176,7 +176,7 @@ def _bg_worker_woken_by_inbox_push(live: Kernel) -> None:
         ("--bg",),
         "Call the repld exec tool once with code: import asyncio; "
         "defer(asyncio.sleep(8, 'bgval'), 'live-bg') Then end your turn. "
-        "When a message headed [repld push kind=\"task_done\" arrives, call the "
+        'When a message headed [repld push kind="task_done" arrives, call the '
         "repld exec tool once with code: woken = 'yes' and then stop.",
     )
     if "Workspace not trusted" in proc.stdout + proc.stderr:

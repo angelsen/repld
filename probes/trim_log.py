@@ -17,7 +17,6 @@ SKIP = {"tools/list", "resources/list", "resources/templates/list", "server/disc
 PATH = re.compile(r"/(?:run/user/\d+|tmp|home)/[^\s\"'\\\]]+")
 
 
-
 def clip(value: object) -> object:
     """`value` with every string inside it cut at 300 characters."""
     if isinstance(value, str):
@@ -30,6 +29,8 @@ def clip(value: object) -> object:
 
 
 print(json.dumps({"note": sys.argv[1]}))
+
+
 def split_runs(rows: list[dict]) -> list[list[dict]]:
     """`rows` cut where a request id repeats: a reconnected server starts its ids over."""
     runs: list[list[dict]] = [[]]

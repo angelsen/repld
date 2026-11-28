@@ -670,7 +670,9 @@ class Bridge:
             task = _build_task(task_id, "cancelled", started, "cancelled")
             return self._complete(task)
         task = _build_task(task_id, "completed", started)
-        return self._complete({**task, "result": _build_cell_result(snap, self._code_mode)})
+        return self._complete(
+            {**task, "result": _build_cell_result(snap, self._code_mode)}
+        )
 
     def _build_failed(self, task_id: str, message: str) -> dict:
         """The `failed` Task for an id no kernel can report on."""

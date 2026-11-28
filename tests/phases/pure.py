@@ -2874,9 +2874,21 @@ def _clamp_timeout() -> None:
 
     cap = bridge.INLINE_MAX_S
     clamp = bridge._clamp_timeout
-    assert_eq(clamp({"code": "1", "timeout": 150}), {"code": "1", "timeout": cap}, "above the cap")
-    assert_eq(clamp({"code": "1", "timeout": 5.5}), {"code": "1", "timeout": 5.5}, "below it")
-    for untouched in ({"code": "1"}, {"code": "1", "timeout": "150"}, ["code"], "x", None):
+    assert_eq(
+        clamp({"code": "1", "timeout": 150}),
+        {"code": "1", "timeout": cap},
+        "above the cap",
+    )
+    assert_eq(
+        clamp({"code": "1", "timeout": 5.5}), {"code": "1", "timeout": 5.5}, "below it"
+    )
+    for untouched in (
+        {"code": "1"},
+        {"code": "1", "timeout": "150"},
+        ["code"],
+        "x",
+        None,
+    ):
         assert_eq(clamp(untouched), untouched, f"passes through: {untouched!r}")
     print("  ✓ bridge._clamp_timeout: capped above 110 s, everything else untouched")
 
