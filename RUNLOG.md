@@ -1055,3 +1055,104 @@ A probe fault found on the way, not a finding about repld: the first cut of the 
 on every kernel connection, `get_task` included, so the kernel dropped `structuredContent`
 from its answer and the spike read every snapshot as "Task not found" (41 `tasks/get` in 40 s,
 break 3's shape). The stamp is on `exec` only now.
+
+### Commits 1 to 6
+
+How each is known: the suite (`tests/smoketest.py`) run on an export of the committed tree,
+`--phase 19` each time; from commit 3 to the flip also under `--mcp2` for the phases ported so
+far. No Claude session was started after the Code Mode row.
+
+| # | commit | what ran |
+| --- | --- | --- |
+| 1 | kernel, additive: `sessions/register` and the home of a request, `discover`, the gate's task, typed `gates/resolve`, `until_gate`, no nudge for a registered origin, `started_at` | `--phase 19` green; new cases in phases 3 and 17 against the kernel socket (`tests/harness.py:/class KernelSocket/`) |
+| 2 | `ask(secret=True)` raises; the secret page, nonce and URL elicitation go | `--phase 19` green |
+| 3 | `src/repld/front.py` behind `REPLD_FRONT=1` (the smoketest's `--mcp2`); the harness's 2026-07-28 framing, task wait and inbox listener; phase 3 ported with it | `--phase 19` green, `--phases 3 --mcp2` green |
+| 4 | phases 4, 9, 15, 17, 19 ported, one commit each (7 and 10 needed no change) | the tip green under both; each commit touches one phase file, so every tree between is a mix of two green versions of independent files. The five were not run one by one |
+| 5 | phase 6 and the session-opening phases (5, 8, 11, 12, 13, 18 unchanged) | `--phase 19` and `--phase 19 --mcp2` green |
+| 6 | the flip: `front.py` is `bridge.py`; the switch, the old framing, the old-only cases, the nudge and the unregistered arms go | `--phase 19` green |
+
+### Breaks
+
+Numbered on from Session 1's nine.
+
+10. **A front that reads `structuredContent` loses every task of a Code Mode session.** The
+    kernel strips that field for a Code Mode connection, so `tasks/get` read "no such task"
+    and answered `failed` for a task that was running. The probe made the same fault first
+    (above). The bridge reads the snapshot from `get_task`'s `_meta`
+    (`src/repld/bridge.py:/not `structuredContent`/`). ran: `--phases 3 --mcp2`,
+    `phase_3_code_mode`, before the fix.
+11. **`repld exec` waited for a `task_done` push to learn that a long cell had ended**
+    (`_wait_task`, on the wire of its own connection). Section 1 planned only its handshake
+    and `_handle_notification` out, in part 2; with the nudge gone at the flip that wait
+    would never end. It now blocks on `tasks/wait` and cancels on Ctrl-C over a connection
+    of its own, and names a gate on stderr with the command that answers it, since no
+    `awaiting_human` push reaches a CLI connection any more
+    (`src/repld/exec_cmd.py:/Block on `tasks\/wait`/`). source, found reading for the flip,
+    not from a failing run; the fix ran against a throwaway kernel (a gate cell answered by
+    `repld gate answer`, exit 0, the cell's output on stdout) and is now a phase 17 case
+    (`tests/phases/gates.py:/def _exec_cli_waits_out_a_gate/`).
+12. **`until_gate` cannot become the only behaviour of `tasks/wait`** (section 5, commit 6,
+    said both). `repld tasks wait <id>` and `repld exec` wait for the end of a task, and a
+    wait that returned at every open gate would return at once, again and again, while the
+    gate stays open. `exec` always ends its wait at a gate now; `tasks/wait` keeps the
+    flag, which only the bridge's held call sends. source.
+13. **A cell that opens a gate and answers it itself becomes a task.** `plan_click`'s gate
+    case opens a gate inside the cell and resolves it from the same cell: the inline wait
+    ends when the gate opens, as designed, so the call came back as a task with no content
+    and, polled at the wrong moment, as `input_required`. The harness reads such a cell
+    from its task, polling past `input_required`. In real use this is a pill or the pane
+    answering a gate fast: the model gets a task and a wake where it used to get an inline
+    result. ran: `--phases 6 --mcp2`, `phase_6_plan_click`, twice.
+14. **An inbox frame leaves `roster` out of its text** (`ipc.Session._write_inbox`, a
+    supervise1 choice), so a `set_meta_augmenter` key of that name is invisible to every
+    session after the flip, not only to a `--bg` one. Phase 4f's augmenter case now uses
+    another key. Whether the exclusion should stay is session 3's. ran: `--phases 4 --mcp2`.
+15. **Two suites at once collide in phase 6.** With one full run and one `--phases 6` run
+    side by side, `phase_6_download_routing` missed a `download_started`; alone it passes.
+    Both Chromes save `repld-dl-*.txt` into `~/Downloads`, where 603 such files have
+    accumulated from earlier runs (not removed here: they are the owner's directory).
+    ran, once; the cause is a guess.
+
+Not breaks, measured on the way: phases 5, 7, 8, 10, 11, 12, 13 and 18 pass on the new
+bridge with no change to their files; phase 6's four routing cases too, once the harness
+registers an inbox per bridge.
+
+### Decided differently from the design
+
+- **Phase 3's port rides commit 3**, not its own commit: the front's own case and the ported
+  phase share their helpers in one file.
+- **Code Mode's flag rides `sessions/register` from commit 3** (the design left it to commit
+  8). The old bridge was the flag's only carrier, so without this the inline shaping, the
+  half the Code Mode row found working, would have stopped at the flip with part 2 still to
+  decide. The JSON nudge arm went with the nudge: nothing reads it.
+- **`tasks/wait` keeps `until_gate` as a flag** (break 12).
+- **The pure cases whose route the flip removed go at the flip**, not in part 2:
+  `_seat_pid_claims` and `_crash_reason` test functions of the old `bridge.py`, and
+  `_taken_id_restored_holder_gets_parked_pushes` read a channel message off the wire of an
+  unregistered connection. The other pure cases of section 1 (`_elicitation_pure`,
+  `_ps_ancestry`, `_one_snapshot_per_call`, `_taken_id_returns_when_the_taker_closes`) still
+  pass and wait for their subjects' deletion.
+- **`defer()` completion goes through `push_channel`** to the origin's connection and is
+  dropped when that is gone. `push_owed` and what stands behind it (outbox, successors, park)
+  are still in `ipc.py` and `channel.py` with no caller, for part 2's commit 7.
+- **`broadcast_channel` and `claude_sessions()` walk registered connections only**, as
+  section 4 item 4 says for the flip; a `repld exec` connection is in neither and is sent no
+  push (the changelog says so).
+- **The bridge announces `list_changed` whenever its registration lands on a kernel other
+  than the one its lists came from**, not only after a cold discovery: a restart is the
+  same case (`src/repld/bridge.py:/A kernel other than the one/`).
+
+### Where part 2 starts
+
+Commit 7 onwards. Dead after the flip and still in the tree: `ipc.py`'s rebind, ancestry,
+seat pid, park, outbox, successors, `say_goodbye`, the `initialize` state and
+`can_elicit`; `gates.py`'s `_send_elicitation`, `_cancel_elicitation`,
+`handle_elicit_result`, `parse_elicit_result`; `protocol.py`'s `_initialize`,
+`_sessions_rebind`, `_gates_elicit_result`; `channel.push_owed`; `rebind_cmd.py`;
+`bind.PRE_EXEC_PPID`; `core_schemas`' `PROTOCOL_VERSION`, `SUPPORTED_VERSIONS`,
+`negotiate_version`, `CAPABILITIES`, `BRIDGE_*`; `exec_cmd`'s handshake and
+`_handle_notification`; the durable half of `kernel._write_cache` and `paths.state_cache_for`.
+`CLAUDE.md` still describes the old bridge in about sixteen paragraphs (marked at the top of
+"Key subsystems"), `help.py` still tells the model about the nudge and the channel push, and
+phase 20 still asserts the old `-p` and `--bg` behaviour: it was not run in part 1 and will
+fail as written.

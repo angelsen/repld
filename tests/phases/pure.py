@@ -1445,41 +1445,6 @@ def _starvation_classification() -> None:
     )
 
 
-def _crash_reason() -> None:
-    from repld import bridge
-
-    oom = (
-        "Main process exited, code=killed, status=9/KILL\n"
-        "repld-x.service: Failed with result 'oom-kill'.\n"
-    )
-    assert_eq(
-        bridge._reason_from_journal(oom),
-        "systemd result oom-kill, main process KILL",
-        "an OOM-killed kernel names both the result and the signal",
-    )
-    assert_eq(
-        bridge._reason_from_journal("Main process exited, code=killed, status=9/KILL"),
-        "main process killed by KILL",
-        "a bare SIGKILL is still reported",
-    )
-    assert_eq(
-        bridge._reason_from_journal("Main process exited, code=exited, status=15/TERM"),
-        None,
-        "a SIGTERM is a deliberate stop, not a cause",
-    )
-    # The child-only OOM line fires while the kernel survives, so it is no cause.
-    assert_eq(
-        bridge._reason_from_journal(
-            "The kernel OOM killer killed some processes in this unit."
-        ),
-        None,
-        "a killed child alone names no cause",
-    )
-    print(
-        "  ✓ bridge._reason_from_journal: oom-kill / SIGKILL named, TERM and child-only OOM ignored"
-    )
-
-
 def _tab_owner_routing() -> None:
     from types import SimpleNamespace
     from typing import Any, cast
@@ -2903,102 +2868,6 @@ def _lease_routes() -> None:
     print("  ✓ lease open route: derived from a /cdp/<lease> url, nothing else")
 
 
-def _seat_pid_claims() -> None:
-    from unittest import mock
-
-    from repld import bind, bridge, ipc, rebind_cmd
-
-    pid = os.getpid()
-    with mock.patch.dict(os.environ, {"SUPERVISE_SEAT_PID": str(pid)}):
-        assert_eq(
-            bridge._seat_pid(),
-            None,
-            "a bridge whose parent is not the seat claims nothing",
-        )
-    with mock.patch.dict(os.environ, {"SUPERVISE_SEAT_PID": str(os.getppid())}):
-        assert_eq(bridge._seat_pid(), os.getppid(), "a bridge under the seat claims it")
-    with mock.patch.dict(
-        os.environ, {"SUPERVISE_SEAT_PID": "4242", bind.PRE_EXEC_PPID: "4242"}
-    ):
-        assert_eq(bridge._seat_pid(), 4242, "the parent from before the re-exec counts")
-    with mock.patch.dict(
-        os.environ, {"SUPERVISE_SEAT_PID": "4242", bind.PRE_EXEC_PPID: "4242"}
-    ):
-        bridge._seat_pid()
-        assert_true(
-            bind.PRE_EXEC_PPID not in os.environ,
-            "the pre-exec parent is consumed, so the kernel's children never inherit it",
-        )
-        assert_eq(
-            bridge._seat_pid(), None, "and a bridge with another parent claims nothing"
-        )
-    with mock.patch.dict(os.environ, {bind.PRE_EXEC_PPID: "4242"}, clear=False):
-        os.environ.pop("SUPERVISE_SEAT_PID", None)
-        bridge._seat_pid()
-        assert_true(
-            bind.PRE_EXEC_PPID not in os.environ, "consumed even with no seat pid"
-        )
-    with mock.patch.dict(os.environ, {"SUPERVISE_SEAT_PID": "x"}):
-        assert_eq(bridge._seat_pid(), None, "a malformed pid claims nothing")
-    with mock.patch.dict(os.environ, {"SUPERVISE_SEAT_PID": "77", "CLAUDE_PID": "77"}):
-        os.environ.pop("CLAUDE_JOB_DIR", None)
-        assert_eq(
-            rebind_cmd._own_seat_pid(),
-            77,
-            "a hook sends the pid it shares with CLAUDE_PID",
-        )
-    with mock.patch.dict(
-        os.environ,
-        {"SUPERVISE_SEAT_PID": "77", "CLAUDE_PID": "77", "CLAUDE_JOB_DIR": "/j"},
-    ):
-        assert_eq(rebind_cmd._own_seat_pid(), None, "a --bg worker's hook sends none")
-    with mock.patch.dict(os.environ, {"SUPERVISE_SEAT_PID": "77", "CLAUDE_PID": "78"}):
-        assert_eq(
-            rebind_cmd._own_seat_pid(),
-            None,
-            "a hook with another CLAUDE_PID sends none",
-        )
-    with (
-        mock.patch.object(ipc, "_resolve_ancestry", lambda p, table=None: [p, 5]),
-        mock.patch.object(
-            ipc, "_find_claudes", lambda c, table=None: {p for p in c if p == 5}
-        ),
-    ):
-        assert_eq(
-            ipc._caller_chain(9, 77),
-            [9, 5],
-            "a tree that shows a claude gets no addition",
-        )
-    with (
-        mock.patch.object(ipc, "_resolve_ancestry", lambda p, table=None: [p]),
-        mock.patch.object(ipc, "_find_claudes", lambda c, table=None: set()),
-    ):
-        assert_eq(
-            ipc._caller_chain(9, 77),
-            [9, 77],
-            "a tree that shows none gets the seat pid",
-        )
-        assert_eq(ipc._caller_chain(77, 77), [77], "and not twice")
-    for argv, want in ((["bridge"], str(os.getppid())), (["--socket", "bridge"], None)):
-        with (
-            mock.patch.dict(os.environ),
-            mock.patch.object(bind, "project_venv", lambda: Path("/nonexistent/.venv")),
-            mock.patch.object(bind, "is_bound", lambda venv: False),
-            mock.patch.object(bind, "venv_python_version", lambda venv: None),
-            mock.patch.object(bind, "uv_run_argv", lambda argv: ["uv"]),
-            mock.patch.object(os, "execvp", lambda file, args: None),
-        ):
-            os.environ.pop(bind.SENTINEL, None)
-            os.environ.pop(bind.PRE_EXEC_PPID, None)
-            bind.rebind_exec(argv)
-            assert_eq(
-                os.environ.get(bind.PRE_EXEC_PPID),
-                want,
-                f"the re-exec exports the pre-exec parent only for the bridge subcommand ({argv})",
-            )
-    print("  ✓ seat pid claims: bridge and hook gates, caller chain, pre-exec parent")
-
-
 def _ps_ancestry() -> None:
     """`ps` reads the parent chain and `comm` over a real process tree under a `claude`."""
     import shutil
@@ -3239,59 +3108,6 @@ def _taken_id_returns_when_the_taker_closes() -> None:
     print("  ✓ a taken session id returns to the live connection when the taker closes")
 
 
-def _taken_id_restored_holder_gets_parked_pushes() -> None:
-    import socket
-    import tempfile
-
-    from repld import channel, ipc
-
-    def read_contents(sock: socket.socket) -> list[str]:
-        sock.settimeout(0.5)
-        out: list[str] = []
-        try:
-            data = sock.recv(65536).decode()
-        except TimeoutError:
-            return out
-        for line in data.splitlines():
-            out.append(json.loads(line)["params"]["content"])
-        return out
-
-    with tempfile.TemporaryDirectory() as d:
-        srv = ipc.Server(Path(d) / "k.sock", lambda msg, session: None)
-        pairs = [socket.socketpair() for _ in range(2)]
-        try:
-            old, taker = (ipc.Session(ours) for ours, _ in pairs)
-            for s in (old, taker):
-                with srv.sessions_lock:
-                    srv.sessions.add(s)
-                s.set_initialized()
-            srv.register_claude_session(old, "shared", None)
-            srv.register_claude_session(taker, "shared", None)
-            taker.park(30)
-            for text in ("first", "second"):
-                owed = ipc._Owed(
-                    channel._build_channel_msg(text, {"kind": "owed"}),
-                    None,
-                    time.monotonic() + 30,
-                )
-                assert_true(
-                    srv._owe("shared", owed) is ipc.Post.HELD,
-                    "a push for the taker's id is held while it is parked",
-                )
-            srv._on_reader_done(taker)
-            assert_eq(
-                read_contents(pairs[0][1]),
-                ["first", "second"],
-                "the restored holder receives what the taker held, in order",
-            )
-            assert_true("shared" not in srv._outbox, "nothing is left owed")
-        finally:
-            for ours, theirs in pairs:
-                ours.close()
-                theirs.close()
-    print("  ✓ pushes held by a taker reach the restored holder, in order")
-
-
 def _stop_flushes_inflight_reply() -> None:
     import json
     import socket
@@ -3513,7 +3329,6 @@ def phase_2_pure() -> None:
     _testing_standin()
     _channel_meta_keys()
     _ws_ping_policy()
-    _seat_pid_claims()
     _ps_ancestry()
     _nofile_limit()
     _reconnect_waiters()
@@ -3529,7 +3344,6 @@ def phase_2_pure() -> None:
     _sibling_counts_concurrency()
     _loop_watchdog()
     _starvation_classification()
-    _crash_reason()
     _tab_owner_routing()
     _tab_lifecycle_pushes()
     _crashed_tab_guard()
@@ -3542,7 +3356,6 @@ def phase_2_pure() -> None:
     _connect_url()
     _lease_routes()
     _taken_id_returns_when_the_taker_closes()
-    _taken_id_restored_holder_gets_parked_pushes()
     _stop_flushes_inflight_reply()
     _peer_resolution()
     _peer_remote()

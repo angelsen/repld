@@ -24,10 +24,7 @@ def phase_3(kernel: Kernel) -> None:
     """initialize → tools/list → exec sync → exec nudge → get_task (poll to done)."""
     b = Bridge(kernel.cwd)
     try:
-        if b.mcp2:
-            _phase_3_discover(b)
-        else:
-            _phase_3_initialize(b)
+        _phase_3_discover(b)
 
         resp = b.call("tools/list")
         tool_names = [t["name"] for t in resp["result"]["tools"]]
@@ -54,19 +51,8 @@ def phase_3(kernel: Kernel) -> None:
         )
         meta = resp["result"]["_meta"]
         assert_eq(meta["done"], False, "nudge exec meta.done")
-        if b.mcp2:
-            assert_eq(resp["result"]["resultType"], "task", "past its wait: a task")
-            assert_eq(resp["result"]["taskId"], meta["task_id"], "the kernel's own id")
-        else:
-            # Old framing, gone at the flip: the nudge sentence.
-            assert_true(
-                "structuredContent" not in resp["result"],
-                "a plain session's nudge carries no structuredContent",
-            )
-            assert_true(
-                content_text(resp).startswith(f"[task {meta['task_id']} still running"),
-                f"a plain session's nudge is the sentence (got {content_text(resp)!r})",
-            )
+        assert_eq(resp["result"]["resultType"], "task", "past its wait: a task")
+        assert_eq(resp["result"]["taskId"], meta["task_id"], "the kernel's own id")
         task_id = meta["task_id"]
         assert_true(task_id, "nudge has task_id")
         print(f"  ✓ nudged exec: task_id={task_id}")
@@ -101,10 +87,6 @@ def phase_3(kernel: Kernel) -> None:
         ]
         missing = set(gt_schema["required"]) - set(snap)
         assert_eq(missing, set(), "snapshot carries every field outputSchema requires")
-        assert_true(
-            snap["push_state"] in gt_schema["properties"]["push_state"]["enum"],
-            f"push_state is one of the schema's states (got {snap['push_state']!r})",
-        )
         print(f"  ✓ get_task: done, output {snap['text'].strip()!r}")
 
         # Unknown task_id is an input problem the model can fix, so it is an
@@ -126,8 +108,7 @@ def phase_3(kernel: Kernel) -> None:
         _phase_3_input_validation(b)
         _phase_3_jsonrpc_edges(b)
         _phase_3_client_cancel(b)
-        if b.mcp2:
-            _phase_3_tasks(b)
+        _phase_3_tasks(b)
 
         # An argument no schema declares is refused in-band (isError, so the model sees it), never dropped.
         for name, args in (
@@ -209,57 +190,6 @@ def phase_3(kernel: Kernel) -> None:
         b.close()
 
 
-def _phase_3_initialize(b: Bridge) -> None:
-    """Old framing, gone at the flip: `initialize`, version negotiation, `ping`."""
-    resp = b.call("initialize", {"protocolVersion": "2024-11-05"})
-    result = resp["result"]
-    assert_eq(result["serverInfo"]["name"], "repld", "initialize.serverInfo.name")
-    assert_true(
-        "claude/channel" in result["capabilities"]["experimental"],
-        "initialize.capabilities advertises claude/channel",
-    )
-    # The spec's negotiation rule: echo a supported requested version. A
-    # server that always answers its own latest tells a 2024-11-05 client
-    # to disconnect for no reason.
-    assert_eq(
-        result["protocolVersion"],
-        "2024-11-05",
-        "a supported requested version is echoed, not overridden",
-    )
-    # Drift guard, paired with the kernel-less assertion in phase 15: both
-    # sides of the socket answer `initialize`, and a capability declared in
-    # only one of them is silently absent from half the sessions.
-    assert_eq(
-        result["capabilities"],
-        core_schemas.CAPABILITIES,
-        "live kernel negotiates exactly core_schemas.CAPABILITIES",
-    )
-    print("  ✓ initialize")
-
-    # The rest of negotiate_version is pure: unknown or absent versions get
-    # our latest rather than an echo of a string nobody implements.
-    assert_eq(
-        core_schemas.negotiate_version("2099-01-01"),
-        core_schemas.PROTOCOL_VERSION,
-        "unknown requested version → our latest",
-    )
-    assert_eq(
-        core_schemas.negotiate_version(None),
-        core_schemas.PROTOCOL_VERSION,
-        "absent requested version → our latest",
-    )
-    for v in core_schemas.SUPPORTED_VERSIONS:
-        assert_eq(core_schemas.negotiate_version(v), v, f"{v} echoes")
-    print("  ✓ version negotiation: echo supported, latest otherwise")
-
-    resp = b.call("ping", {})
-    assert_eq(resp["result"], {}, "ping answered with an empty result")
-    print("  ✓ ping")
-
-    b.send("notifications/initialized", {}, notif=True)
-    print("  ✓ notifications/initialized sent")
-
-
 def _phase_3_input_validation(b: Bridge) -> None:
     """A call that breaks its inputSchema is an isError the model can read, never a run or a -32603."""
     for name, args, needle in (
@@ -294,16 +224,7 @@ def _phase_3_jsonrpc_edges(b: Bridge) -> None:
     """Notifications get no reply; unparseable and malformed lines get -32700 / -32600."""
     assert b.proc.stdin is not None
     # 2026-07-28 has no `ping`; an id-less request of any method is a notification.
-    probe = "tools/list" if b.mcp2 else "ping"
-    if not b.mcp2:
-        # Old framing, gone at the flip.
-        caps = b.call("initialize", {"protocolVersion": "2025-06-18"})["result"][
-            "capabilities"
-        ]
-        assert_true(
-            "claude/channel/permission" not in caps["experimental"],
-            "no permission-relay capability is declared (nothing implements it)",
-        )
+    probe = "tools/list"
 
     def raw(line: str) -> None:
         assert b.proc.stdin is not None
@@ -335,17 +256,15 @@ def _phase_3_jsonrpc_edges(b: Bridge) -> None:
 def _phase_3_client_cancel(b: Bridge) -> None:
     """`notifications/cancelled` stops the exec and suppresses its reply; unknown ids are ignored."""
     _cancel_in_flight(b, wait=20)
-    if b.mcp2:
-        # Past the kernel's wait a call with no tasks capability is held open
-        # by the bridge, and its cancel reaches the task (RUNLOG, Session 1, row 7b).
-        declared, b.caps = b.caps, {}
-        try:
-            _cancel_in_flight(b, wait=0.1)
-        finally:
-            b.caps = declared
+    # Past the kernel's wait a call with no tasks capability is held open
+    # by the bridge, and its cancel reaches the task (RUNLOG, Session 1, row 7b).
+    declared, b.caps = b.caps, {}
+    try:
+        _cancel_in_flight(b, wait=0.1)
+    finally:
+        b.caps = declared
     b.send("notifications/cancelled", {"requestId": 424242}, notif=True)
-    probe = "tools/list" if b.mcp2 else "ping"
-    assert_true("result" in b.call(probe, {}), "an unknown cancelled id is ignored")
+    assert_true("result" in b.call("tools/list"), "an unknown cancelled id is ignored")
     print("  ✓ notifications/cancelled: the cell stops, no reply, unknown ids ignored")
 
 
@@ -378,16 +297,6 @@ def _cancel_in_flight(b: Bridge, *, wait: float) -> None:
         "True" in content_text(b.exec("print(globals().get('CANCEL_SEEN'))")),
         "the cancelled cell was actually stopped",
     )
-
-
-def phase_3_front(kernel: Kernel) -> None:
-    """The 2026-07-28 front against a live kernel, in every run until it is the only bridge."""
-    b = Bridge(kernel.cwd, mcp2=True)
-    try:
-        _phase_3_discover(b)
-        _phase_3_tasks(b)
-    finally:
-        b.close()
 
 
 def _phase_3_discover(b: Bridge) -> None:
@@ -503,15 +412,10 @@ def phase_3_registered_connection(kernel: Kernel) -> None:
 
         slow = run(req, "import asyncio\nawait asyncio.sleep(0.6)\n'late'", timeout=0.1)
         assert_eq(slow["_meta"]["done"], False, "past its wait the cell is a task")
-        assert_true(
-            "via channel" not in slow["content"][0]["text"],
-            "a registered origin is promised no completion push",
-        )
         done = req.call("tasks/wait", {"task_id": slow["_meta"]["task_id"]})["result"]
         assert_true("late" in done["text"], "tasks/wait returns the finished cell")
-        assert_eq(done["push_state"], "none", "and no push was attempted")
         assert_true(done["started_at"] <= done["finished_at"], "snapshot started_at")
-        print("  ✓ registered origin: a slow cell is polled, never nudged or pushed")
+        print("  ✓ a slow cell's task is waited on over tasks/wait")
 
         time.sleep(3.0)  # outlast one listing poll, so the change below is its own
         home.pushed.clear()
@@ -559,28 +463,10 @@ def phase_3_code_mode(kernel: Kernel) -> None:
 
         resp = scripted.exec("import time; time.sleep(0.6)", timeout=0.1)
         task_id = resp["result"]["_meta"]["task_id"]
-        if scripted.mcp2:
-            # Past the wait the client writes what a script receives, not repld
-            # (RUNLOG, Session 2b, the Code Mode row).
-            assert_eq(resp["result"]["resultType"], "task", "code mode: still a task")
-            scripted.wait_task(task_id)
-        else:
-            # Old framing, gone at the flip: the nudge as JSON text, then the push.
-            assert_eq(
-                json.loads(content_text(resp)),
-                {"task_id": task_id, "done": False},
-                "code mode: the nudge text parses to the id",
-            )
-            # Claude Code hands a Code Mode script structuredContent as a string.
-            assert_true(
-                "structuredContent" not in resp["result"],
-                "code mode: the nudge carries no structuredContent",
-            )
-            scripted.wait_notification(
-                "notifications/claude/channel",
-                kind="task_done",
-                where=lambda m: m["params"]["meta"].get("task_id") == task_id,
-            )
+        # Past the wait the client writes what a script receives, not repld
+        # (RUNLOG, Session 2b, the Code Mode row).
+        assert_eq(resp["result"]["resultType"], "task", "code mode: still a task")
+        scripted.wait_task(task_id)
         print("  ✓ REPLD_CODE_MODE: JSON values and null inline; plain untouched")
 
         get = {"name": "get_task", "arguments": {"task_id": task_id}}

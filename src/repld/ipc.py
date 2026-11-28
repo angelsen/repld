@@ -498,22 +498,20 @@ class Session:
             return False
 
     def _emit(self, msg: dict) -> bool:
-        """Route a channel push to the wire or the inbox.
+        """Route a push: a channel message to the session's inbox socket, anything else to the wire.
 
-        A `bg` session with a known inbox gets the push there instead: a
-        `claude --bg` worker drops channel pushes. A registered connection
-        gets it there for every kind, and drops it with no inbox, since a
-        channel message cannot ride its client's protocol (RUNLOG, Session 1,
-        rows 4, 4b and 5). Caller holds write_lock.
+        A channel message cannot ride an MCP 2026-07-28 connection, so it goes
+        to the inbox a registered connection named, for every session kind
+        (RUNLOG, Session 1, rows 4, 4b and 5), and is dropped where there is
+        none: an unregistered connection, or one with no inbox. Caller holds
+        write_lock.
         """
-        if msg.get("method") == CHANNEL_METHOD and self.registered:
-            return self.inbox_socket is not None and self._write_inbox(msg)
-        if (
-            msg.get("method") == CHANNEL_METHOD
-            and self.claude_session_kind == "bg"
-            and self.inbox_socket is not None
-        ):
-            return self._write_inbox(msg)
+        if msg.get("method") == CHANNEL_METHOD:
+            return (
+                self.registered
+                and self.inbox_socket is not None
+                and self._write_inbox(msg)
+            )
         return self._write_msg(msg)
 
     def _write_inbox(self, msg: dict) -> bool:
@@ -681,10 +679,7 @@ class Server:
         self.accept_thread.start()
 
     def broadcast_channel(self, msg: dict, *, exclude: Session | None = None) -> None:
-        """Post a server-initiated notification to every connected session.
-
-        Sessions that have not sent notifications/initialized yet queue the
-        message and flush it when they do.
+        """Post a server-initiated notification to every registered connection.
 
         `exclude`: skip this one session, for a self-reported update whose
         caller already has the result synchronously (its own return value)
@@ -692,11 +687,10 @@ class Server:
         downgrading everyone else's copy to a targeted per-session loop.
         """
         with self.sessions_lock:
-            targets = [s for s in self.sessions if not self._is_request_locked(s)]
+            targets = [s for s in self.sessions if s.registered]
         for s in targets:
-            if s is exclude or s.peer:
-                continue
-            s.post_channel(msg)
+            if s is not exclude:
+                s.post_channel(msg)
 
     def post_to(
         self,
@@ -779,11 +773,6 @@ class Server:
         with self.sessions_lock:
             home = self._homes.get(session.peer_pid) if session.peer_pid else None
         return session if home is None or home.closed else home
-
-    def _is_request_locked(self, session: Session) -> bool:
-        """Whether `session` is one request's connection standing behind a registered home."""
-        home = self._homes.get(session.peer_pid) if session.peer_pid else None
-        return home is not None and home is not session
 
     def register_claude_session(
         self,
@@ -1070,16 +1059,15 @@ class Server:
         return None
 
     def list_claude_sessions(self) -> list[tuple[str | None, str | None, str | None]]:
-        """All connected non-peer sessions as (session_id, project_dir, kind) tuples.
+        """Every registered connection as a (session_id, project_dir, kind) tuple.
 
-        One request's connection behind a registered home is not a session.
+        A request's own connection, a CLI and a peer call are not sessions.
         """
         with self.sessions_lock:
-            targets = [s for s in self.sessions if not self._is_request_locked(s)]
+            targets = [s for s in self.sessions if s.registered]
         return [
             (s.claude_session_id, s.claude_project_dir, s.claude_session_kind)
             for s in targets
-            if not s.peer
         ]
 
     def list_claude_connections(

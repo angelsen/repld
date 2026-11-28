@@ -44,7 +44,7 @@ def negotiate_version(requested: object) -> str:
     return requested if requested in SUPPORTED_VERSIONS else PROTOCOL_VERSION
 
 
-# The one revision `front.py` speaks: no `initialize`, nothing negotiated. A
+# The one revision `bridge.py` speaks: no `initialize`, nothing negotiated. A
 # request naming any other is refused, with no fallback to the handshake above.
 VERSION = "2026-07-28"
 # Prefix of the spec's own `_meta` keys (`protocolVersion`, `clientCapabilities`,
@@ -153,15 +153,14 @@ CORE_TOOLS: list[dict] = [
         "title": "Run Python",
         "description": (
             "Run Python in shared __main__. Returns the cell's output as text "
-            "within timeout; otherwise the line `[task <id> still running "
-            "after <timeout>s; completion will arrive via channel]` (the id is "
-            "in that text, not a field), any output so far, and a channel push "
-            "on completion. A value displays as its Python repr, so "
-            "print(json.dumps(x)) when the caller will parse the result. One "
-            "session's repld calls run one at a time: a long timeout holds its "
-            "other calls behind it. A bridge started with REPLD_CODE_MODE=1 "
-            "returns JSON values and {task_id, done:false} instead (`repld "
-            "help exec`). "
+            "when it ends within `timeout` seconds (default 2). Past that, a "
+            "client that takes MCP tasks gets a task, and its result when the "
+            "cell ends; any other client's call is held until then. Leave "
+            "`timeout` out unless you want to wait longer inline. A cell that "
+            "asks a human (ask, confirm, choose, form) hands over at once. A "
+            "value displays as its Python repr, so print(json.dumps(x)) when "
+            "the caller will parse the result. A bridge started with "
+            "REPLD_CODE_MODE=1 returns JSON values inline (`repld help exec`). "
             "Use defer() for background work that should outlive the response."
         ),
         "inputSchema": {
@@ -219,34 +218,6 @@ CORE_TOOLS: list[dict] = [
                     "description": "epoch seconds the task finished, null while running",
                 },
                 "label": {"type": ["string", "null"]},
-                "push_delivered": {
-                    "type": ["boolean", "null"],
-                    "description": (
-                        "whether the completion push reached the session that "
-                        "asked; false means nobody saw it, null means no push was "
-                        "owed, or it is still held (parked) or queued (see "
-                        "push_state)"
-                    ),
-                },
-                "push_state": {
-                    "type": "string",
-                    "enum": [
-                        "none",
-                        "broadcast",
-                        "held",
-                        "queued",
-                        "written",
-                        "failed",
-                    ],
-                    "description": (
-                        "what push_delivered's null hides: none = no push owed "
-                        "(answered inline, still running, ambient), broadcast = "
-                        "sent to every session, held = parked and not yet on the "
-                        "wire, queued = the asking session id has no connection, "
-                        "delivered once one registers with it (for the result's "
-                        "lifetime); written/failed once the outcome is known"
-                    ),
-                },
                 "caller": {
                     "type": ["object", "null"],
                     "description": (
@@ -268,8 +239,6 @@ CORE_TOOLS: list[dict] = [
                 "started_at",
                 "finished_at",
                 "label",
-                "push_delivered",
-                "push_state",
                 "caller",
             ],
         },

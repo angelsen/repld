@@ -12,6 +12,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking: the bridge speaks MCP 2026-07-28 and nothing older.** `repld bridge` answers `server/discover`; a client that opens with `initialize`, or names another protocol version, is refused with `-32022`. Measured against Claude Code 2.1.332; no older client was tried. The server entry is unchanged (`repld bridge`).
+- **Breaking: `exec` past its `timeout` is an MCP task, not a nudge and a channel push.** A client that declares the tasks extension gets `resultType: task` under the kernel's own task id and polls `tasks/get` for the result; any other client (`claude -p`) has its call held open until the cell ends. `timeout` now only chooses how long a tasks-capable call waits inline (default 2 s). The line `[task <id> still running ...; completion will arrive via channel]` and the `task_done` push for an `exec` cell are gone; `defer()` still pushes its completion.
+- **Breaking: a gate is asked over the task, not over `elicitation/create`.** A cell that calls `ask`/`confirm`/`choose`/`form` hands over at once: its task reads `input_required` and Claude Code shows the dialog; Decline is `False` for `confirm` and `GateDeclined` for the rest. A client with no tasks capability gets `input_required` on the call itself, or text naming the gate and `repld gate answer <id> <value>`. The `awaiting_human` push is now sent only for a gate no client request carries (one from `defer()` or the bootstrap).
+- **Breaking: channel pushes go to each session's inbox socket** (`CLAUDE_CODE_MESSAGING_SOCKET`), for every session kind, as a message headed `[repld push kind="..." ...]`. A session whose bridge was given no inbox gets none. The `roster` meta key is not carried in that text.
+- **Breaking: `repld exec` no longer prints channel pushes to stderr**; `repld log -f` shows them. It still waits out a long cell, and names a gate its cell opened with the command that answers it.
+- **Breaking: `claude_sessions()` lists registered bridge connections only**; a `repld exec` connection is no longer a `(None, None, None)` row.
+- **Breaking: `get_task` snapshots lose `push_delivered` and `push_state`** (and `repld tasks --json` with them): an `exec` cell's result is no longer pushed.
+- **Breaking for supervise 1.x: the bridge no longer claims a seat pid, rebinds or relays `kernel_crashed`.** A kernel that dies under a task reads as a `failed` task; one that dies idle is silent until the next call. `ipc.rebind_claude_session`, `park_pushes`, `unpark_pushes`, `list_claude_connections` and `repld rebind` are still present in this build and no longer do anything useful; they are removed next. A supervise 1.x kernel stays on the last 0.24 release.
+
 ### Fixed
 
 - A session id taken over by a second connection (a resume of the same conversation in another pane) went unmapped when that connection closed, so targeted pushes to the still-live first one returned False; the id now returns to the newest live connection carrying it, and the outbox is drained to it.

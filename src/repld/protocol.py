@@ -1021,9 +1021,7 @@ class Dispatcher(BrowserDispatchMixin):
         if problem:
             return _tool_error(rid, problem)
         if name == "exec":
-            meta = params.get("_meta")
-            until_gate = isinstance(meta, dict) and meta.get("until_gate") is True
-            return self._exec(rid, args, session, until_gate=until_gate)
+            return self._exec(rid, args, session)
         if name == "get_task":
             return self._get_task(rid, args)
         if name == "cancel":
@@ -1051,60 +1049,35 @@ class Dispatcher(BrowserDispatchMixin):
             return self._browser_tool(rid, name, args, session=session)
         return self._gist_tool(rid, name, args, session)
 
-    def _exec(
-        self,
-        rid,
-        args: dict,
-        session: ipc.Session | None = None,
-        *,
-        until_gate: bool = False,
-    ) -> dict | None:
-        """Run a cell and return inline or defer with a task_id; `None` once the client cancelled it.
+    def _exec(self, rid, args: dict, session: ipc.Session | None = None) -> dict | None:
+        """Run a cell and answer with its result, or with its task id past the wait; `None` once the client cancelled it.
 
-        With `until_gate` the wait also ends when the cell opens a human gate,
-        and the answer names it as `_meta.gate_id` (RUNLOG, Session 1, row 9e:
-        a 120 s `timeout` held a gate cell for 120 s before anyone looked).
+        The wait ends at `timeout`, and at once when the cell opens a human
+        gate, which the answer names as `_meta.gate_id` (RUNLOG, Session 1,
+        row 9e: a 120 s `timeout` held a gate cell for 120 s before anyone
+        looked). No completion push follows: the caller polls or waits on the task.
         """
         from . import tasks
 
         src = args["code"]
         timeout = float(args.get("timeout", 2.0))
-        # origin=session: if this cell outruns `timeout`, its completion push
-        # goes back to the caller alone, not to every connected session.
-        task_id, done_event = self.ctx.start_task(src, origin=session)
+        task_id, _ = self.ctx.start_task(src, origin=session)
         if session is not None and rid is not None:
             session.request_tasks[rid] = task_id
         task = tasks.get(task_id)
-        waited = task["wake_event"] if until_gate and task is not None else done_event
+        assert task is not None  # task_id was just created by start_task
         try:
-            waited.wait(timeout=timeout)
+            task["wake_event"].wait(timeout=timeout)
         finally:
             if session is not None:
                 session.request_tasks.pop(rid, None)
-        finished = done_event.is_set()
         if session is not None and rid in session.cancelled_requests:
             session.cancelled_requests.discard(rid)
             return None  # cancelled: the spec says to send no response
         snap = self.ctx.snapshot(task_id)
-        assert snap is not None  # task_id was just created by start_task
-        # `mark_nudged` is what promises the completion push, and it refuses
-        # when the cell finished first, including in the window this very
-        # snapshot() opens, which for a multi-megabyte spill is milliseconds
-        # wide. Taking its word for it is the difference between answering
-        # with the result and telling the client to wait for a channel
-        # notification nobody is going to send.
-        registered = session is not None and session.registered
-        if not finished and registered:
-            # No completion push is promised: a registered connection's client
-            # polls the task itself, and a push as well would wake it twice.
-            finished = snap["done"]
-        elif not finished:
-            finished = not self.ctx.mark_nudged(task_id)
-            if finished:
-                snap = self.ctx.snapshot(task_id)
-                assert snap is not None
+        assert snap is not None
         code_mode = session is not None and session.code_mode
-        if finished:
+        if snap["done"]:
             # A Code Mode script parses the text: no output and no value is `null`.
             text = _format_spill(snap, "null" if code_mode else "(no output)")
             if code_mode and snap["truncated"] and not snap["exception"]:
@@ -1122,25 +1095,15 @@ class Dispatcher(BrowserDispatchMixin):
                     },
                 },
             )
-        meta = {"task_id": task_id, "done": False}
-        if until_gate:
-            meta |= {
-                "gate_id": _open_gate_of(task_id),
-                "started_at": snap["started_at"],
-            }
-        if code_mode:
-            # As JSON in the text block, never structuredContent: Claude Code
-            # hands a Code Mode script that as a string, and parses JSON text.
-            msg = json.dumps(meta)
-        elif registered:
-            msg = snap["text"].rstrip()
-        else:
-            preview = snap["text"].rstrip()
-            msg = f"[task {task_id} still running after {timeout}s; completion will arrive via channel]"
-            if preview:
-                msg += "\n" + preview
+        meta = {
+            "task_id": task_id,
+            "done": False,
+            "gate_id": _open_gate_of(task_id),
+            "started_at": snap["started_at"],
+        }
+        preview = snap["text"].rstrip()
         return _response(
-            rid, {"content": [{"type": "text", "text": msg}], "_meta": meta}
+            rid, {"content": [{"type": "text", "text": preview}], "_meta": meta}
         )
 
     def _get_task(self, rid, args: dict) -> dict:

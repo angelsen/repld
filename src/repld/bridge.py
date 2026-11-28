@@ -1,1297 +1,81 @@
-"""Slim loader: stdio MCP proxy between client and unix-socket kernel.
+"""Slim loader: the stdio MCP front of a repld kernel, at protocol revision 2026-07-28.
 
-Claude Code spawns one of these per session. If a kernel for this project is
-already running, it attaches to it immediately at no extra cost (that is the
-common case: a second window, a kernel a prior session left up) and it works
-exactly as it always has. Only when *no* kernel exists at all does it defer:
-MCP discovery (`initialize`, `tools/list`, `resources/list`, static docs)
-is answered from the previous kernel's cache (`kernel.cache`, written at boot;
-see `kernel._write_cache` / `protocol.build_discovery_cache`) or a minimal
-static fallback if none exists yet, so a session that never calls a repld tool
-in a cold project never spawns a kernel at all (`_try_bridge_intercept`). The
-first message that actually needs live state (a real `tools/call` or a
-gist/browser `resources/read`) spawns one on demand. Once a kernel is
-attached it outlives every generation, so a kernel that dies mid-session is
-invisible to the client beyond one error response.
+Claude Code spawns one per session. It answers `server/discover` and the list
+methods from the kernel when one is up, else from the last kernel's
+`kernel.cache`, else from static data, so a session that calls no repld tool
+starts no kernel. The first request that needs live state (a `tools/call`, a
+gist or browser `resources/read`) starts one.
 
-It is deliberately *not* a dumb byte-pipe any more. Three things forced that:
+There is no `initialize` and no state carried between requests. Each client
+message is served on a thread of its own, and each kernel request rides a
+connection of its own, since the kernel answers one request at a time per
+connection (RUNLOG, break 8). One more connection is held for the session's
+registration (`sessions/register`): the kernel sends its pushes to the inbox
+socket named there and its `list_changed` notifications down that connection.
 
-  1. MCP client dispatchers are single-shot. Letting our own stdout hit EOF
-     ends the client's session permanently; there is no re-handshake. So this
-     process never closes stdout and never exits on kernel death.
-  2. MCP initialization is per-connection and happens exactly once, so a
-     respawned kernel starts uninitialized and would queue every channel push
-     forever. We cache the client's `initialize` and replay it (plus
-     `notifications/initialized`) to each fresh kernel.
-  3. Requests in flight when a kernel dies are lost, and the client has no
-     retry logic, so we synthesize an error reply per orphaned id.
+`exec` is answered inline when the cell ends inside its wait, and as an MCP
+task past it, for a client that declares the tasks extension. The task id is
+the kernel's own, so any bridge process can answer `tasks/get` for it (RUNLOG,
+Session 1, rows 2a, 2b and 2e). A client with no tasks capability has its call
+held open until the cell ends.
 
 Two rules that fall out of running arbitrary user code:
 
-  - Probe before forwarding, never retry after failing. An `exec` that reached
-    the kernel may already have run; sending it twice is not recoverable.
+  - A request is written to a kernel once. A kernel that dies under it is
+    answered `-31001`, never retried: the cell may already have run.
   - stdout carries nothing but MCP messages. All diagnostics go to stderr.
 """
 
+import base64
 import contextlib
+import itertools
 import json
 import os
-import re
+import shutil
+import signal
 import socket
-import subprocess
 import sys
 import threading
 import time
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
-from . import (
-    bridge_tools,
-    cli_args,
-    core_schemas,
-    ipc,
-    paths,
-    spawn,
-    state,
-)
-from .bind import PRE_EXEC_PPID
+from . import bridge_tools, cli_args, core_schemas, ipc, paths, spawn, state
 from .core_schemas import (
-    BRIDGE_CODE_MODE_KEY,
-    BRIDGE_GOODBYE_METHOD,
-    BRIDGE_INBOX_SOCKET_KEY,
-    BRIDGE_PROJECT_DIR_KEY,
-    BRIDGE_REBIND_METHOD,
-    BRIDGE_SEAT_PID_KEY,
-    BRIDGE_SESSION_ID_KEY,
-    BRIDGE_SESSION_KIND_KEY,
+    META,
+    TASKS_EXTENSION,
+    VERSION,
     check_arguments,
-    tool_error,
 )
-from .core_schemas import (
-    error as _error,
-)
-from .core_schemas import (
-    notification as _notification,
-)
-from .core_schemas import (
-    response as _response,
-)
+from .core_schemas import error as _error
+from .core_schemas import notification as _notification
+from .core_schemas import response as _response
 
-# 5s spawn window, polled at 100ms: long enough for a cold kernel with gists
+# 5 s spawn window, polled at 100 ms: long enough for a cold kernel with gists
 # to bind its socket, short enough that a broken spawn fails a tool call
 # instead of hanging the client.
 WAIT_STEPS = 50
 WAIT_STEP_SECONDS = 0.1
-
-# Poll ticks between respawn attempts in `_reconnect`'s restart path. The
-# connect probe is cheap and runs every tick; a respawn is not. On systemd it
-# costs a `systemd-run` plus a `systemctl is-active` subprocess each time, so
-# retrying every tick spent ~100 process spawns per restart and stretched the
-# 5s window well past 5s of wall clock. It exists only to catch the moment the
-# dying kernel drops its flock, which nothing is timing to 100ms.
+# Poll ticks between respawn attempts while a restart waits for the old kernel
+# to drop its flock: on systemd each attempt costs two subprocesses.
 _RESPAWN_EVERY = 5
-# How long a bridge whose kernel just died keeps trying to re-attach (never
-# spawning) before going back to reconnecting on its session's next call.
-_REATTACH_WINDOW_S = 30.0
-_REATTACH_POLL_S = 0.5
 
 # Outside JSON-RPC's reserved -32768..-32000 range, per the MCP spec's guidance
 # for implementation-defined codes.
 KERNEL_GONE = -31001
+UNSUPPORTED_VERSION = -32022
 
-# String id, so it can never collide with a client's integer ids.
-BRIDGE_INIT_ID = "repld-bridge-init"
+POLL_INTERVAL_MS = 1000
+# How long `get_task` can still report on a finished task (`tasks._EVICT_AGE`).
+TASK_TTL_MS = 3_600_000
 
-# The only two methods worth spawning a kernel for. Everything else the client
-# can send is either answered by `_try_bridge_intercept` from cache or is a
-# method repld does not implement; `resources/read` is here because the
-# intercept declines exactly the gist and browser URIs, which do need one.
-_NEEDS_KERNEL = frozenset({"tools/call", "resources/read"})
-
-# Docs whose reader is about to use tools the static list omits: reading one spawns
-# the kernel, whose `list_changed` then delivers them.
+# Docs whose reader is about to use tools the static list omits: reading one
+# starts the kernel, whose `list_changed` then delivers them.
 _SPAWNING_DOCS = frozenset({"repld://docs/browser", "repld://help/browser"})
 
-
-def _ephemeral_socket_path() -> Path:
-    """A private, single-use socket path for `repld bridge --ephemeral`.
-
-    Deliberately outside PROJECTS_DIR: that tree is addressed by cwd
-    (`paths.project_dir`) precisely so a second bridge for the same project
-    attaches to the *same* kernel, the opposite of what --ephemeral
-    promises. A per-invocation subdirectory under RUNTIME_DIR, keyed on this
-    bridge's own pid plus a random suffix, guarantees no other bridge,
-    ephemeral or not, ever resolves to the same path, and the whole
-    directory is one `rmtree` for `_teardown_ephemeral` to remove on the way
-    out. That matters because neither `state.sweep_dead_pid_files` nor
-    `state.sweep_dead_project_dirs` would ever see it: the first only reaches
-    RUNTIME_DIR's flat `{pid}-...` files, the second only PROJECTS_DIR.
-
-    Two separate mkdir calls, not one `parents=True`: RUNTIME_DIR itself is
-    already 0700 (`ensure_runtime_dir`), but `mkdir(parents=True, mode=...)`
-    applies the mode only to the leaf it creates (the exact footgun
-    `ensure_runtime_dir`'s own docstring warns about), so an `ephemeral/`
-    parent brought into being implicitly would come out at umask default.
-    Each call here has an already-existing direct parent, so its `mode` is
-    the one that actually lands.
-    """
-    paths.ensure_runtime_dir()
-    root = paths.RUNTIME_DIR / "ephemeral"
-    root.mkdir(exist_ok=True, mode=0o700)
-    d = root / f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
-    d.mkdir(mode=0o700)
-    return d / "kernel.sock"
-
-
-def _teardown_ephemeral(sock_path: Path, pid: int | None, born: str | None) -> None:
-    """Kill the one-off kernel `--ephemeral` spawned, then remove its directory.
-
-    SIGTERM first, so `_shutdown`'s `@every`/`defer()` drain gets its usual
-    2s budget, the same courtesy `restart_kernel` extends the kernel it
-    replaces. SIGKILL only if it's still alive after `WAIT_STEPS` ticks: an
-    ephemeral kernel outliving the bridge that owns it is exactly the leak
-    this flag exists to prevent, so waiting indefinitely isn't an option the
-    way it is for a kernel meant to keep running for weeks.
-    """
-    import shutil
-    import signal
-
-    # A reaped kernel's pid can be a stranger's: `born` is checked before each signal.
-    if pid is not None and state.is_same_process(pid, born):
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGTERM)
-        for _ in range(WAIT_STEPS):
-            if not state.is_same_process(pid, born):
-                break
-            time.sleep(WAIT_STEP_SECONDS)
-        if state.is_same_process(pid, born):
-            with contextlib.suppress(OSError):
-                os.kill(pid, signal.SIGKILL)
-
-    shutil.rmtree(sock_path.parent, ignore_errors=True)
-
-
-_static_docs_cache: dict[str, str] | None = None
-
-
-def _static_docs() -> dict[str, str]:
-    """The doc resources, pure constants lazily imported from help.py.
-
-    Which URIs these are comes from `core_schemas.DOC_HELP_ATTRS` and
-    `DOC_HELP_TOPICS`, the same maps the kernel reads, so adding a doc is one
-    edit rather than three. Resolved on first `resources/read` of
-    one of these URIs rather than at module import time, so a bridge that never
-    serves docs never pays to parse help.py.
-    """
-    global _static_docs_cache
-    if _static_docs_cache is None:
-        from . import help as _help
-
-        _static_docs_cache = {
-            uri: _help.resolve_doc(uri)
-            for uri in (*core_schemas.DOC_HELP_ATTRS, *core_schemas.DOC_HELP_TOPICS)
-        }
-    return _static_docs_cache
-
-
-def _build_mimetypes() -> dict[str, str]:
-    """Build a URI to mimeType map from the declaration `resources/list` advertises.
-
-    The kernel builds `protocol._RESOURCE_MIMETYPES` off `STATIC_RESOURCES` for
-    exactly this; the bridge is the other author of a `resources/read` reply
-    and had a bare "text/plain" literal instead.
-    """
-    return {r["uri"]: r["mimeType"] for r in core_schemas.STATIC_RESOURCES}
-
-
-def _build_minimal_instructions() -> str:
-    """Compose the static instructions for a cold-start bridge with no kernel cache."""
-    from .help import static_instructions
-
-    return static_instructions()
-
-
-def _seat_pid() -> int | None:
-    """`SUPERVISE_SEAT_PID` when this bridge hangs directly off that process, else None.
-
-    A subagent's bridge inherits the variable but its parent is another `claude`,
-    and a forking wrapper's pid is not the `claude` above the bridge; both claim nothing.
-    The parent counts from before `bind.rebind_exec`, which leaves `uv run` above the bridge.
-    """
-    # Popped first, claim or not: the kernel this bridge spawns copies the environment, and a
-    # `claude` that kernel starts would pass the check with the seat's pre-exec parent.
-    pre_exec = os.environ.pop(PRE_EXEC_PPID, "")
-    seat = os.environ.get("SUPERVISE_SEAT_PID", "")
-    parents = {os.getppid(), int(pre_exec) if pre_exec.isdigit() else 0}
-    return (
-        int(seat) if seat.isdigit() and int(seat) > 1 and int(seat) in parents else None
-    )
-
-
-def _err(msg: str) -> None:
-    """Print a diagnostic to stderr, prefixed with the program name."""
-    print(f"repld bridge: {msg}", file=sys.stderr, flush=True)
-
-
-def _parse_request_id(line: str) -> object | None:
-    """Extract the `id` from a client line, or None if it has none or won't parse."""
-    try:
-        msg = json.loads(line)
-    except json.JSONDecodeError:
-        return None
-    return msg.get("id") if isinstance(msg, dict) else None
-
-
-def _reason_from_journal(text: str) -> str | None:
-    """Parse one-phrase cause from a repld unit's journal lines.
-
-    Extracts systemd's own result (`oom-kill`, `signal`), else the signal
-    that ended the main process.
-    """
-    m = re.search(r"Failed with result '([^']+)'", text)
-    sig = re.search(r"status=(\d+)/([A-Z]+)", text)
-    if m and sig:
-        return f"systemd result {m.group(1)}, main process {sig.group(2)}"
-    if m:
-        return f"systemd result {m.group(1)}"
-    if sig and sig.group(2) not in ("TERM", "INT"):
-        return f"main process killed by {sig.group(2)}"
-    return None
-
-
-class Bridge:
-    """Stateful MCP proxy between a Claude Code client (stdio) and a repld kernel (unix socket).
-
-    Owns the kernel's lifecycle from this session's perspective: attaches to an
-    existing kernel, defers discovery from cache, lazily spawns on first real
-    use, replays the handshake after a reconnect, and synthesizes error replies
-    for requests orphaned by a kernel death.
-    """
-
-    def __init__(self, socket_path: Path, *, ephemeral: bool = False) -> None:
-        """Wire up the bridge state for the given kernel socket path.
-
-        No I/O happens here; `run` drives the main loop.
-        """
-        self.socket_path = socket_path
-        self.lock_path = paths.lock_for(socket_path)
-        # ephemeral spawns eagerly in run() rather than lazily on first real
-        # tool call, and tears the kernel down (_teardown_ephemeral) instead
-        # of leaving it running when stdin closes. See run_bridge's --ephemeral.
-        self._ephemeral = ephemeral
-        self._sock: socket.socket | None = None
-        self._kernel_pid: int | None = None
-        self._kernel_born: str | None = None
-        self._generation = 0
-        self._client_init: dict | None = None
-        self._client_initialized = False
-        # Generation whose kernel sent BRIDGE_GOODBYE_METHOD; an EOF from any
-        # other generation is a crash. `_closing` is set once stdin hits EOF so
-        # our own socket close isn't reported as one.
-        self._goodbye_gen: int | None = None
-        self._closing = False
-        # Both absent for a non-Claude-Code MCP client or a hand-run bridge;
-        # _replay_handshake degrades to a plain replay with neither field.
-        self._claude_session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
-        self._claude_project_dir = os.environ.get("CLAUDE_PROJECT_DIR")
-        self._claude_session_kind = "bg" if os.environ.get("CLAUDE_JOB_DIR") else None
-        self._claude_inbox_socket = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET")
-        self._seat_pid = _seat_pid()
-        self._code_mode = os.environ.get("REPLD_CODE_MODE") == "1"
-        self._inflight: set[object] = set()
-        # Ids of requests the kernel sent to the client (`elicitation/create`),
-        # awaiting the client's reply. Disjoint from `_inflight` by direction.
-        self._kernel_requests: set[object] = set()
-        self._state_lock = threading.Lock()
-        self._stdout_lock = threading.Lock()
-        self._cache: dict | None = None
-        self._cache_loaded = False
-
-    # -- public surface --------------------------------------------------------
-
-    def run(self) -> int:
-        """Read stdin to completion, dispatching each line to the kernel or answering it locally.
-
-        Returns 0 unconditionally; the bridge never fails its own process.
-        """
-        # No proactive spawn: MCP discovery is answered from cache (see
-        # _try_bridge_intercept), and the first message that actually needs a
-        # kernel (a real tools/call or a gist/browser resources/read) reaches
-        # _ensure_kernel() in _handle_client_line and spawns one then.
-        #
-        # --ephemeral is the one exception, on purpose: its whole point is a
-        # live kernel for exactly this session, not a cache-backed discovery
-        # answer that defers spawning to the first real tool call. Spawning
-        # here also means every method, including `initialize` itself,
-        # forwards to a real kernel instead of the static/cached fallback,
-        # since _dispatch_client_line only takes that path while self._sock
-        # is still None.
-        if self._ephemeral:
-            self._ensure_kernel()
-        try:
-            for line in sys.stdin:
-                if not line.endswith("\n"):
-                    line += "\n"
-                if not line.strip():
-                    continue
-                self._handle_client_line(line)
-        except BrokenPipeError, OSError, ValueError:
-            pass
-        # Client-side EOF is the only thing that ends this process. Drain first:
-        # a client that closes stdin right after its last request is still owed
-        # those replies, and the reader thread writes them to stdout.
-        self._closing = True
-        self._drain_inflight()
-        # The kernel keeps running; its state is meant to outlive the session.
-        # --ephemeral inverts that: it dies with the bridge that spawned it.
-        sock = self._sock
-        if sock is not None:
-            try:
-                sock.close()
-            except OSError:
-                pass
-        if self._ephemeral:
-            _teardown_ephemeral(self.socket_path, self._kernel_pid, self._kernel_born)
-        return 0
-
-    def restart_kernel(self) -> tuple[int | None, int | None]:
-        """Stop this project's kernel and bring a fresh one up.
-
-        Returns `(old_pid, new_pid)`; `new_pid` is None if the replacement
-        never became reachable.
-
-        The wait between SIGTERM and respawn is load-bearing, not politeness:
-        one kernel per project is enforced by an flock the dying kernel still
-        holds, so a replacement spawned too early loses the race and exits 0,
-        leaving `_reconnect` polling for a kernel that deliberately gave up.
-
-        Teardown goes through `_on_kernel_gone` so requests already in flight
-        get their `-31001` reply instead of hanging, exactly as they do when a
-        kernel dies on its own.
-
-        The wait is a budget, not a guarantee. A kernel draining a slow
-        `finally` can outlast it, so the reattach is guarded by `exclude_pid`
-        and `exclude_born` rather than by the wait having succeeded. Without that guard a slow
-        shutdown reports `pid N -> N`: the same process, replied to as the
-        replacement, with the handshake replayed onto it on its way out.
-        """
-        import os
-        import signal
-
-        old_pid, old_born = self._kernel_pid, self._kernel_born
-        if old_pid is not None and state.is_same_process(old_pid, old_born):
-            try:
-                os.kill(old_pid, signal.SIGTERM)
-            except OSError:
-                pass  # already gone; fall through to the reconnect ladder
-            for _ in range(WAIT_STEPS):
-                if not state.is_same_process(old_pid, old_born):
-                    break
-                time.sleep(WAIT_STEP_SECONDS)
-        self._on_kernel_gone(expected=True)
-        if not self._reconnect(exclude_pid=old_pid, exclude_born=old_born):
-            return old_pid, None
-        return old_pid, self._kernel_pid
-
-    # -- dispatch pipeline -----------------------------------------------------
-
-    def _handle_client_line(self, line: str) -> None:
-        """Catch-all guard around dispatch: answer our own bugs instead of dying of them.
-
-        `run()`'s loop is the only reader of client stdin, so an exception
-        escaping here ends that loop and closes our stdout, and an MCP
-        client dispatcher is single-shot so it can never re-handshake. The
-        kernel end of this same socket has always answered its own bugs with
-        -32603 (`ipc.py`); this is the matching guard on the side that has to
-        survive. Narrow excepts stay where they are, in the paths that know
-        what they're catching; this is only the backstop for the rest.
-        """
-        try:
-            self._dispatch_client_line(line)
-        except Exception as exc:
-            _err(f"internal error handling client message: {exc!r}")
-            rid = _parse_request_id(line)
-            if rid is None:
-                return  # a notification: nothing to answer.
-            # Discard before replying: the id may have been registered on the
-            # way in, and answering it here means nothing downstream will.
-            # Left in place it would hang the client and then burn
-            # _drain_inflight's whole budget at shutdown.
-            with self._state_lock:
-                self._inflight.discard(rid)
-            self._to_client(_error(rid, -32603, f"repld bridge internal error: {exc}"))
-
-    def _dispatch_client_line(self, line: str) -> None:
-        """Route a single parsed client message through the dispatch ladder.
-
-        Bridge tools first (they work without a kernel), then the no-kernel
-        discovery/cache path, then ensure-kernel-and-forward.
-        """
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            self._refuse_client_line(None, -32700, "parse error")
-            return
-
-        # Refused rather than forwarded: there is nothing for the kernel to act
-        # on, and falling through reached _ensure_kernel, so one truncated
-        # stdin line used to spawn a kernel and then ship it the garbage.
-        if not isinstance(msg, dict):
-            self._refuse_client_line(None, -32600, "invalid request: not a JSON object")
-            return
-
-        rid = msg.get("id")
-
-        if "method" not in msg:
-            if "result" in msg or "error" in msg:
-                self._relay_client_response(msg, rid)
-            else:
-                self._refuse_client_line(rid, -32600, "invalid request: no method")
-            return
-
-        if msg["method"] == "notifications/cancelled":
-            self._cancel_client_request(msg)
-            return
-
-        # Bridge-served tools are answered *before* the liveness ladder. They
-        # exist for the cases where the kernel is dead or is about to be
-        # replaced, so insisting on a live one first would be backwards, and
-        # for a restart it would spawn a kernel only to kill it.
-        if self._try_bridge_tool(msg, rid):
-            return
-
-        # No kernel attached yet: attach for free if one is already running
-        # (the common case), so discovery gets live data below exactly as it
-        # always has. Only when that fails (no kernel at all for this
-        # project) does discovery fall back to the last kernel's cache
-        # instead of spawning one just to ask it. A gist tool call, a
-        # gist/browser resource read, or anything else that actually needs
-        # live state falls through and reaches _ensure_kernel below; that's
-        # what triggers the lazy spawn.
-        if self._sock is None:
-            self._try_attach_existing()
-        if self._sock is None and self._answer_without_kernel(msg, rid):
-            return
-
-        if not self._ensure_kernel():
-            if rid is not None:
-                self._to_client(
-                    _error(
-                        rid,
-                        KERNEL_GONE,
-                        "repld kernel is not running and could not be started; "
-                        "see stderr",
-                    )
-                )
-            return
-
-        self._forward_to_kernel(msg, rid, line)
-
-    def _refuse_client_line(self, rid: object, code: int, message: str) -> None:
-        """Answer a client line that is not a valid request with a JSON-RPC error."""
-        _err(f"refusing client line: {message}")
-        self._to_client(_error(rid, code, message))
-
-    def _cancel_client_request(self, msg: dict) -> None:
-        """Stop the kernel work for a request the client abandoned, if it is still in flight.
-
-        Consumed here rather than forwarded: the kernel connection's reader is
-        parked inside a synchronous `exec`, so a cancel queued behind it would
-        arrive only once the call it should stop had finished. An id already
-        answered, or never ours, is ignored.
-        """
-        request_id = (msg.get("params") or {}).get("requestId")
-        with self._state_lock:
-            pending = request_id in self._inflight
-            # No reply will follow a cancelled request, so it must not stay owed.
-            self._inflight.discard(request_id)
-        if not pending:
-            return
-        threading.Thread(
-            target=self._send_bare,
-            args=("requests/cancel", {"request_id": request_id}),
-            daemon=True,
-            name="repld-bridge-cancel",
-        ).start()
-
-    def _relay_client_response(self, msg: dict, rid: object) -> None:
-        """Hand the client's reply to a kernel-origin request back to the kernel.
-
-        Dropped when the id is unknown (the kernel that asked is gone). It goes
-        over a connection of its own, off this thread: the main kernel
-        connection's reader may be parked in a synchronous `exec`, and a reply
-        queued behind it would only arrive once the cell it unblocks had given up.
-        """
-        with self._state_lock:
-            known = rid in self._kernel_requests
-            self._kernel_requests.discard(rid)
-        if not known:
-            return
-        params = {
-            "request_id": rid,
-            "result": msg.get("result"),
-            "error": msg.get("error"),
-        }
-        threading.Thread(
-            target=self._send_bare,
-            args=("gates/elicit_result", params),
-            daemon=True,
-            name="repld-bridge-elicit-reply",
-        ).start()
-
-    def _send_bare(self, method: str, params: dict) -> None:
-        """Send one bare JSON-RPC request to the kernel on a short-lived connection."""
-        conn = ipc.connect_to_kernel(self.lock_path)
-        if isinstance(conn, str):
-            _err(f"{method} dropped: {conn}")
-            return
-        sock = conn[0]
-        try:
-            req = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-            sock.sendall((json.dumps(req) + "\n").encode("utf-8"))
-            with sock.makefile("r", encoding="utf-8") as rfile:
-                rfile.readline()
-        except OSError as exc:
-            _err(f"{method} dropped: {exc}")
-        finally:
-            sock.close()
-
-    def _try_bridge_tool(self, msg: dict, rid: object) -> bool:
-        """Whether `msg` was a call of a bridge-served tool, answered here."""
-        if msg.get("method") != "tools/call":
-            return False
-        params = msg.get("params") or {}
-        if params.get("name") not in bridge_tools.BRIDGE_TOOLS:
-            return False
-        self._handle_bridge_tool(rid, params["name"], params.get("arguments") or {})
-        return True
-
-    def _handle_bridge_tool(self, rid: object, name: str, args: dict) -> None:
-        """Dispatch a bridge-served tool call and write the response to the client."""
-        entry = bridge_tools.BRIDGE_TOOLS[name]
-        problem = check_arguments(entry["schema"], args)
-        if problem:
-            if rid is not None:
-                self._to_client(tool_error(rid, problem))
-            return
-        try:
-            result = entry["handler"](self, args)
-        except Exception as e:  # a bridge tool must never take the session down
-            _err(f"{name} failed: {type(e).__name__}: {e}")
-            result = {
-                "content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}],
-                "isError": True,
-            }
-        if rid is not None:
-            self._to_client(_response(rid, result))
-
-    def _answer_without_kernel(self, msg: dict, rid: object) -> bool:
-        """Whether a message that found no kernel attached was answered here.
-
-        Answered from the discovery cache or with -32601 rather than left
-        to reach `_ensure_kernel` and trigger the lazy spawn.
-        """
-        if self._try_bridge_intercept(msg, rid):
-            return True
-        method = msg.get("method")
-        if method in _NEEDS_KERNEL:
-            return False
-        # Everything the intercept declined that isn't one of those two
-        # is a method no kernel of ours implements, a client-side
-        # `ping`, a `prompts/list` probe. Spawning one to have it say
-        # "method not found" is the whole cost of the lazy-spawn
-        # design paid for an answer we already know.
-        if rid is not None:
-            self._to_client(_error(rid, -32601, f"method not found: {method}"))
-        return True
-
-    def _forward_to_kernel(self, msg: dict, rid: object, line: str) -> None:
-        """Forward a client message to the attached kernel, with handshake bookkeeping.
-
-        Records the `initialize` and `notifications/initialized` state that
-        a later reconnect's `_replay_handshake` needs.
-        """
-        method = msg.get("method")
-        # Cached *after* _ensure_kernel, never before: this same message is
-        # about to be forwarded, and a kernel attached while it is already in
-        # _client_init would have the handshake replayed onto it, firing
-        # list_changed at a client that hasn't yet had its `initialize`
-        # answered. Only a kernel attached from here on is a *fresh* one.
-        if method == "initialize":
-            self._client_init = msg
-            line = json.dumps(self._stamp_identity(msg)) + "\n"
-        # Reaching here (rather than the discovery intercept) means a kernel
-        # was already attached, so this is a plain forward; record it the
-        # same way, for whatever *next* reconnect's _replay_handshake needs.
-        if method == "notifications/initialized":
-            self._client_initialized = True
-
-        # Registered before the write, so a send that fails mid-flight is
-        # answered by _on_kernel_gone rather than hanging the client.
-        if rid is not None:
-            with self._state_lock:
-                self._inflight.add(rid)
-        sock = self._sock
-        if sock is None:
-            # The kernel died between _ensure_kernel() and here: the reader
-            # thread got EOF and ran _on_kernel_gone() after we registered.
-            # Returning would strand the id we just added (nothing will ever
-            # answer it), so the client hangs and _drain_inflight burns its full
-            # timeout at shutdown. Go through the same path a failed send does.
-            self._on_kernel_gone()
-            return
-        try:
-            sock.sendall(line.encode("utf-8"))
-        except OSError:
-            self._on_kernel_gone()
-
-    # -- lazy-kernel discovery -------------------------------------------------
-
-    def _try_bridge_intercept(self, msg: dict, rid: object) -> bool:
-        """Answer MCP discovery methods without spawning a kernel.
-
-        Only consulted while `self._sock is None` (see `_handle_client_line`).
-        Falls back to a static minimal response when there's no cache yet,
-        the very first time a bridge ever runs in this project. Returns True
-        if a response was sent, False to fall through to the normal
-        ensure-kernel-and-forward path (which is how gist tools, gist
-        resources, and browser state, none of which are static, end up
-        spawning a kernel on first real use).
-        """
-        from . import __version__
-
-        method = msg.get("method")
-
-        if method == "initialize":
-            self._client_init = msg
-            cache = self._load_cache()
-            self._to_client(
-                _response(
-                    rid,
-                    {
-                        # Negotiated per-client, never read from the cache: the
-                        # spec's rule is echo-what-they-asked-for-if-supported,
-                        # and a cached kernel answer was negotiated with *that*
-                        # session's client, not this one. (The cache is
-                        # version-gated to this repld build anyway, so the two
-                        # sides can't disagree about what's supported.)
-                        "protocolVersion": core_schemas.negotiate_version(
-                            (msg.get("params") or {}).get("protocolVersion")
-                        ),
-                        "capabilities": core_schemas.CAPABILITIES,
-                        "serverInfo": {
-                            "name": "repld",
-                            "version": cache["version"] if cache else __version__,
-                        },
-                        "instructions": cache["instructions"]
-                        if cache
-                        else _build_minimal_instructions(),
-                    },
-                )
-            )
-            return True
-
-        if method == "notifications/initialized":
-            # No kernel yet to flush queued channel pushes at. Remembered so
-            # _replay_handshake knows the client genuinely completed its
-            # handshake before the first spawn; it must not fabricate this
-            # notification for a kernel the client hasn't actually initialized.
-            self._client_initialized = True
-            return True
-
-        if method == "tools/list":
-            cache = self._load_cache()
-            tools = (
-                cache["tools"]
-                if cache
-                else core_schemas.CORE_TOOLS + bridge_tools.SCHEMAS
-            )
-            if self._code_mode:
-                tools = core_schemas.strip_output_schemas(tools)
-            self._to_client(_response(rid, {"tools": tools}))
-            return True
-
-        if method == "resources/list":
-            cache = self._load_cache()
-            resources = (
-                cache["resources"]
-                if cache
-                else core_schemas.wire(core_schemas.STATIC_RESOURCES)
-            )
-            self._to_client(_response(rid, {"resources": resources}))
-            return True
-
-        if method == "resources/templates/list":
-            self._to_client(
-                _response(rid, {"resourceTemplates": core_schemas.RESOURCE_TEMPLATES})
-            )
-            return True
-
-        if method == "ping":
-            # Answered here, not by a kernel. The bridge is the thing being
-            # pinged. Must not fall through: anything the intercept declines
-            # that isn't in _NEEDS_KERNEL is answered -32601.
-            if rid is not None:
-                self._to_client(_response(rid, {}))
-            return True
-
-        if method == "resources/read":
-            uri = (msg.get("params") or {}).get("uri", "")
-            text = None if uri in _SPAWNING_DOCS else _static_docs().get(uri)
-            if text is None:
-                return False  # gist/browser resource, needs a live kernel
-            # mimeType from the same declaration both sides advertise in
-            # `resources/list`, not a literal. It was hardcoded "text/plain"
-            # here while the kernel read `core_schemas` (`protocol.py`'s
-            # `_RESOURCE_MIMETYPES`), identical today since all four docs are
-            # plain text, and silently divergent the moment a doc isn't. The
-            # cold path is the one nobody looks at, which is the whole argument
-            # for `core_schemas` existing.
-            self._to_client(
-                _response(
-                    rid,
-                    {
-                        "contents": [
-                            {
-                                "uri": uri,
-                                "mimeType": _build_mimetypes().get(uri, "text/plain"),
-                                "text": text,
-                            }
-                        ]
-                    },
-                )
-            )
-            return True
-
-        return False
-
-    def _load_cache(self) -> dict | None:
-        """The last kernel's computed instructions/tools/resources, if any.
-
-        Read once and memoized: a fresh kernel spawn always supersedes it via
-        `list_changed`, so there is no need to re-read mid-session. Discarded
-        if it came from a different repld version (schemas may have changed)
-        or the file is missing/corrupt.
-        """
-        if self._cache_loaded:
-            return self._cache
-        self._cache_loaded = True
-        data = self._read_cache_file(paths.cache_for(self.socket_path))
-        durable = paths.state_cache_for(self.socket_path)
-        if data is None and durable is not None:
-            data = self._read_cache_file(durable) or self._read_cache_file(
-                paths.GLOBAL_CACHE
-            )
-        from . import __version__
-
-        if isinstance(data, dict) and data.get("version") == __version__:
-            self._cache = data
-        return self._cache
-
-    @staticmethod
-    def _read_cache_file(path: Path) -> object:
-        """The parsed JSON at `path`, or None when it is missing or corrupt."""
-        try:
-            return json.loads(path.read_text())
-        except OSError, json.JSONDecodeError:
-            return None
-
-    # -- kernel liveness -------------------------------------------------------
-
-    def _stamp_identity(self, msg: dict) -> dict:
-        """Attach this bridge's Claude Code identity to an `initialize` heading to the kernel.
-
-        Internal wire only, never part of what the client sent. Returns `msg`
-        unchanged if none of the env vars were read.
-
-        Called from both `_dispatch_client_line`'s plain forward and
-        `_replay_handshake`'s replay onto a fresh kernel. An already-running
-        kernel gets the client's very first `initialize` via the former, so
-        stamping only the latter would leave that common case unregistered.
-        """
-        if (
-            self._claude_session_id is None
-            and self._claude_project_dir is None
-            and self._claude_session_kind is None
-            and self._claude_inbox_socket is None
-            and self._seat_pid is None
-            and not self._code_mode
-        ):
-            return msg
-        stamped = dict(msg)
-        params = dict(stamped.get("params") or {})
-        if self._claude_session_id is not None:
-            params[BRIDGE_SESSION_ID_KEY] = self._claude_session_id
-        if self._claude_project_dir is not None:
-            params[BRIDGE_PROJECT_DIR_KEY] = self._claude_project_dir
-        if self._claude_session_kind is not None:
-            params[BRIDGE_SESSION_KIND_KEY] = self._claude_session_kind
-        if self._claude_inbox_socket is not None:
-            params[BRIDGE_INBOX_SOCKET_KEY] = self._claude_inbox_socket
-        if self._seat_pid is not None:
-            params[BRIDGE_SEAT_PID_KEY] = self._seat_pid
-        if self._code_mode:
-            params[BRIDGE_CODE_MODE_KEY] = True
-        stamped["params"] = params
-        return stamped
-
-    def _ensure_kernel(self) -> bool:
-        """Cheapest-first liveness ladder, run before every forward.
-
-        Connected and the pid is alive: nothing to do. Otherwise reconnect,
-        spawning a kernel if the lockfile is missing, stale, or unreachable.
-        """
-        if self._sock is not None:
-            if self._kernel_pid is not None and state.is_same_process(
-                self._kernel_pid, self._kernel_born
-            ):
-                return True
-            self._on_kernel_gone()
-        return self._reconnect()
-
-    def _try_attach_existing(self) -> bool:
-        """Cheap, no-spawn attach: is a kernel for this project already up?
-
-        Tried before falling back to cache-based discovery. The common case
-        is not a cold project: it's a second Claude Code window, or a kernel
-        a previous session already spawned, and that case deserves live,
-        accurate `initialize`/`tools/list`/`resources/list` answers, not a
-        possibly-stale cache. Only when this fails (no kernel at all) does
-        discovery defer to the cache, and a real tool call eventually to
-        `_ensure_kernel`'s actual spawn-and-wait.
-        """
-        result = ipc.connect_to_kernel(self.lock_path)
-        if isinstance(result, str):
-            return False
-        self._attach(*result)
-        return True
-
-    def _reconnect(
-        self, *, exclude_pid: int | None = None, exclude_born: str | None = None
-    ) -> bool:
-        """Attach to this project's kernel, spawning one if there is none.
-
-        `exclude_pid` and `exclude_born` are set by `restart_kernel` and refuse the
-        kernel being replaced. Refusing it has a consequence the plain path doesn't have:
-        the first spawn is a no-op, because one kernel per project is enforced
-        by an flock the dying kernel still holds, so the poll below has to keep
-        asking. Once it lets go, nothing else is going to start one for us.
-        """
-        result = self._connect_excluding(exclude_pid, exclude_born)
-        if not isinstance(result, str):
-            self._attach(*result)
-            return True
-
-        self._spawn_kernel()
-        for step in range(WAIT_STEPS):
-            time.sleep(WAIT_STEP_SECONDS)
-            result = self._connect_excluding(exclude_pid, exclude_born)
-            if not isinstance(result, str):
-                self._attach(*result)
-                return True
-            if exclude_pid is not None and (step + 1) % _RESPAWN_EVERY == 0:
-                self._spawn_kernel(quiet=True)
-        _err(f"kernel unreachable after spawn: {result}")
-        return False
-
-    def _connect_excluding(
-        self, exclude_pid: int | None, exclude_born: str | None = None
-    ) -> tuple[socket.socket, dict] | str:
-        """Connect to the kernel, refusing one specific process. Returns a reason on failure.
-
-        A kernel that has been SIGTERMed keeps both its pid and its bound
-        socket for as long as `_shutdown` takes to drain `@every` and
-        `defer()` finally blocks, so a plain connect during a restart hands
-        back the very process we just killed. A successor that drew the same
-        pid started at another time and is not refused.
-        """
-        result = ipc.connect_to_kernel(self.lock_path)
-        if isinstance(result, str):
-            return result
-        sock, lock = result
-        if (
-            exclude_pid is not None
-            and lock.get("pid") == exclude_pid
-            and state.is_same_process(exclude_pid, exclude_born)
-        ):
-            try:
-                sock.close()
-            except OSError:
-                pass
-            return f"kernel pid {exclude_pid} is still shutting down"
-        return sock, lock
-
-    def _spawn_kernel(self, *, quiet: bool = False) -> None:
-        """Spawn a headless kernel for this project via `spawn.spawn_headless`.
-
-        `quiet` suppresses the stderr message on retries inside the reconnect
-        poll, where the outcome has already been reported once.
-        """
-        # Both non-failures are followed by the same poll in _reconnect; they
-        # differ only in what happened, which is worth saying accurately:
-        # claiming to have spawned a kernel that a racing boot actually started
-        # would send anyone reading stderr after the wrong process.
-        #
-        # `quiet` is for the retry inside that poll: the outcome has already
-        # been reported once, and repeating it every 500 ms would bury the
-        # line that matters. It has to reach `spawn_headless` too: the prints
-        # that explain *why* a spawn failed live there, and suppressing only
-        # this function's line left them repeating unchecked.
-        outcome = spawn.spawn_headless(self.socket_path, quiet=quiet)
-        if quiet:
-            return
-        if outcome == spawn.STARTED:
-            _err("no kernel running for this project, spawned a headless one")
-        elif outcome == spawn.INCUMBENT:
-            _err("another boot won the race, waiting for its kernel")
-
-    def _attach(self, sock: socket.socket, lock: dict) -> None:
-        """Wire up a connected kernel socket and start its reader thread.
-
-        If a socket is already attached (the reattach watcher and a lazy
-        `_reconnect` can both succeed), the new socket is closed and the
-        existing connection is kept.
-        """
-        with self._state_lock:
-            if self._sock is not None:
-                # `_reattach_watch` and a lazy `_reconnect` can both succeed.
-                try:
-                    sock.close()
-                except OSError:
-                    pass
-                return
-            self._sock = sock
-            pid = lock.get("pid")
-            self._kernel_pid = pid
-            self._kernel_born = (
-                state.read_proc_start(pid) if isinstance(pid, int) else None
-            )
-            self._generation += 1
-            gen = self._generation
-        threading.Thread(
-            target=self._read_kernel,
-            args=(sock, gen),
-            daemon=True,
-            name="repld-bridge-kernel",
-        ).start()
-        if self._client_init is not None:
-            self._replay_handshake()
-            # The fresh kernel may expose a different tool set (gists edited,
-            # browser extra now present). Declared listChanged makes this the
-            # sanctioned way to invalidate the client's cache.
-            self._to_client(_notification("notifications/tools/list_changed"))
-            self._to_client(_notification("notifications/resources/list_changed"))
-            if self._client_initialized:
-                self._to_client(
-                    _notification(
-                        "notifications/claude/channel",
-                        {
-                            "content": "[repld] kernel started, tool list updated",
-                            "meta": {"kind": "kernel_started"},
-                        },
-                    )
-                )
-            _err("reconnected to a fresh kernel; handshake replayed")
-
-    def _replay_handshake(self) -> None:
-        """Re-run the client's initialize (and initialized, if seen) on a new kernel.
-
-        The initialize response is swallowed by the reader (matched on
-        BRIDGE_INIT_ID); the client already completed its handshake, either
-        with a previous generation or via the discovery intercept, and must
-        not see a second response. `notifications/initialized` is replayed
-        only if `_client_initialized`. On the very first kernel spawn (lazy
-        mode), a tool call could in principle arrive before the client's real
-        `notifications/initialized` does; forging it early would let a
-        channel push escape the kernel's pre-init queue ahead of schedule.
-        """
-        assert self._client_init is not None
-        replay = dict(self._client_init)
-        replay["id"] = BRIDGE_INIT_ID
-        self._to_kernel(self._stamp_identity(replay))
-        if self._client_initialized:
-            self._to_kernel(_notification("notifications/initialized"))
-
-    # -- kernel death ----------------------------------------------------------
-
-    def _on_kernel_gone(
-        self, gen: int | None = None, *, expected: bool = False
-    ) -> bool:
-        """Tear down the current kernel attachment and orphan its in-flight ids.
-
-        Returns whether this call took a live socket (False: already torn
-        down, or a superseded generation).
-
-        `gen` makes the teardown *conditional*, and the condition is checked
-        under the same lock that performs it. That matters for the one caller
-        that has a generation: `_read_kernel` reaching EOF used to compare
-        `gen != self._generation` under the lock, release it, and then call in
-        here, which takes the lock again and unconditionally nulls `_sock`,
-        with no idea whose socket it is closing. A `_reconnect` completing in
-        that gap (main thread notices the dead pid first, `_attach` bumps the
-        generation and installs a fresh socket) left the superseded reader
-        tearing down the *replacement* and answering every id registered
-        against it with -31001. Passing the generation in rather than moving
-        the call inside the caller's `with` because `_state_lock` is a plain
-        Lock, not an RLock.
-
-        Callers with no generation to name (a send failure in `_to_kernel`, an
-        explicit `restart_kernel`) pass None and always tear down: they are
-        acting on whatever is current by definition.
-
-        The client is told of a crash here, the one place every death path
-        (reader EOF, failed send) funnels through, and only when this call
-        is the one that took a live socket, so a death is announced once.
-        `expected` (our own `restart_kernel`) and a goodbye frame suppress it.
-        """
-        with self._state_lock:
-            if gen is not None and gen != self._generation:
-                return False
-            sock, self._sock = self._sock, None
-            pid, self._kernel_pid = self._kernel_pid, None
-            self._kernel_born = None
-            orphans, self._inflight = self._inflight, set()
-            asked, self._kernel_requests = self._kernel_requests, set()
-            crashed = (
-                sock is not None
-                and not expected
-                and not self._closing
-                and self._goodbye_gen != self._generation
-            )
-        if sock is not None:
-            # shutdown() before close(): the reader thread holds a makefile,
-            # which keeps its own reference to the fd, so close() alone leaves
-            # it parked in recv() on a socket nobody will ever write to. Only
-            # a shutdown forces the EOF that ends that generation's pump.
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            try:
-                sock.close()
-            except OSError:
-                pass
-        for rid in orphans:
-            self._to_client(
-                _error(rid, KERNEL_GONE, "repld kernel restarted; request was lost")
-            )
-        # Closes the modal of a question nobody can receive the answer to.
-        for rid in asked:
-            self._to_client(
-                _notification(
-                    "notifications/cancelled",
-                    {"requestId": rid, "reason": "kernel gone"},
-                )
-            )
-        if crashed and self._client_initialized:
-            # Off-thread: the journal lookup can take a second and this runs on
-            # the reader thread or the request path.
-            threading.Thread(
-                target=self._push_crash,
-                args=(pid,),
-                daemon=True,
-                name="repld-bridge-crash-push",
-            ).start()
-        return sock is not None
-
-    def _push_crash(self, pid: int | None) -> None:
-        """Push one `kernel_crashed` channel message into this bridge's own client.
-
-        A kernel that dies takes its task table and namespace with it, and
-        nothing else would tell a session that isn't mid-call.
-        """
-        who = f" (pid {pid})" if pid is not None else ""
-        reason = self._resolve_crash_reason()
-        why = f" Cause: {reason}." if reason else ""
-        meta = {"kind": "kernel_crashed", "pid": str(pid or "")}
-        if reason:
-            meta["reason"] = reason
-        self._to_client(
-            _notification(
-                "notifications/claude/channel",
-                {
-                    "content": (
-                        f"repld kernel{who} died without a clean shutdown at "
-                        f"{time.strftime('%H:%M:%S')}.{why} Its tasks, tickers, gates "
-                        "and in-memory state are gone; the next repld call starts a "
-                        "fresh kernel. Anything you were waiting on from it will not "
-                        "arrive."
-                    ),
-                    "meta": meta,
-                },
-            )
-        )
-
-    def _resolve_crash_reason(self) -> str | None:
-        """Look up why the kernel's systemd unit ended, from its journal.
-
-        Returns None off systemd or when the journal says nothing. The unit
-        is gone from `systemctl` by then (`--collect`), so the journal is
-        the only record.
-        """
-        unit = spawn._systemd_unit_name(self.socket_path)
-        for _ in range(4):  # the unit's closing lines can trail the socket EOF
-            try:
-                out = subprocess.run(
-                    ["journalctl", "--user", "-u", unit, "--since", "-2min"]
-                    + ["-o", "cat", "--no-pager", "-n", "40"],
-                    capture_output=True,
-                    text=True,
-                    timeout=3,
-                    check=False,
-                ).stdout
-            except OSError, subprocess.SubprocessError:
-                return None
-            reason = _reason_from_journal(out)
-            if reason:
-                return reason
-            time.sleep(0.3)
-        return None
-
-    # -- wire I/O --------------------------------------------------------------
-
-    def _to_client(self, msg: dict) -> None:
-        """Serialize a dict as JSON and write it to the client's stdout."""
-        with self._stdout_lock:
-            try:
-                sys.stdout.write(json.dumps(msg) + "\n")
-                sys.stdout.flush()
-            except BrokenPipeError, OSError, ValueError:
-                pass
-
-    def _to_client_raw(self, line: str) -> None:
-        """Write a pre-serialized line to the client's stdout."""
-        with self._stdout_lock:
-            try:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-            except BrokenPipeError, OSError, ValueError:
-                pass
-
-    def _to_kernel(self, msg: dict) -> bool:
-        """Serialize a dict as JSON and send it to the kernel socket.
-
-        Returns False if the socket is gone or the send fails.
-        """
-        sock = self._sock
-        if sock is None:
-            return False
-        try:
-            sock.sendall((json.dumps(msg) + "\n").encode("utf-8"))
-            return True
-        except OSError:
-            self._on_kernel_gone()
-            return False
-
-    def _track_kernel_message(self, msg: dict, rid: object) -> None:
-        """Update the id sets for one kernel line on its way to the client.
-
-        A line with a method and an id is the kernel asking the client
-        something; it is not a reply, so it must not release a client request
-        that happens to share the id.
-        """
-        method = msg.get("method")
-        with self._state_lock:
-            if method == "notifications/cancelled":
-                self._kernel_requests.discard(
-                    (msg.get("params") or {}).get("requestId")
-                )
-            elif method and rid is not None:
-                self._kernel_requests.add(rid)
-            elif rid is not None:
-                self._inflight.discard(rid)
-
-    def _read_kernel(self, sock: socket.socket, gen: int) -> None:
-        """Pump one kernel generation's replies to the client."""
-        pid = self._kernel_pid
-        rfile = None
-        try:
-            rfile = sock.makefile("r", encoding="utf-8")
-            for line in rfile:
-                if not line.strip():
-                    continue
-                # Checked per line, not just at EOF: a superseded generation
-                # can still have whole replies buffered in its makefile, and
-                # forwarding them would interleave a dead kernel's answers
-                # with the replacement's.
-                with self._state_lock:
-                    stale = gen != self._generation
-                if stale:
-                    break
-                try:
-                    msg = json.loads(line)
-                except json.JSONDecodeError:
-                    _err("dropping a non-JSON line from the kernel")
-                    continue
-                rid = msg.get("id")
-                if rid == BRIDGE_INIT_ID:
-                    continue  # our replayed handshake; the client must not see it
-                if msg.get("method") == BRIDGE_GOODBYE_METHOD:
-                    self._goodbye_gen = gen
-                    continue
-                if msg.get("method") == BRIDGE_REBIND_METHOD:
-                    new_id = (msg.get("params") or {}).get("session_id")
-                    if isinstance(new_id, str):
-                        self._claude_session_id = new_id
-                    continue
-                self._track_kernel_message(msg, rid)
-                self._to_client_raw(line)
-        except BrokenPipeError, OSError, ValueError:
-            pass
-        finally:
-            if rfile is not None:
-                try:
-                    rfile.close()
-                except OSError:
-                    pass
-        # EOF: the kernel died. Only the current generation may declare that;
-        # a superseded reader is just finishing its own closed socket. The
-        # check happens inside `_on_kernel_gone`, under the lock that does the
-        # teardown, so a reconnect can't land between deciding and acting.
-        if self._on_kernel_gone(gen) and self._client_init is not None:
-            self._start_reattach_watch(pid)
-
-    def _start_reattach_watch(self, dead_pid: int | None) -> None:
-        """Start a background thread that polls for a replacement kernel to attach to."""
-        if self._ephemeral or self._closing:
-            return
-        threading.Thread(
-            target=self._reattach_watch,
-            args=(dead_pid,),
-            daemon=True,
-            name="repld-bridge-reattach",
-        ).start()
-
-    def _reattach_watch(self, dead_pid: int | None) -> None:
-        """Re-attach, without ever spawning, to the kernel that replaces the one that just died.
-
-        Without this a pane's connection stays absent from the kernel until its
-        session's next tool call, and everything keyed on the connection
-        (`rebind_claude_session`, `park_pushes`, targeted pushes) finds
-        nothing in the gap.
-        """
-        deadline = time.monotonic() + _REATTACH_WINDOW_S
-        while time.monotonic() < deadline and not self._closing:
-            if self._sock is not None:
-                return  # a lazy reconnect got there first
-            result = self._connect_excluding(dead_pid)
-            if not isinstance(result, str):
-                self._attach(*result)
-                return
-            time.sleep(_REATTACH_POLL_S)
-
-    def _drain_inflight(self, timeout: float = 10.0) -> None:
-        """Wait up to `timeout` seconds for in-flight requests to receive their replies."""
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            with self._state_lock:
-                if not self._inflight or self._sock is None:
-                    return
-            time.sleep(0.05)
-
-
 _BRIDGE_USAGE = (
-    "repld bridge -- stdio MCP proxy (spawned by Claude Code, not run by hand)\n"
+    "repld bridge -- stdio MCP server (spawned by Claude Code, not run by hand)\n"
     "\n"
     "  repld bridge [--socket PATH]\n"
     "  repld bridge --ephemeral\n"
@@ -1306,29 +90,19 @@ _BRIDGE_USAGE = (
 
 
 def run_bridge(argv: list[str]) -> int:
-    """Parse `--ephemeral` / `--socket` and run the bridge to completion.
-
-    Validated like every other subcommand, which this one alone was not: it
-    threw the residue of `resolve_socket_path` away as `_`. That made
-    `repld bridge --help` start a proxy that blocks on stdin forever instead
-    of printing usage, and (the case that actually bites) a typo'd flag in an
-    MCP registration (`repld bridge --sockett /x`) silently ignored, on the
-    one command nobody ever sees a terminal for.
-    """
+    """Parse `--ephemeral` / `--socket` and serve stdin until it closes."""
     if cli_args.wants_help(argv):
         print(_BRIDGE_USAGE)
         return 0
     if "--ephemeral" in argv:
         rest = [a for a in argv if a != "--ephemeral"]
-        # No resolve_socket_path here: --ephemeral generates its own path and
-        # ignores REPLD_SOCKET too, so a bare --socket left in argv falls
-        # through to check_args as an unknown flag, which is exactly the
-        # mutual-exclusivity refusal, for free rather than as a special case.
+        # `--socket` is left in `rest` on purpose: `check_args` refuses it as an
+        # unknown flag, which is the mutual exclusion.
         bad = cli_args.check_args("repld bridge", rest, _BRIDGE_USAGE, positionals=0)
         if bad is not None:
             return bad
-        # Inherited by every kernel this bridge spawns (systemd --setenv too);
-        # `kernel._watch_owner` stops it when this process is gone.
+        # Inherited by the kernel this bridge spawns; `kernel._watch_owner`
+        # stops it when this process is gone.
         os.environ["REPLD_OWNER_PID"] = str(os.getpid())
         return Bridge(_ephemeral_socket_path(), ephemeral=True).run()
     socket_path, rest = paths.resolve_socket_path(argv)
@@ -1336,3 +110,897 @@ def run_bridge(argv: list[str]) -> int:
     if bad is not None:
         return bad
     return Bridge(socket_path).run()
+
+
+class Bridge:
+    """One Claude Code session's MCP server: stdio to the client, the kernel socket behind it."""
+
+    def __init__(self, socket_path: Path, *, ephemeral: bool = False) -> None:
+        """Bind to the kernel socket path; `run` does all the I/O."""
+        self.socket_path = socket_path
+        self.lock_path = paths.lock_for(socket_path)
+        self._ephemeral = ephemeral
+        self._kernel_pid: int | None = None
+        self._kernel_born: str | None = None
+        # The identity `sessions/register` carries, read from the environment
+        # Claude Code sets and from nothing else: a value in the server entry
+        # would make a resumed session refuse its tasks (RUNLOG, break 4).
+        self._identity = {
+            "session_id": os.environ.get("CLAUDE_CODE_SESSION_ID"),
+            "project_dir": os.environ.get("CLAUDE_PROJECT_DIR"),
+            "kind": "bg" if os.environ.get("CLAUDE_JOB_DIR") else None,
+            "inbox_socket": os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET"),
+            # A promise by whoever launched this process that the client's
+            # scripts read `exec` results; nothing a request carries says so.
+            "code_mode": os.environ.get("REPLD_CODE_MODE") == "1",
+        }
+        self._home: socket.socket | None = None
+        self._home_lock = threading.Lock()
+        self._spawn_lock = threading.Lock()
+        self._stdout_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        # Client request id -> its `tools/call` in flight, for `notifications/cancelled`.
+        self._calls: dict[object, _Call] = {}
+        # The open `subscriptions/listen`: its request id and the kinds granted.
+        self._subscription: tuple[object, dict] | None = None
+        # The kernel pid the client's lists came from; 0 once they came from
+        # the cache or static data. None until a list was served.
+        self._listed_pid: int | None = None
+        self._request_ids = itertools.count(1)
+        self._cache: dict | None = None
+        self._cache_loaded = False
+
+    # -- public surface --------------------------------------------------------
+
+    def run(self) -> int:
+        """Serve client messages from stdin until it closes; always returns 0.
+
+        Stdin EOF ends this process and nothing else: cells keep running in
+        the kernel (RUNLOG, break 1). `--ephemeral` is the exception on both
+        ends, a kernel started before the first message and killed after the last.
+        """
+        if self._ephemeral:
+            started = self._connect(spawn=True)
+            if started is not None:
+                _close(started)
+        workers: list[threading.Thread] = []
+        try:
+            for line in sys.stdin:
+                msg = self._parse_line(line) if line.strip() else None
+                if msg is None:
+                    continue
+                worker = threading.Thread(
+                    target=self._handle_message,
+                    args=(msg,),
+                    daemon=True,
+                    name="repld-bridge-request",
+                )
+                worker.start()
+                workers = [w for w in workers if w.is_alive()]
+                workers.append(worker)
+        except BrokenPipeError, OSError, ValueError:
+            pass
+        # A client that closes stdin right after its last request is still owed the reply.
+        deadline = time.monotonic() + 10.0
+        for worker in workers:
+            worker.join(max(0.0, deadline - time.monotonic()))
+        with self._home_lock:
+            home, self._home = self._home, None
+        if home is not None:
+            _close(home)
+        if self._ephemeral:
+            _teardown_ephemeral(self.socket_path, self._kernel_pid, self._kernel_born)
+        return 0
+
+    def restart_kernel(self) -> tuple[int | None, int | None]:
+        """Stop this project's kernel and bring a fresh one up; `(old_pid, new_pid)`.
+
+        `new_pid` is None if the replacement never became reachable. The wait
+        between SIGTERM and the spawn is a budget, not a guarantee: the dying
+        kernel holds the project flock until its drain ends, so the reconnect
+        refuses that one process by pid and start time instead of trusting the wait.
+        """
+        lock = state.read_lock(self.lock_path)
+        old_pid = lock.get("pid") if isinstance(lock, dict) else None
+        old_born = state.read_proc_start(old_pid) if isinstance(old_pid, int) else None
+        if isinstance(old_pid, int) and state.is_same_process(old_pid, old_born):
+            with contextlib.suppress(OSError):
+                os.kill(old_pid, signal.SIGTERM)
+            for _ in range(WAIT_STEPS):
+                if not state.is_same_process(old_pid, old_born):
+                    break
+                time.sleep(WAIT_STEP_SECONDS)
+        sock = self._connect(spawn=True, exclude_pid=old_pid, exclude_born=old_born)
+        if sock is None:
+            return old_pid, None
+        _close(sock)
+        return old_pid, self._kernel_pid
+
+    # -- client messages -------------------------------------------------------
+
+    def _parse_line(self, line: str) -> dict | None:
+        """One client line as a message to serve; None once it was refused here.
+
+        Runs on the stdin reader, so an `exec` call is known to
+        `notifications/cancelled` before the line after it is read.
+        """
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            self._refuse(None, -32700, "parse error")
+            return None
+        if not isinstance(msg, dict):
+            self._refuse(None, -32600, "invalid request: not a JSON object")
+            return None
+        if "method" not in msg:
+            self._refuse(msg.get("id"), -32600, "invalid request: no method")
+            return None
+        params = msg.get("params")
+        msg["params"] = params if isinstance(params, dict) else {}
+        if msg["method"] == "tools/call" and msg["params"].get("name") == "exec":
+            with self._state_lock:
+                self._calls[msg.get("id")] = _Call()
+        return msg
+
+    def _handle_message(self, msg: dict) -> None:
+        """Answer one client message, turning a bug of our own into `-32603` instead of silence."""
+        rid, params = msg.get("id"), msg["params"]
+        if rid is None:
+            if msg["method"] == "notifications/cancelled":
+                self._handle_cancelled(params)
+            return
+        try:
+            result = self._answer(msg["method"], rid, params)
+        except _RpcError as exc:
+            self._to_client(_error(rid, exc.code, exc.message, exc.data))
+            return
+        except _KernelGone as exc:
+            self._to_client(_error(rid, KERNEL_GONE, str(exc)))
+            return
+        except Exception as exc:
+            _err(f"internal error handling {msg['method']}: {exc!r}")
+            self._to_client(_error(rid, -32603, f"repld bridge internal error: {exc}"))
+            return
+        if result is not None:
+            self._to_client(_response(rid, result))
+
+    def _refuse(self, rid: object, code: int, message: str) -> None:
+        """Answer a client line that is not a valid request with a JSON-RPC error."""
+        _err(f"refusing client line: {message}")
+        self._to_client(_error(rid, code, message))
+
+    def _answer(self, method: str, rid: object, params: dict) -> dict | None:
+        """The result for one request, or None when nothing (more) is owed on its id."""
+        meta = params.get("_meta")
+        meta = meta if isinstance(meta, dict) else {}
+        if method == "initialize" or meta.get(META + "protocolVersion") != VERSION:
+            raise _RpcError(
+                UNSUPPORTED_VERSION,
+                "Unsupported protocol version",
+                {"supported": [VERSION]},
+            )
+        if method == "server/discover":
+            return self._discover()
+        if method in ("tools/list", "resources/list", "resources/templates/list"):
+            return self._list(method)
+        if method == "resources/read":
+            return self._read_resource(params)
+        if method == "subscriptions/listen":
+            self._listen(rid, params)
+            return None
+        if method == "tools/call":
+            return self._tools_call(rid, params)
+        if method == "tasks/get":
+            return self._tasks_get(params)
+        if method == "tasks/update":
+            self._answer_gates(params.get("inputResponses"))
+            return self._complete({})
+        if method == "tasks/cancel":
+            with contextlib.suppress(_KernelGone):
+                self._kernel("tasks/cancel", {"task_id": params.get("taskId")})
+            # Any id is acknowledged: the client sends it twice (RUNLOG, Session 1, row 8).
+            return self._complete({})
+        raise _RpcError(-32601, f"method not found: {method}")
+
+    def _handle_cancelled(self, params: dict) -> None:
+        """Stop the kernel work behind a request the client abandoned (RUNLOG, Session 1, row 7b).
+
+        A call still inside the kernel's wait is cancelled by its kernel
+        request id, on a connection of its own since the request's is parked
+        in that wait; one held open past it by its task id. The request's own
+        socket is then closed and nothing is written on its id.
+        """
+        request_id = params.get("requestId")
+        with self._state_lock:
+            if self._subscription is not None and self._subscription[0] == request_id:
+                self._subscription = None
+            call = self._calls.get(request_id)
+        if call is None:
+            return
+        call.cancelled = True
+        with contextlib.suppress(_KernelGone, _RpcError):
+            if call.task_id is not None:
+                self._kernel("tasks/cancel", {"task_id": call.task_id})
+            elif call.kernel_rid is not None:
+                self._kernel("requests/cancel", {"request_id": call.kernel_rid})
+        sock = call.sock
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+
+    # -- discovery -------------------------------------------------------------
+
+    def _discover(self) -> dict:
+        """`server/discover`: the one version, the capabilities and the instructions."""
+        from . import __version__
+
+        try:
+            found = self._kernel("discover", {})
+            self._note_listed(self._kernel_pid or 0)
+        except _KernelGone:
+            cache = self._load_cache()
+            self._note_listed(0)
+            found = cache or {
+                "version": __version__,
+                "instructions": _static_instructions(),
+            }
+        return self._complete(
+            {
+                "supportedVersions": [VERSION],
+                "capabilities": core_schemas.SERVER_CAPABILITIES,
+                "instructions": found["instructions"],
+            },
+            version=found["version"],
+        )
+
+    def _list(self, method: str) -> dict:
+        """A list method from the kernel when one is up, else the cache, else static data."""
+        try:
+            listed = self._kernel(method, {})
+            self._note_listed(self._kernel_pid or 0)
+            return self._complete(listed)
+        except _KernelGone:
+            pass
+        self._note_listed(0)
+        cache = self._load_cache()
+        if method == "tools/list":
+            tools = (
+                cache["tools"]
+                if cache
+                else core_schemas.CORE_TOOLS + bridge_tools.SCHEMAS
+            )
+            if self._identity["code_mode"]:
+                tools = core_schemas.strip_output_schemas(tools)
+            return self._complete({"tools": tools})
+        if method == "resources/list":
+            resources = (
+                cache["resources"]
+                if cache
+                else core_schemas.wire(core_schemas.STATIC_RESOURCES)
+            )
+            return self._complete({"resources": resources})
+        return self._complete({"resourceTemplates": core_schemas.RESOURCE_TEMPLATES})
+
+    def _read_resource(self, params: dict) -> dict:
+        """`resources/read`: a static doc with no kernel, anything else from a kernel, started if need be."""
+        uri = params.get("uri")
+        try:
+            return self._complete(self._kernel("resources/read", {"uri": uri}))
+        except _KernelGone:
+            pass
+        text = None if uri in _SPAWNING_DOCS else _static_docs().get(str(uri))
+        if text is None:
+            found = self._kernel("resources/read", {"uri": uri}, spawn=True)
+            return self._complete(found)
+        mime = {r["uri"]: r["mimeType"] for r in core_schemas.STATIC_RESOURCES}
+        contents = [{"uri": uri, "mimeType": mime.get(uri, "text/plain"), "text": text}]
+        return self._complete({"contents": contents})
+
+    def _listen(self, rid: object, params: dict) -> None:
+        """Open the session's subscription: acknowledge the kinds granted and keep it."""
+        wanted = params.get("notifications")
+        wanted = wanted if isinstance(wanted, dict) else {}
+        kinds = ("toolsListChanged", "resourcesListChanged")
+        granted = {k: True for k in kinds if wanted.get(k)}
+        with self._state_lock:
+            self._subscription = (rid, granted)
+        self._to_client(
+            _notification(
+                "notifications/subscriptions/acknowledged",
+                {"_meta": {META + "subscriptionId": rid}, "notifications": granted},
+            )
+        )
+
+    def _note_listed(self, pid: int) -> None:
+        """Record which kernel the client's lists came from, the first time one is served."""
+        with self._state_lock:
+            if self._listed_pid is None:
+                self._listed_pid = pid
+
+    def _push_list_changed(self, kind: str) -> None:
+        """Relay one `list_changed` onto the open subscription, when it was granted."""
+        with self._state_lock:
+            subscription = self._subscription
+        granted = {
+            "toolsListChanged": "notifications/tools/list_changed",
+            "resourcesListChanged": "notifications/resources/list_changed",
+        }
+        if subscription is None or not subscription[1].get(kind):
+            return
+        meta = {"_meta": {META + "subscriptionId": subscription[0]}}
+        self._to_client(_notification(granted[kind], meta))
+
+    def _load_cache(self) -> dict | None:
+        """The last kernel's instructions, tools and resources, if this repld version wrote them.
+
+        Read once: a kernel that comes up later supersedes it through `list_changed`.
+        """
+        from . import __version__
+
+        if self._cache_loaded:
+            return self._cache
+        self._cache_loaded = True
+        try:
+            data = json.loads(paths.cache_for(self.socket_path).read_text())
+        except OSError, json.JSONDecodeError:
+            return None
+        if isinstance(data, dict) and data.get("version") == __version__:
+            self._cache = data
+        return self._cache
+
+    # -- tools -----------------------------------------------------------------
+
+    def _tools_call(self, rid: object, params: dict) -> dict | None:
+        """A `tools/call`: a bridge tool here, `exec` inline or as a task, the rest inline from the kernel."""
+        name = params.get("name")
+        if name in bridge_tools.BRIDGE_TOOLS:
+            return self._bridge_tool(str(name), params.get("arguments") or {})
+        if name != "exec":
+            forwarded = {"name": name, "arguments": params.get("arguments") or {}}
+            return self._complete(self._kernel("tools/call", forwarded, spawn=True))
+        with self._state_lock:
+            call = self._calls[rid]
+        try:
+            result = self._exec(params, call)
+        except _KernelGone:
+            if not call.cancelled:
+                raise
+            result = None
+        finally:
+            with self._state_lock:
+                del self._calls[rid]
+        # A cancelled request is owed no response, finished or not.
+        return None if call.cancelled else result
+
+    def _bridge_tool(self, name: str, args: dict) -> dict:
+        """Run a tool this process serves itself, before any kernel is looked for."""
+        entry = bridge_tools.BRIDGE_TOOLS[name]
+        problem = check_arguments(entry["schema"], args)
+        if problem:
+            return self._complete(_build_text(problem, is_error=True))
+        try:
+            return self._complete(entry["handler"](self, args))
+        except Exception as exc:  # a bridge tool must never take the session down
+            _err(f"{name} failed: {type(exc).__name__}: {exc}")
+            text = f"{type(exc).__name__}: {exc}"
+            return self._complete(_build_text(text, is_error=True))
+
+    def _exec(self, params: dict, call: _Call) -> dict:
+        """Run a cell: its result inline inside the wait, else a task, else a held call.
+
+        Decided per request from the capabilities it declares. `timeout` is
+        the caller's inline wait and nothing else: a client with no tasks
+        capability is held until the cell ends whatever it said, and a gate
+        ends the wait at once.
+        """
+        if "requestState" in params:
+            return self._resume_exec(params, call)
+        forwarded = {"name": "exec", "arguments": params.get("arguments") or {}}
+        result = self._kernel("tools/call", forwarded, spawn=True, call=call)
+        meta = result.get("_meta") or {}
+        if meta.get("done") is not False:
+            # Finished, or refused on its arguments before any cell ran.
+            return self._complete(result)
+        call.task_id = meta["task_id"]
+        if _has_tasks(params):
+            return self._build_task_result(meta)
+        return self._hold(params, call, meta.get("gate_id"))
+
+    def _build_task_result(self, meta: dict) -> dict:
+        """The `resultType: task` answer for a cell that outran its wait."""
+        task = _build_task(meta["task_id"], "working", meta.get("started_at"))
+        return {"resultType": "task", **task, "_meta": self._build_meta(meta)}
+
+    def _hold(self, params: dict, call: _Call, gate_id: str | None) -> dict:
+        """Keep a call with no tasks capability open until its cell ends or asks a human.
+
+        `claude -p` declares no tasks (RUNLOG, Session 1, row 7). A gate comes
+        back as `input_required` on the call itself when the client declares
+        elicitation, else as text naming the gate and the command that answers it.
+        """
+        assert call.task_id is not None
+        while gate_id is None:
+            wait = {"task_id": call.task_id, "until_gate": True}
+            snap = self._kernel("tasks/wait", wait, call=call)
+            if snap["done"]:
+                return self._complete(_build_cell_result(snap))
+            gate_id = snap.get("gate_id")
+        gate = self._find_gate(gate_id)
+        if gate is None:
+            # Answered elsewhere between the wait ending and this look.
+            return self._hold(params, call, None)
+        if "elicitation" not in _client_caps(params):
+            return self._complete(_build_text(_format_gate_text(call.task_id, gate)))
+        state_blob = {"task_id": call.task_id, "gate": gate}
+        return {
+            "resultType": "input_required",
+            "_meta": self._build_meta({}),
+            "inputRequests": {gate_id: _build_gate_request(gate)},
+            "requestState": _encode_state(state_blob),
+        }
+
+    def _resume_exec(self, params: dict, call: _Call) -> dict:
+        """The retry of a call answered `input_required`: apply the reply, then hold again.
+
+        Accept and decline go to the kernel. Cancel, which `claude -p` sends
+        at once having asked nobody (RUNLOG, Session 1, row 9e), ends the call
+        with the text that names the gate, leaving it open.
+        """
+        held = _decode_state(params["requestState"])
+        task_id, gate = held["task_id"], held["gate"]
+        call.task_id = task_id
+        responses = params.get("inputResponses")
+        reply = (responses if isinstance(responses, dict) else {}).get(gate["gate_id"])
+        action = reply.get("action") if isinstance(reply, dict) else None
+        if action not in ("accept", "decline"):
+            return self._complete(_build_text(_format_gate_text(task_id, gate)))
+        self._answer_gates({gate["gate_id"]: reply})
+        return self._hold(params, call, None)
+
+    # -- tasks -----------------------------------------------------------------
+
+    def _tasks_get(self, params: dict) -> dict:
+        """A kernel task as an MCP Task; never a JSON-RPC error and never a spawn.
+
+        A kernel that is gone or no longer holds the id is a `failed` task
+        saying which: the client polls a JSON-RPC error without end and shows
+        the model nothing (RUNLOG, breaks 2 and 3).
+        """
+        task_id = str(params.get("taskId"))
+        get = {"name": "get_task", "arguments": {"task_id": task_id}}
+        try:
+            # `_meta`, not `structuredContent`: a Code Mode session's answer has
+            # none (RUNLOG, Session 2b, the Code Mode row's probe fault).
+            snap = self._kernel("tools/call", get).get("_meta")
+        except _KernelGone:
+            return self._build_failed(
+                task_id,
+                "the repld kernel that ran this task is gone, and the task with it",
+            )
+        if snap is None:
+            return self._build_failed(
+                task_id,
+                "the repld kernel no longer holds this task: it restarted since, "
+                "or the result aged out",
+            )
+        started = snap["started_at"]
+        if not snap["done"]:
+            gates = [g for g in self._list_gates() if g["task_id"] == task_id]
+            if not gates:
+                return self._complete(_build_task(task_id, "working", started))
+            task = _build_task(
+                task_id, "input_required", started, "waiting on a human gate"
+            )
+            requests = {g["gate_id"]: _build_gate_request(g) for g in gates}
+            return self._complete({**task, "inputRequests": requests})
+        if snap["exception"] == "CancelledError":
+            task = _build_task(task_id, "cancelled", started, "cancelled")
+            return self._complete(task)
+        task = _build_task(task_id, "completed", started)
+        return self._complete({**task, "result": _build_cell_result(snap)})
+
+    def _build_failed(self, task_id: str, message: str) -> dict:
+        """The `failed` Task for an id no kernel can report on."""
+        task = _build_task(task_id, "failed", None, message)
+        return self._complete({**task, "error": {"code": -32603, "message": message}})
+
+    def _list_gates(self) -> list[dict]:
+        """The kernel's pending gates."""
+        return self._kernel("gates/list", {})["gates"]
+
+    def _find_gate(self, gate_id: str) -> dict | None:
+        """The pending gate `gate_id`, or None once it was answered."""
+        return next((g for g in self._list_gates() if g["gate_id"] == gate_id), None)
+
+    def _answer_gates(self, responses: object) -> None:
+        """Hand each gate's dialog reply to the kernel; cancel answers nothing.
+
+        The kernel's schema is what refuses a bad value, and its refusal is
+        raised as this request's error (RUNLOG, Session 2a, wire `form`).
+        """
+        if not isinstance(responses, dict):
+            return
+        for gate_id, reply in responses.items():
+            action = reply.get("action") if isinstance(reply, dict) else None
+            if action not in ("accept", "decline"):
+                continue
+            answer = {
+                "gate_id": gate_id,
+                "action": action,
+                "content": reply.get("content"),
+            }
+            self._kernel("gates/resolve", answer)
+
+    # -- kernel side -----------------------------------------------------------
+
+    def _kernel(
+        self,
+        method: str,
+        params: dict,
+        *,
+        spawn: bool = False,
+        call: _Call | None = None,
+    ) -> dict:
+        """One request to the kernel on a connection of its own; its `result`.
+
+        Raises `_RpcError` for the kernel's `error`, and `_KernelGone` when no
+        kernel is up (one is started first when `spawn`), or when it hung up
+        before answering.
+        """
+        sock = self._connect(spawn=spawn)
+        if sock is None:
+            raise _KernelGone(
+                "repld kernel is not running and could not be started; see stderr"
+                if spawn
+                else "repld kernel is not running"
+            )
+        rid = f"{os.getpid()}-{next(self._request_ids)}"
+        if call is not None:
+            call.kernel_rid, call.sock = rid, sock
+        req = {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}
+        try:
+            sock.sendall((json.dumps(req) + "\n").encode("utf-8"))
+            with sock.makefile("r", encoding="utf-8") as rfile:
+                for line in rfile:
+                    msg = json.loads(line)
+                    if msg.get("id") != rid:
+                        continue
+                    if "error" in msg:
+                        err = msg["error"]
+                        raise _RpcError(err["code"], err["message"], err.get("data"))
+                    return msg["result"]
+        except OSError, ValueError:
+            pass
+        finally:
+            _close(sock)
+        raise _KernelGone("repld kernel restarted; request was lost")
+
+    def _connect(
+        self,
+        *,
+        spawn: bool,
+        exclude_pid: int | None = None,
+        exclude_born: str | None = None,
+    ) -> socket.socket | None:
+        """A new connection to this project's kernel, its home registered; None when none is up.
+
+        With `spawn`, a missing kernel is started and waited for. `exclude_pid`
+        and `exclude_born` (from `restart_kernel`) refuse the kernel being
+        replaced, which keeps its pid and its bound socket while it drains.
+        """
+        found = self._connect_once(exclude_pid, exclude_born)
+        if found is None and spawn:
+            with self._spawn_lock:
+                found = self._connect_once(exclude_pid, exclude_born)
+                if found is None:
+                    found = self._spawn_and_wait(exclude_pid, exclude_born)
+        if found is None:
+            return None
+        sock, pid = found
+        if pid != self._kernel_pid or self._kernel_born is None:
+            self._kernel_pid = pid
+            self._kernel_born = state.read_proc_start(pid) if pid else None
+        self._ensure_home(pid)
+        return sock
+
+    def _connect_once(
+        self, exclude_pid: int | None, exclude_born: str | None
+    ) -> tuple[socket.socket, int | None] | None:
+        """One connect attempt: the socket and the kernel's pid, or None."""
+        found = ipc.connect_to_kernel(self.lock_path)
+        if isinstance(found, str):
+            return None
+        sock, lock = found
+        pid = lock.get("pid")
+        if (
+            exclude_pid is not None
+            and pid == exclude_pid
+            and state.is_same_process(exclude_pid, exclude_born)
+        ):
+            _close(sock)
+            return None
+        return sock, pid if isinstance(pid, int) else None
+
+    def _spawn_and_wait(
+        self, exclude_pid: int | None, exclude_born: str | None
+    ) -> tuple[socket.socket, int | None] | None:
+        """Start a headless kernel and poll for it through the spawn window."""
+        outcome = spawn.spawn_headless(self.socket_path)
+        if outcome == spawn.STARTED:
+            _err("no kernel running for this project, spawned a headless one")
+        elif outcome == spawn.INCUMBENT:
+            _err("another boot won the race, waiting for its kernel")
+        for step in range(WAIT_STEPS):
+            time.sleep(WAIT_STEP_SECONDS)
+            found = self._connect_once(exclude_pid, exclude_born)
+            if found is not None:
+                return found
+            # The first spawn of a restart loses to the flock the dying kernel still holds.
+            if exclude_pid is not None and (step + 1) % _RESPAWN_EVERY == 0:
+                spawn.spawn_headless(self.socket_path, quiet=True)
+        _err("kernel unreachable after spawn")
+        return None
+
+    def _ensure_home(self, pid: int | None) -> None:
+        """Hold one registered connection to the kernel, opening it again when it died.
+
+        Called before every request reaches a kernel, so the kernel knows the
+        session (and its inbox socket) before it runs anything for it. A
+        kernel other than the one the client's lists came from is announced
+        with both `list_changed`: its tools and resources may differ.
+        """
+        with self._home_lock:
+            if self._home is not None:
+                return
+            found = ipc.connect_to_kernel(self.lock_path)
+            if isinstance(found, str):
+                return
+            home = found[0]
+            req = {
+                "jsonrpc": "2.0",
+                "id": "register",
+                "method": "sessions/register",
+                "params": self._identity,
+            }
+            try:
+                home.sendall((json.dumps(req) + "\n").encode("utf-8"))
+                rfile = home.makefile("r", encoding="utf-8")
+                rfile.readline()
+            except OSError:
+                _close(home)
+                return
+            self._home = home
+            threading.Thread(
+                target=self._read_home,
+                args=(home, rfile),
+                daemon=True,
+                name="repld-bridge-home",
+            ).start()
+        with self._state_lock:
+            stale = self._listed_pid is not None and self._listed_pid != (pid or 0)
+            if stale:
+                self._listed_pid = pid or 0
+        if stale:
+            self._push_list_changed("toolsListChanged")
+            self._push_list_changed("resourcesListChanged")
+
+    def _read_home(self, home: socket.socket, rfile) -> None:
+        """Relay the kernel's `list_changed` notifications until the home connection ends."""
+        relayed = {
+            "notifications/tools/list_changed": "toolsListChanged",
+            "notifications/resources/list_changed": "resourcesListChanged",
+        }
+        try:
+            for line in rfile:
+                kind = relayed.get(json.loads(line).get("method"))
+                if kind is not None:
+                    self._push_list_changed(kind)
+        except OSError, ValueError:
+            pass
+        with self._home_lock:
+            if self._home is home:
+                self._home = None
+        _close(home)
+
+    # -- output ----------------------------------------------------------------
+
+    def _complete(self, result: dict, *, version: str | None = None) -> dict:
+        """`result` as a `resultType: complete` answer; the kernel's own `_meta` keys are kept."""
+        return {
+            **result,
+            "resultType": "complete",
+            "_meta": self._build_meta(result.get("_meta") or {}, version),
+        }
+
+    def _build_meta(self, meta: dict, version: str | None = None) -> dict:
+        """`meta` plus the `serverInfo` every result names."""
+        from . import __version__
+
+        info = {"name": "repld", "version": version or __version__}
+        return {**meta, META + "serverInfo": info}
+
+    def _to_client(self, msg: dict) -> None:
+        """Write one message to the client under the stdout lock."""
+        with self._stdout_lock:
+            try:
+                sys.stdout.write(json.dumps(msg) + "\n")
+                sys.stdout.flush()
+            except BrokenPipeError, OSError, ValueError:
+                pass
+
+
+class _Call:
+    """One client `exec` call in flight, so `notifications/cancelled` can reach it."""
+
+    def __init__(self) -> None:
+        """Start with nothing sent to the kernel yet."""
+        self.cancelled = False
+        self.kernel_rid: str | None = None
+        self.task_id: str | None = None
+        self.sock: socket.socket | None = None
+
+
+class _RpcError(Exception):
+    """A JSON-RPC error to send the client as it is."""
+
+    def __init__(self, code: int, message: str, data: dict | None = None) -> None:
+        """Carry the error code, message and optional data."""
+        super().__init__(message)
+        self.code, self.message, self.data = code, message, data
+
+
+class _KernelGone(Exception):
+    """No kernel answered: none is up, or it hung up before its reply."""
+
+
+def _ephemeral_socket_path() -> Path:
+    """A private, single-use socket path for `repld bridge --ephemeral`.
+
+    Outside `PROJECTS_DIR`, which is addressed by cwd so that a second bridge
+    joins the same kernel. Two `mkdir` calls because `mkdir(parents=True,
+    mode=...)` applies the mode to the leaf only.
+    """
+    paths.ensure_runtime_dir()
+    root = paths.RUNTIME_DIR / "ephemeral"
+    root.mkdir(exist_ok=True, mode=0o700)
+    d = root / f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    d.mkdir(mode=0o700)
+    return d / "kernel.sock"
+
+
+def _teardown_ephemeral(sock_path: Path, pid: int | None, born: str | None) -> None:
+    """Kill the kernel `--ephemeral` spawned, then remove its directory.
+
+    SIGTERM first, so the shutdown drain gets its budget; SIGKILL if it is
+    still there after the spawn window. A reaped kernel's pid can be a
+    stranger's, so `born` is checked before each signal.
+    """
+    if pid is not None and state.is_same_process(pid, born):
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+        for _ in range(WAIT_STEPS):
+            if not state.is_same_process(pid, born):
+                break
+            time.sleep(WAIT_STEP_SECONDS)
+        if state.is_same_process(pid, born):
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+    shutil.rmtree(sock_path.parent, ignore_errors=True)
+
+
+def _err(msg: str) -> None:
+    """Print a diagnostic to stderr, prefixed with the program name."""
+    print(f"repld bridge: {msg}", file=sys.stderr, flush=True)
+
+
+def _close(sock: socket.socket) -> None:
+    """Shut down and close a kernel socket, whatever state it is in."""
+    with contextlib.suppress(OSError):
+        sock.shutdown(socket.SHUT_RDWR)
+    with contextlib.suppress(OSError):
+        sock.close()
+
+
+def _static_instructions() -> str:
+    """The instructions for a project no kernel has run in yet."""
+    from .help import static_instructions
+
+    return static_instructions()
+
+
+_static_docs_cache: dict[str, str] | None = None
+
+
+def _static_docs() -> dict[str, str]:
+    """The doc resources, constants imported from `help.py` on first read."""
+    global _static_docs_cache
+    if _static_docs_cache is None:
+        from . import help as _help
+
+        _static_docs_cache = {
+            uri: _help.resolve_doc(uri)
+            for uri in (*core_schemas.DOC_HELP_ATTRS, *core_schemas.DOC_HELP_TOPICS)
+        }
+    return _static_docs_cache
+
+
+def _client_caps(params: dict) -> dict:
+    """The capabilities this one request declares."""
+    caps = (params.get("_meta") or {}).get(META + "clientCapabilities")
+    return caps if isinstance(caps, dict) else {}
+
+
+def _has_tasks(params: dict) -> bool:
+    """Whether this request declares the tasks extension."""
+    return TASKS_EXTENSION in (_client_caps(params).get("extensions") or {})
+
+
+def _build_text(text: str, *, is_error: bool = False) -> dict:
+    """A tool result holding one text block."""
+    return {"content": [{"type": "text", "text": text}], "isError": is_error}
+
+
+def _build_cell_result(snap: dict) -> dict:
+    """A finished cell's snapshot as the tool result the model reads, spill pointer included."""
+    text = snap["text"].rstrip()
+    if snap["truncated"]:
+        marker = f"[full output: {snap['spill_path']}]"
+        text = f"{text}\n{marker}" if text else marker
+    result = _build_text(text or "(no output)", is_error=bool(snap["exception"]))
+    meta = {"task_id": snap["task_id"], "done": True}
+    meta |= {"spilled": snap["spilled"], "spill_path": snap["spill_path"]}
+    return {**result, "_meta": meta}
+
+
+def _build_task(
+    task_id: str, status: str, started_at: float | None, message: str = ""
+) -> dict:
+    """The MCP Task fields for a kernel task id in `status`.
+
+    `createdAt` is the kernel's own start time, so a second bridge process
+    answers with the same one (RUNLOG, Session 1, row 2e).
+    """
+    now = datetime.now(UTC)
+    created = datetime.fromtimestamp(started_at, UTC) if started_at else now
+    task = {
+        "taskId": task_id,
+        "status": status,
+        "createdAt": created.isoformat(timespec="milliseconds"),
+        "lastUpdatedAt": now.isoformat(timespec="milliseconds"),
+        "ttlMs": TASK_TTL_MS,
+        "pollIntervalMs": POLL_INTERVAL_MS,
+    }
+    if message:
+        task["statusMessage"] = message
+    return task
+
+
+def _build_gate_request(gate: dict) -> dict:
+    """A kernel gate as a form-mode `elicitation/create` input request."""
+    params = {
+        "mode": "form",
+        "message": gate["prompt"],
+        "requestedSchema": gate["schema"],
+    }
+    return {"method": "elicitation/create", "params": params}
+
+
+def _format_gate_text(task_id: str, gate: dict) -> str:
+    """What a caller that asked nobody reads: the gate, the command that answers it, where the result is."""
+    return (
+        f"[task {task_id} waits on a human at gate {gate['gate_id']} "
+        f"({gate['kind']}): {gate['prompt']}\n"
+        f"Nobody was asked. Answer from the project dir with: "
+        f"repld gate answer {gate['gate_id']} <value>\n"
+        f'then read the result with get_task("{task_id}")]'
+    )
+
+
+def _encode_state(state_blob: dict) -> str:
+    """`requestState` for an `input_required` answer: opaque to the client, JSON to us."""
+    return base64.urlsafe_b64encode(json.dumps(state_blob).encode()).decode()
+
+
+def _decode_state(blob: str) -> dict:
+    """The dict `_encode_state` packed."""
+    return json.loads(base64.urlsafe_b64decode(blob))

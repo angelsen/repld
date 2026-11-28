@@ -44,10 +44,6 @@ class KernelContext(Protocol):
         """Return a JSON-safe snapshot of the given task, or `None` if unknown."""
         ...
 
-    def mark_nudged(self, task_id: str) -> bool:
-        """Promise a completion push for `task_id`; `False` if already done."""
-        ...
-
     def cancel_task(self, task_id: str) -> bool:
         """Request cancellation of a running cell; `True` if scheduled."""
         ...

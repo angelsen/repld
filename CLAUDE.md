@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Research preview. The kernel, bridge, MCP protocol (exec / get_task / cancel), human gates, channel infrastructure, and the gist commands are live. When implementing, treat `docs/ARCHITECTURE.md` as the design spec (architecture, status checklist, design principles) and this file for subsystem details and invariants. README.md is user-facing only. Don't drift from the shape described here without discussion.
 
+**Mid-cutover (`RUNLOG.md`, "Session 2b").** `bridge.py` is the MCP 2026-07-28 front since the flip: no `initialize`, one kernel connection per request, one held for `sessions/register`, `exec` past its wait as an MCP task, gates as `input_required`, channel pushes on each session's inbox socket. The kernel code the old bridge alone used (rebind, park, outbox, elicitation, the handshake) is still in the tree with no caller. Until part 2 rewrites them, read these paragraphs below as history where they disagree with `RUNLOG.md` sections 3 and 4 of "Session 2a": Request flow, the `repld bridge` and `repld rebind` bullets, "`exec` returns fast or defers", "Anything both sides of the socket answer", "A connection's Claude Code id can change", "The bridge is a stateful proxy", "Kernel spawn is lazy", the two elicitation paragraphs, "A `bg` session's channel pushes", "Targeted push for call-scoped output", and the `REPLD_CODE_MODE` paragraph's nudge.
+
 ## Build & run
 
 Python 3.14+, managed with **uv** using the `uv_build` backend (see `pyproject.toml`).

@@ -17,13 +17,11 @@ Wiring, in two halves that must not drift:
 
   * ``SCHEMAS`` is folded into the kernel's ``tools/list``
     (``protocol.Dispatcher._tools_list``), so these appear alongside the
-    built-in and gist tools with no response rewriting. The bridge forwards raw
-    lines in both directions and stays byte-preserving on the happy path;
-    parsing and re-serializing every ``tools/list`` reply just to append them
-    would throw that away.
-  * ``BRIDGE_TOOLS`` is consulted by ``bridge.Bridge._handle_client_line`` on
-    the *request* side, which already parses each message. A registered name is
-    answered locally and never forwarded.
+    built-in and gist tools, and into the bridge's static list for a project
+    no kernel has run in.
+  * ``BRIDGE_TOOLS`` is consulted by ``bridge.Bridge._tools_call`` before any
+    kernel is looked for. A registered name is answered there and never
+    forwarded.
 
 Both halves read this one dict, so the kernel cannot advertise a tool the
 bridge doesn't implement.
@@ -77,8 +75,8 @@ BRIDGE_TOOLS: dict[str, dict] = {
             "description": (
                 "Restart this project's repld kernel, discarding its in-memory "
                 "state (variables, @every tickers, browser connections). The "
-                "MCP session survives: the bridge respawns the kernel and "
-                "replays the handshake, so tools keep working afterwards. This "
+                "MCP session survives: the bridge starts a fresh kernel, so "
+                "tools keep working afterwards. This "
                 "kernel is shared: restarting it also interrupts every other "
                 "session attached to this project, not just yours. Use when "
                 "the kernel is wedged, or when it needs to pick up a changed "

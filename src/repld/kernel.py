@@ -46,7 +46,7 @@ from . import (
     state,
     tasks,
 )
-from .channel import push_channel, push_owed
+from .channel import push_channel
 from .channel import push_kind as _push
 from .events import CellDone, CellStart
 from .paths import default_socket_path, lock_for
@@ -702,18 +702,20 @@ _exec_count = itertools.count(1)
 
 
 def _maybe_push_done(task_id: str) -> None:
-    """Push channel notification for nudged tasks on completion."""
+    """Push a finished `defer()` task's completion to the session that asked, or to all for an ambient one.
+
+    An `exec` cell gets none: its caller holds the call or polls the task.
+    """
     task = tasks.get(task_id)
     if task is None or not tasks.claim_done_push(task_id):
         return
-    cutoff = task.get("nudge_cutoff", 0)
     path = task.get("spill_path")
-    delta_preview, _truncated = tasks.preview_since(task, cutoff)
+    preview, _truncated = tasks.preview_since(task, 0)
     label = task.get("label")
     label_str = f' "{label}"' if label else ""
     parts = [f"[repld] task {task_id}{label_str} done"]
-    if delta_preview.strip():
-        parts.append(delta_preview.rstrip())
+    if preview.strip():
+        parts.append(preview.rstrip())
     if path is not None:
         parts.append(tasks.spill_marker(path))
     if task["exception"]:
@@ -725,21 +727,7 @@ def _maybe_push_done(task_id: str) -> None:
     }
     if label:
         meta_dict["label"] = label
-    origin = task.get("origin")
-    if origin is None:
-        push_channel("\n".join(parts), meta_dict)
-        tasks.record_push(task_id, None, "broadcast")
-        return
-    # Owed to origin's session id for as long as get_task can report on it.
-    outcome = push_owed(
-        "\n".join(parts),
-        meta_dict,
-        session=origin,
-        owed_s=tasks._EVICT_AGE,
-        on_flush=lambda ok: tasks.mark_push_delivered(task_id, ok),
-    )
-    delivered = {ipc.Post.WRITTEN: True, ipc.Post.FAILED: False}.get(outcome)
-    tasks.record_push(task_id, delivered, outcome.value)
+    push_channel("\n".join(parts), meta_dict, session=task.get("origin"))
 
 
 def _finalize_cell(task_id: str, task: dict, t_start: float) -> None:
@@ -975,8 +963,7 @@ def _make_defer(loop: asyncio.AbstractEventLoop):
         task_id, task = tasks.new_task(origin=origin)
         if parent:
             task["caller"] = parent.get("caller")
-        task["nudged"] = True
-        task["nudge_cutoff"] = 0
+        task["push_done"] = True
         if label is not None:
             task["label"] = label
         src_label = label or "..."
@@ -1250,10 +1237,6 @@ class _Context:
     def snapshot(self, task_id: str) -> dict | None:
         """Return a JSON-safe snapshot of the given task, or None if unknown."""
         return tasks.snapshot(task_id)
-
-    def mark_nudged(self, task_id: str) -> bool:
-        """Promise a completion push for task_id; returns False if already done."""
-        return tasks.mark_nudged(task_id)
 
     def cancel_task(self, task_id: str) -> bool:
         """Attempt to cancel a running cell. Returns True if the cancellation

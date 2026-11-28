@@ -176,10 +176,10 @@ def run_exec(argv: list[str]) -> int:
 
     try:
         if code_arg is not None:
-            return _exec_and_print(rfile, wfile, code_arg, json_mode)
+            return _exec_and_print(rfile, wfile, code_arg, json_mode, lock_path)
         _setup_readline()
         pid = lock.get("pid", "?")
-        console = RemoteConsole(rfile, wfile, json_mode)
+        console = RemoteConsole(rfile, wfile, json_mode, lock_path)
         console.interact(
             banner=f"repld (kernel pid={pid})\nbuiltins: browser, notify, defer, every, ask, confirm, choose, no_display",
             exitmsg="",
@@ -195,8 +195,14 @@ def run_exec(argv: list[str]) -> int:
             pass
 
 
-def _exec_and_print(rfile: IO[str], wfile: IO[str], src: str, json_mode: bool) -> int:
-    """Execute code on the kernel and print the result, returning the exit code."""
+def _exec_and_print(
+    rfile: IO[str], wfile: IO[str], src: str, json_mode: bool, lock_path: Path
+) -> int:
+    """Execute code on the kernel and print the result, returning the exit code.
+
+    A cell past its 30 s wait, or one that asks a human, is waited out to its
+    end; a gate is named on stderr with the command that answers it.
+    """
     resp = _call(
         rfile,
         wfile,
@@ -231,11 +237,12 @@ def _exec_and_print(rfile: IO[str], wfile: IO[str], src: str, json_mode: bool) -
         return 1 if is_error else 0
 
     task_id = meta.get("task_id", "")
-    if text and not json_mode:
-        sys.stderr.write(text + "\n")
-        sys.stderr.flush()
+    if meta.get("gate_id") and not json_mode:
+        _err(
+            f"waiting on a human; answer with: repld gate answer {meta['gate_id']} <value>"
+        )
 
-    return _wait_task(rfile, wfile, task_id, json_mode)
+    return _wait_task(rfile, wfile, task_id, json_mode, lock_path)
 
 
 def _err(msg: str) -> None:
@@ -243,76 +250,61 @@ def _err(msg: str) -> None:
     print(f"repld exec: {msg}", file=sys.stderr, flush=True)
 
 
-def _wait_task(rfile: IO[str], wfile: IO[str], task_id: str, json_mode: bool) -> int:
-    """Block on a deferred task's channel push, then fetch and print its output."""
+def _wait_task(
+    rfile: IO[str], wfile: IO[str], task_id: str, json_mode: bool, lock_path: Path
+) -> int:
+    """Block on `tasks/wait` until the task ends, then print its output.
+
+    Ctrl-C cancels the task over a connection of its own, since this one is
+    parked in the wait; a second Ctrl-C exits.
+    """
     original_handler = signal.getsignal(signal.SIGINT)
     cancelled = False
 
     def _cancel_handler(sig: int, frame: Any) -> None:
         nonlocal cancelled
         if cancelled:
-            # Second Ctrl-C: force exit
             sys.exit(130)
         cancelled = True
         _err("cancelling...")
-        _send(
-            wfile, "tools/call", {"name": "cancel", "arguments": {"task_id": task_id}}
-        )
+        _cancel_task(lock_path, task_id)
 
     signal.signal(signal.SIGINT, _cancel_handler)
     try:
-        while True:
-            data = _recv(rfile)
-            if data is None:
-                _err("kernel disconnected while waiting for task")
-                return 1
-
-            if "method" not in data:
-                continue
-
-            params = data.get("params", {})
-            meta = params.get("meta", {})
-            if meta.get("kind") != "task_done" or meta.get("task_id") != task_id:
-                _handle_notification(data, json_mode)
-                continue
-
-            resp = _call(
-                rfile,
-                wfile,
-                "tools/call",
-                {
-                    "name": "get_task",
-                    "arguments": {"task_id": task_id},
-                },
-                json_mode=json_mode,
-            )
-            if resp is None:
-                # The task finished but its output dies with the kernel;
-                # a silent exit here is the worst moment for silence.
-                _err("kernel disconnected while fetching task output")
-                return 1
-            if "error" in resp:
-                # An evicted task_id answers -32602; the bare result
-                # would be an empty dict that exits 0, hiding that
-                # the output was never retrieved.
-                _err(resp["error"].get("message", "unknown error"))
-                return 1
-            result = resp.get("result", {})
-            snap_text = result["content"][0]["text"] if result.get("content") else "{}"
-            snap = json.loads(snap_text)
-            if json_mode:
-                json.dump(snap, sys.stdout)
-                sys.stdout.write("\n")
-                sys.stdout.flush()
-            else:
-                text = snap.get("text", "").rstrip()
-                if text:
-                    print(text)
-                if snap.get("truncated"):
-                    _err(spill_marker(snap.get("spill_path")))
-            return 1 if snap.get("exception") else 0
+        resp = _call(rfile, wfile, "tasks/wait", {"task_id": task_id}, json_mode)
     finally:
         signal.signal(signal.SIGINT, original_handler)
+    if resp is None:
+        _err("kernel disconnected while waiting for task")
+        return 1
+    if "error" in resp:
+        # An evicted task_id answers -32602: say the output was never retrieved.
+        _err(resp["error"].get("message", "unknown error"))
+        return 1
+    snap = resp["result"]
+    if json_mode:
+        json.dump(snap, sys.stdout)
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+        return 1 if snap.get("exception") else 0
+    text = snap.get("text", "").rstrip()
+    if text:
+        print(text)
+    if snap.get("truncated"):
+        _err(spill_marker(snap.get("spill_path")))
+    return 1 if snap.get("exception") else 0
+
+
+def _cancel_task(lock_path: Path, task_id: str) -> None:
+    """Send `tasks/cancel` for `task_id` on a short-lived connection."""
+    conn = connect_to_kernel(lock_path)
+    if isinstance(conn, str):
+        return
+    with conn[0] as sock:
+        req = {"jsonrpc": "2.0", "id": 1, "method": "tasks/cancel"}
+        req["params"] = {"task_id": task_id}
+        sock.sendall((json.dumps(req) + "\n").encode("utf-8"))
+        sock.makefile("r", encoding="utf-8").readline()
 
 
 def _setup_readline() -> None:
@@ -334,7 +326,9 @@ def _setup_readline() -> None:
 class RemoteConsole(code.InteractiveConsole):
     """Interactive console that dispatches to the kernel over IPC."""
 
-    def __init__(self, rfile: IO[str], wfile: IO[str], json_mode: bool = False) -> None:
+    def __init__(
+        self, rfile: IO[str], wfile: IO[str], json_mode: bool, lock_path: Path
+    ) -> None:
         """Wire the console to the kernel's IPC streams with top-level await enabled."""
         super().__init__()
         # The kernel compiles with `PyCF_ALLOW_TOP_LEVEL_AWAIT`;
@@ -343,6 +337,7 @@ class RemoteConsole(code.InteractiveConsole):
         self.rfile = rfile
         self.wfile = wfile
         self.json_mode = json_mode
+        self.lock_path = lock_path
 
     def runsource(
         self, source: str, filename: str = "<input>", symbol: str = "single"
@@ -361,7 +356,9 @@ class RemoteConsole(code.InteractiveConsole):
             return False
 
         try:
-            _exec_and_print(self.rfile, self.wfile, source, self.json_mode)
+            _exec_and_print(
+                self.rfile, self.wfile, source, self.json_mode, self.lock_path
+            )
         except KeyboardInterrupt:
             self.write("\nKeyboardInterrupt\n")
         return False

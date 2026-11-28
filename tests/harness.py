@@ -9,7 +9,6 @@ import os
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -20,12 +19,10 @@ from queue import Empty, Queue
 
 REPO = Path(__file__).resolve().parent.parent
 
-# Set by `smoketest.py --mcp2`: every `Bridge` then starts `repld.front` and
-# speaks MCP 2026-07-28 to it. Gone with the old bridge at the flip.
-MCP2 = False
-MCP2_VERSION = "2026-07-28"
-MCP2_META = "io.modelcontextprotocol/"
-MCP2_TASKS = MCP2_META + "tasks"
+# What a `Bridge` stamps on every request: the bridge speaks MCP 2026-07-28 only.
+MCP_VERSION = "2026-07-28"
+MCP_META = "io.modelcontextprotocol/"
+MCP_TASKS = MCP_META + "tasks"
 CHANNEL_METHOD = "notifications/claude/channel"
 
 # Absolute real-binary paths first, on purpose: a bare name resolved via
@@ -198,21 +195,6 @@ def _is_flock_held(cwd: Path) -> bool:
         os.close(fd)
 
 
-def fake_claude(directory: Path) -> Path:
-    """A shell named `claude` in `directory`, for a bridge to run under.
-
-    A copy of a system binary is killed on macOS (its signature no longer
-    verifies), so there it is a symlink, whose exec'd name is still `claude`.
-    """
-    fake = directory / "claude"
-    sh = shutil.which("sh") or "/bin/sh"
-    if sys.platform == "darwin":
-        fake.symlink_to(sh)
-    else:
-        shutil.copy(sh, fake)
-    return fake
-
-
 class Bridge:
     """Subprocess wrapper. One bridge = one MCP session.
 
@@ -225,12 +207,6 @@ class Bridge:
         *extra_args: str,
         env: dict[str, str | None] | None = None,
         global_args: tuple[str, ...] = (),
-        nested: bool = False,
-        under: Path | None = None,
-        restart_as: str | None = None,
-        seat_pid: bool = False,
-        direct: bool = False,
-        mcp2: bool | None = None,
     ):
         # A None value deletes the key rather than setting it — the ambient
         # environment this test process itself runs under (e.g. when this
@@ -242,50 +218,19 @@ class Bridge:
         # deliver its gate pushes there; a test that wants one passes `env=`.
         proc_env.pop("CLAUDE_CODE_MESSAGING_SOCKET", None)
         proc_env.pop("REPLD_CODE_MODE", None)
-        # A suite run from a seat's kernel inherits the seat's own pid claim.
-        proc_env.pop("SUPERVISE_SEAT_PID", None)
-        proc_env.pop("REPLD_PRE_EXEC_PPID", None)
-        self.mcp2 = MCP2 if mcp2 is None else mcp2
-        # What each request declares under 2026-07-28, where nothing is negotiated once.
-        self.caps: dict = {"extensions": {MCP2_TASKS: {}}}
+        # What each request declares: nothing is negotiated once at 2026-07-28.
+        self.caps: dict = {"extensions": {MCP_TASKS: {}}}
         self.inbox: Queue[dict] = Queue()
         self._inbox_dir: Path | None = None
-        if self.mcp2:
-            proc_env["REPLD_FRONT"] = "1"
-            proc_env["CLAUDE_CODE_MESSAGING_SOCKET"] = self._listen_inbox()
+        proc_env["CLAUDE_CODE_MESSAGING_SOCKET"] = self._listen_inbox()
         for k, v in (env or {}).items():
             if v is None:
                 proc_env.pop(k, None)
             else:
                 proc_env[k] = v
-        # `nested` puts a non-exec'd shell between this process and the bridge,
-        # so its process tree is one level deeper than a plain bridge's.
-        # `under` is a copy of sh named `claude`, so the bridge has a claude ancestor.
-        # `restart_as` (with `under`) starts the bridge a second time under the
-        # same claude once the first dies, carrying that session id in its env:
-        # Claude Code restarting a stale MCP server on the same pipes.
-        shell = str(under) if under is not None else "sh"
-        # `seat_pid` exports the launching shell's pid as a supervise host
-        # would export its forked `claude`'s (the bridge's parent).
-        script = '"$@"; exit $?'
-        if seat_pid:
-            script = 'SUPERVISE_SEAT_PID=$$ "$@"; exit $?'
-        if restart_as is not None:
-            assert under is not None, "restart_as needs under"
-            proc_env["RESTART_AS"] = restart_as
-            script = '"$@"; CLAUDE_CODE_SESSION_ID="$RESTART_AS" "$@"; exit $?'
-        launcher = [shell, "-c", script, "sh"] if nested or under else []
-        # `uv run` stays resident above the bridge; a claim needs the bridge's
-        # parent to be the launching shell, so run the venv's script directly.
-        runner = (
-            [str(REPO / ".venv" / "bin" / "repld")]
-            if seat_pid or direct
-            else ["uv", "run", "--project", str(REPO), "repld"]
-        )
         self.proc = subprocess.Popen(
             [
-                *launcher,
-                *runner,
+                *("uv", "run", "--project", str(REPO), "repld"),
                 *global_args,
                 "bridge",
                 *extra_args,
@@ -322,8 +267,8 @@ class Bridge:
         """Open this session's inbox socket and return its path.
 
         The kernel writes a registered connection's channel pushes there as
-        `type:user` lines; each lands in `inbox` in the shape the old wire
-        notification had, so `wait_notification` reads both.
+        `type:user` lines; each lands in `inbox` as the channel notification
+        it stands for, so `wait_notification` reads it by `kind`.
         """
         import socket
 
@@ -356,32 +301,17 @@ class Bridge:
     def handshake(
         self, *, timeout: float = 5.0, capabilities: dict | None = None
     ) -> dict:
-        """Open the session: `server/discover` and a subscription under 2026-07-28, else `initialize` + `notifications/initialized`.
+        """Open the session as Claude Code does: `server/discover`, then one subscription.
 
-        Returns that response. `capabilities` is what this client declares,
-        e.g. `{"elicitation": {}}`; under 2026-07-28 it rides every later request.
+        Returns the discover response. `capabilities` is what this client
+        declares, e.g. `{"elicitation": {}}`; it rides every later request.
         """
-        if self.mcp2:
-            self.caps |= capabilities or {}
-            found = self.call("server/discover", timeout=timeout)
-            # As Claude Code does at start: one subscription for both list kinds.
-            kinds = {"toolsListChanged": True, "resourcesListChanged": True}
-            self.send("subscriptions/listen", {"notifications": kinds})
-            self.wait_notification("notifications/subscriptions/acknowledged")
-            return found
-        params: dict = {"protocolVersion": "2024-11-05"}
-        if capabilities is not None:
-            params["capabilities"] = capabilities
-        resp = self.call("initialize", params, timeout=timeout)
-        self.send("notifications/initialized", {}, notif=True)
-        return resp
-
-    def respond(self, rid: object, result: dict) -> None:
-        """Answer a request the server sent us (`elicitation/create`)."""
-        assert self.proc.stdin is not None
-        line = json.dumps({"jsonrpc": "2.0", "id": rid, "result": result})
-        self.proc.stdin.write(line + "\n")
-        self.proc.stdin.flush()
+        self.caps |= capabilities or {}
+        found = self.call("server/discover", timeout=timeout)
+        kinds = {"toolsListChanged": True, "resourcesListChanged": True}
+        self.send("subscriptions/listen", {"notifications": kinds})
+        self.wait_notification("notifications/subscriptions/acknowledged")
+        return found
 
     def exec(
         self, code: str, *, timeout: float | None = None, call_timeout: float = 5.0
@@ -404,10 +334,10 @@ class Bridge:
         if not notif:
             req["id"] = self._next_id
             self._next_id += 1
-        if self.mcp2 and not notif:
+        if not notif:
             stamp = {
-                MCP2_META + "protocolVersion": MCP2_VERSION,
-                MCP2_META + "clientCapabilities": self.caps,
+                MCP_META + "protocolVersion": MCP_VERSION,
+                MCP_META + "clientCapabilities": self.caps,
             }
             params = dict(params or {})
             params["_meta"] = {**stamp, **params.get("_meta", {})}
@@ -454,21 +384,10 @@ class Bridge:
         raise TimeoutError(f"task {task_id} still working after {timeout}s")
 
     def wait_cell(self, resp: dict, *, timeout: float = 10.0) -> str:
-        """The output of an `exec` that outran its wait, as its client learns of it.
-
-        The polled task's result under 2026-07-28, else the `task_done` push.
-        """
+        """The output of an `exec` that outran its wait: its task's result, polled past any gate."""
         task_id = resp["result"]["_meta"]["task_id"]
-        if self.mcp2:
-            task = self.wait_task(task_id, timeout=timeout, past_gates=True)
-            return task["result"]["content"][0]["text"]
-        push = self.wait_notification(
-            CHANNEL_METHOD,
-            kind="task_done",
-            where=lambda m: m["params"]["meta"].get("task_id") == task_id,
-            timeout=timeout,
-        )
-        return push["params"]["content"]
+        task = self.wait_task(task_id, timeout=timeout, past_gates=True)
+        return task["result"]["content"][0]["text"]
 
     def wait_notification(
         self,
@@ -503,35 +422,6 @@ class Bridge:
                 return msg
             self._notifs.append(msg)
         raise TimeoutError(f"no {method} notification (kind={kind}) within {timeout}s")
-
-    def kill_bridge(self) -> None:
-        """SIGTERM the bridge under this `claude` (its subtree), not the claude.
-
-        SIGKILL leaves the kernel holding the connection for tens of seconds.
-        """
-
-        def children(pid: int) -> list[str]:
-            if sys.platform == "darwin":
-                found = subprocess.run(
-                    ["pgrep", "-P", str(pid)],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                return found.stdout.split()
-            try:
-                return Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
-            except OSError:
-                return []
-
-        def descendants(pid: int) -> list[int]:
-            return [c for k in children(pid) for c in (int(k), *descendants(int(k)))]
-
-        for pid in descendants(self.proc.pid):
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
 
     def close(self, timeout: float = 3) -> None:
         try:
@@ -620,18 +510,6 @@ class Kernel:
         except ProcessLookupError:
             pass
         self.proc.wait()
-
-
-def old_only(case: Callable[..., None], *args: object) -> None:
-    """Run a case only the old bridge can pass: skipped under `--mcp2`, deleted at the flip."""
-    if not MCP2:
-        case(*args)
-
-
-def mcp2_only(case: Callable[..., None], *args: object) -> None:
-    """Run a case only the 2026-07-28 front can pass: skipped without `--mcp2` until the flip."""
-    if MCP2:
-        case(*args)
 
 
 def parse_inbox_frame(frame: dict) -> dict:

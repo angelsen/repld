@@ -194,17 +194,9 @@ def new_task(origin: object = None) -> tuple[str, dict]:
         "result": None,
         "spill_file": None,
         "spill_path": None,
-        "nudged": False,
-        # True/False once a completion push to `origin` was attempted; None
-        # if none was owed (answered inline, still running), it broadcast,
-        # or it is held (parked) or queued (`origin`'s id has no connection).
-        # Those flip to True/False later via mark_push_delivered().
-        "push_delivered": None,
-        # What `push_delivered`'s None hides: "none" (no push owed: inline,
-        # still running, ambient), "broadcast", "held" (parked), "queued"
-        # (in ipc's per-id outbox), then "written" or "failed" once known.
-        "push_state": "none",
-        "nudge_cutoff": 0,
+        # Set by `defer()` alone: its completion is pushed, since no client
+        # request waits on a deferred task (`claim_done_push`).
+        "push_done": False,
         "asyncio_task": None,  # asyncio.Task handle, set from inside _run_cell
         "label": None,
         # ipc.Session that asked for this work, or None for ambient tasks
@@ -228,30 +220,6 @@ def get(task_id: str) -> dict | None:
     instead of reaching into `_tasks` directly."""
     with _tasks_lock:
         return _tasks.get(task_id)
-
-
-def record_push(task_id: str, delivered: bool | None, push_state: str) -> None:
-    """`kernel._maybe_push_done`'s synchronous outcome. Loses to a
-    `mark_push_delivered` that already settled it: a held or queued push can
-    flush on another thread before the pusher gets here."""
-    with _tasks_lock:
-        task = _tasks.get(task_id)
-        if task is not None and task.get("push_state") not in ("written", "failed"):
-            task["push_delivered"] = delivered
-            task["push_state"] = push_state
-
-
-def mark_push_delivered(task_id: str, delivered: bool) -> None:
-    """Update `push_delivered` once a held or queued completion push actually
-    flushes or expires. `kernel._maybe_push_done`'s own synchronous set only
-    knows "held"/"queued" at push time, not the eventual outcome. `ipc`'s
-    flush callback is the caller; a no-op if the task is gone by then.
-    """
-    with _tasks_lock:
-        task = _tasks.get(task_id)
-        if task is not None:
-            task["push_delivered"] = delivered
-            task["push_state"] = "written" if delivered else "failed"
 
 
 def set_gate_waiting(task_id: str, waiting: bool) -> None:
@@ -403,48 +371,15 @@ def snapshot(task_id: str) -> dict | None:
         "started_at": task["started_at"],        # epoch seconds
         "finished_at": task.get("finished_at"),  # epoch seconds, None while running
         "label": task.get("label"),
-        "push_delivered": task.get("push_delivered"),
-        "push_state": task.get("push_state", "none"),
         "caller": task.get("caller"),
     }
 
 
-def mark_nudged(task_id: str) -> bool:
-    """Promise a completion push for a cell that outran its `exec` timeout.
-
-    Returns whether the promise was actually taken on. False means the cell
-    finished first and no push is coming, so the caller must answer with the
-    result instead of telling the client to wait for a channel that will
-    stay silent.
-
-    The check and the flag are one critical section, paired with the one in
-    `claim_done_push`, because the window between them is wide: `_exec` takes
-    a full `snapshot()` (a re-read of the entire spill file) between its
-    wait expiring and this call. A cell landing in that gap used to have its
-    push dropped for not being nudged yet *and* be reported as still running.
-    """
-    with _tasks_lock:
-        task = _tasks.get(task_id)
-        if task is None or task["done_event"].is_set():
-            return False
-        task["nudged"] = True
-        fp = task.get("spill_file")
-        if fp is not None:
-            try:
-                fp.flush()
-                task["nudge_cutoff"] = fp.tell()
-            except Exception:
-                task["nudge_cutoff"] = 0
-        else:
-            task["nudge_cutoff"] = 0
-        return True
-
-
 def claim_done_push(task_id: str) -> bool:
-    """Whether this finished task owes a completion push. See `mark_nudged`."""
+    """Whether this finished task owes a completion push: only one `defer()` started."""
     with _tasks_lock:
         task = _tasks.get(task_id)
-        return bool(task and task.get("nudged"))
+        return bool(task and task["push_done"])
 
 
 def finalize(task_id: str) -> None:
@@ -465,9 +400,8 @@ def finalize(task_id: str) -> None:
             fp.flush()
         except Exception:
             pass
-    # Under the lock, so `mark_nudged` either gets its promise in before this
-    # or sees the task as finished. It never lands between this and the
-    # `claim_done_push` that follows it, which would strand the push.
+    # Under the lock `set_gate_waiting` takes, so a gate closing as its cell
+    # ends cannot clear the wake this sets.
     with _tasks_lock:
         task["done_event"].set()
         task["wake_event"].set()

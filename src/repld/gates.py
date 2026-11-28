@@ -425,19 +425,17 @@ def _push_awaiting_human(gate_id: str, use_pill: bool) -> None:
 def _is_shown_by_client(gate_id: str) -> bool:
     """Whether the asking cell's own client request carries this gate to the human.
 
-    True for a gate opened in a running `exec` cell whose origin is a
-    registered connection: its bridge shows the gate on that call or task, so
-    an `awaiting_human` push as well would announce it twice. A gate from
-    `defer()` is on a task no client polls and keeps the push.
+    True for a gate opened in a running `exec` cell: the bridge shows it on
+    that call or task, so an `awaiting_human` push as well would announce it
+    twice. A gate from `defer()` is on a task no client polls, and one from
+    the bootstrap has no caller; both keep the push.
     """
     task = tasks.get(_gates[gate_id].task_id or "")
-    origin = tasks.current_origin()
     return (
         task is not None
         and task["cell"]
         and not task["done_event"].is_set()
-        and origin is not None
-        and origin.registered
+        and tasks.current_origin() is not None
     )
 
 
