@@ -919,6 +919,13 @@ class Dispatcher(BrowserDispatchMixin):
             return self._requests_cancel(rid, params, session)
         if method == "sessions/rebind":
             return self._sessions_rebind(rid, params)
+        if method == "sessions/register":
+            return self._sessions_register(rid, params, session)
+        if method == "discover":
+            return _response(
+                rid,
+                {"version": self.server_version, "instructions": _build_instructions()},
+            )
         # `peer.py` calls these on a connection of its own that never sends `initialize`.
         if method in (PEER_LIST_METHOD, PEER_INSPECT_METHOD, PEER_CALL_METHOD):
             return self._peer(rid, method, params, session)
@@ -988,6 +995,10 @@ class Dispatcher(BrowserDispatchMixin):
         Code hands a script that as a string, and parses the JSON text block
         every handler sends beside it.
         """
+        if session is not None:
+            # A bridge's request rides a connection of its own that closes with
+            # the reply; the session it belongs to is the one that bridge registered.
+            session = ipc.resolve_home(session)
         resp = self._route_tool_call(rid, params, session)
         if resp is not None and session is not None and session.code_mode:
             resp.get("result", {}).pop("structuredContent", None)
@@ -1011,7 +1022,9 @@ class Dispatcher(BrowserDispatchMixin):
         if problem:
             return _tool_error(rid, problem)
         if name == "exec":
-            return self._exec(rid, args, session)
+            meta = params.get("_meta")
+            until_gate = isinstance(meta, dict) and meta.get("until_gate") is True
+            return self._exec(rid, args, session, until_gate=until_gate)
         if name == "get_task":
             return self._get_task(rid, args)
         if name == "cancel":
@@ -1039,8 +1052,22 @@ class Dispatcher(BrowserDispatchMixin):
             return self._browser_tool(rid, name, args, session=session)
         return self._gist_tool(rid, name, args, session)
 
-    def _exec(self, rid, args: dict, session: ipc.Session | None = None) -> dict | None:
-        """Run a cell and return inline or defer with a task_id; `None` once the client cancelled it."""
+    def _exec(
+        self,
+        rid,
+        args: dict,
+        session: ipc.Session | None = None,
+        *,
+        until_gate: bool = False,
+    ) -> dict | None:
+        """Run a cell and return inline or defer with a task_id; `None` once the client cancelled it.
+
+        With `until_gate` the wait also ends when the cell opens a human gate,
+        and the answer names it as `_meta.gate_id` (RUNLOG, Session 1, row 9e:
+        a 120 s `timeout` held a gate cell for 120 s before anyone looked).
+        """
+        from . import tasks
+
         src = args["code"]
         timeout = float(args.get("timeout", 2.0))
         # origin=session: if this cell outruns `timeout`, its completion push
@@ -1048,11 +1075,14 @@ class Dispatcher(BrowserDispatchMixin):
         task_id, done_event = self.ctx.start_task(src, origin=session)
         if session is not None and rid is not None:
             session.request_tasks[rid] = task_id
+        task = tasks.get(task_id)
+        waited = task["wake_event"] if until_gate and task is not None else done_event
         try:
-            finished = done_event.wait(timeout=timeout)
+            waited.wait(timeout=timeout)
         finally:
             if session is not None:
                 session.request_tasks.pop(rid, None)
+        finished = done_event.is_set()
         if session is not None and rid in session.cancelled_requests:
             session.cancelled_requests.discard(rid)
             return None  # cancelled: the spec says to send no response
@@ -1064,7 +1094,12 @@ class Dispatcher(BrowserDispatchMixin):
         # wide. Taking its word for it is the difference between answering
         # with the result and telling the client to wait for a channel
         # notification nobody is going to send.
-        if not finished:
+        registered = session is not None and session.registered
+        if not finished and registered:
+            # No completion push is promised: a registered connection's client
+            # polls the task itself, and a push as well would wake it twice.
+            finished = snap["done"]
+        elif not finished:
             finished = not self.ctx.mark_nudged(task_id)
             if finished:
                 snap = self.ctx.snapshot(task_id)
@@ -1089,10 +1124,17 @@ class Dispatcher(BrowserDispatchMixin):
                 },
             )
         meta = {"task_id": task_id, "done": False}
+        if until_gate:
+            meta |= {
+                "gate_id": _open_gate_of(task_id),
+                "started_at": snap["started_at"],
+            }
         if code_mode:
             # As JSON in the text block, never structuredContent: Claude Code
             # hands a Code Mode script that as a string, and parses JSON text.
             msg = json.dumps(meta)
+        elif registered:
+            msg = snap["text"].rstrip()
         else:
             preview = snap["text"].rstrip()
             msg = f"[task {task_id} still running after {timeout}s; completion will arrive via channel]"
@@ -1332,10 +1374,15 @@ class Dispatcher(BrowserDispatchMixin):
         gate_id = params.get("gate_id")
         if not gate_id:
             return _error(rid, -32602, "missing gate_id")
-        if "value" not in params:
+        if "value" not in params and "action" not in params:
             return _error(rid, -32602, "missing value")
         try:
-            value = gates.answer_gate(gate_id, str(params["value"]))
+            if "action" in params:
+                value = gates.answer_gate_typed(
+                    gate_id, params["action"], params.get("content")
+                )
+            else:
+                value = gates.answer_gate(gate_id, str(params["value"]))
         except gates.GateAnswerError as exc:
             return _error(rid, -32602, str(exc))
         return _response(rid, {"gate_id": gate_id, "value": value})
@@ -1382,9 +1429,15 @@ class Dispatcher(BrowserDispatchMixin):
         if task is None:
             return _unknown_task(rid, tid)
         done_event = task["done_event"]
-        while not done_event.wait(timeout=2.0):
+        until_gate = params.get("until_gate") is True
+        waited = task["wake_event"] if until_gate else done_event
+        while not waited.wait(timeout=2.0):
             if session.closed or _peer_gone(session.sock):
                 return None
+        if not done_event.is_set():
+            return _response(
+                rid, {"task_id": tid, "done": False, "gate_id": _open_gate_of(tid)}
+            )
         snap = self.ctx.snapshot(tid)
         if snap is None:
             return _error(rid, -32602, f"task evicted: {tid}")
@@ -1415,6 +1468,22 @@ class Dispatcher(BrowserDispatchMixin):
         owner, task_id = found
         owner.cancelled_requests.add(params["request_id"])
         return _response(rid, {"cancelled": self.ctx.cancel_task(task_id)})
+
+    def _sessions_register(self, rid, params: dict, session: ipc.Session) -> dict:
+        """Make this connection the home of its bridge's Claude Code session.
+
+        What `initialize` carried as bridge-identity fields, for a bridge whose
+        client sends no `initialize` (MCP 2026-07-28). The bridge keeps the
+        connection; its requests arrive on others.
+        """
+        ipc.register_home(
+            session,
+            params.get("session_id"),
+            params.get("project_dir"),
+            params.get("kind"),
+            params.get("inbox_socket"),
+        )
+        return _response(rid, {})
 
     def _sessions_rebind(self, rid, params: dict) -> dict:
         """Re-key the connection under `params["pid"]`'s `claude` to `params["session_id"]`.
@@ -1531,6 +1600,15 @@ class Dispatcher(BrowserDispatchMixin):
         }
         task.pop("peer_value", None)
         return _response(rid, result)
+
+
+def _open_gate_of(task_id: str) -> str | None:
+    """The oldest unanswered gate `task_id` opened, or None."""
+    from . import gates
+
+    return next(
+        (g["gate_id"] for g in gates.open_gates() if g["task_id"] == task_id), None
+    )
 
 
 def _format_spill(sp: dict, fallback: str) -> str:

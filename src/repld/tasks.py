@@ -181,6 +181,9 @@ def new_task(origin: object = None) -> tuple[str, dict]:
     task_id = uuid.uuid4().hex[:12]
     task: dict = {
         "done_event": threading.Event(),
+        # Set while the task is done or waits on a human gate of its own
+        # (`set_gate_waiting`), for a caller that returns on either.
+        "wake_event": threading.Event(),
         "started_at": time.time(),  # wall-clock, matching kernel.lock's started_at
         "finished_at": None,        # wall-clock, set by finalize(); public `done_at`
         "exception": None,
@@ -211,6 +214,9 @@ def new_task(origin: object = None) -> tuple[str, dict]:
         # (peer_host/protocol._peer_call); None for every other task. A claim,
         # except `pid_verified`.
         "caller": None,
+        # True for an `exec` cell (`kernel._Context.start_task`), the one kind
+        # of task a client request waits on or polls.
+        "cell": False,
     }
     with _tasks_lock:
         _tasks[task_id] = task
@@ -246,6 +252,22 @@ def mark_push_delivered(task_id: str, delivered: bool) -> None:
         if task is not None:
             task["push_delivered"] = delivered
             task["push_state"] = "written" if delivered else "failed"
+
+
+def set_gate_waiting(task_id: str, waiting: bool) -> None:
+    """Record whether `task_id` has a gate of its own open, for `wake_event`'s waiters.
+
+    A finished task stays set: one critical section with `finalize`, so a
+    gate closing as its cell ends cannot clear what the finish just set.
+    """
+    with _tasks_lock:
+        task = _tasks.get(task_id)
+        if task is None:
+            return
+        if waiting or task["done_event"].is_set():
+            task["wake_event"].set()
+        else:
+            task["wake_event"].clear()
 
 
 def items() -> list[tuple[str, dict]]:
@@ -378,6 +400,7 @@ def snapshot(task_id: str) -> dict | None:
         "exception": task["exception"],
         "result": task.get("result"),
         "done": task["done_event"].is_set(),
+        "started_at": task["started_at"],        # epoch seconds
         "finished_at": task.get("finished_at"),  # epoch seconds, None while running
         "label": task.get("label"),
         "push_delivered": task.get("push_delivered"),
@@ -447,6 +470,7 @@ def finalize(task_id: str) -> None:
     # `claim_done_push` that follows it, which would strand the push.
     with _tasks_lock:
         task["done_event"].set()
+        task["wake_event"].set()
     task["done_at"] = time.monotonic()  # eviction clock, see _prune_spill_files
     task["finished_at"] = (
         time.time()

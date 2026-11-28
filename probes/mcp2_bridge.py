@@ -425,7 +425,7 @@ def tools_call(params: dict, call: Call) -> dict | None:
     exec_args = {"code": args["code"], "timeout": wait}
     result = kernel("tools/call", {"name": "exec", "arguments": exec_args}, call)
     # A call refused on its arguments carries no `_meta` and ran no cell.
-    meta = result.get("_meta") or {"done": True}
+    meta: dict = result.get("_meta") or {"done": True}
     if meta["done"]:
         return complete(content=result["content"], isError=bool(result.get("isError")))
     call.task_id = meta["task_id"]

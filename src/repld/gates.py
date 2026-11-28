@@ -58,6 +58,9 @@ class _Gate:
     opened_at: float
     schema: dict       # the elicitation `requestedSchema`; every kind carries one
     field: str | None  # the one field a wrapper returns bare; None for `form`
+    # The task whose code asked (`tasks.current_task_id()` at open), so a
+    # client is shown a gate on its own task only (RUNLOG, Session 1, break 6).
+    task_id: str | None
     # Whether a human actually answered, as opposed to the gate ending some
     # other way. Read by `_gate`'s finally to decide between the two closing
     # events, and a flag rather than an inspection of `future` because the
@@ -333,6 +336,7 @@ async def _gate(
             time.monotonic(),
             schema,
             field,
+            tasks.current_task_id(),
             secret=secret,
             nonce=secrets.token_urlsafe(16) if secret else "",
         )
@@ -353,24 +357,9 @@ async def _gate(
         # Channel push first, then prompt, so the panel renders on a fresh
         # line in the viewer before the prompt text (which ends with `: ` and
         # waits on stdin, so it must not be followed by panel borders).
-        meta = {"kind": "awaiting_human", "gate_id": gate_id, "prompt_kind": kind}
-        if options:
-            meta["options"] = ",".join(options)
-        content = f"awaiting human: {prompt}"
-        if secret:
-            content += _secret_hint(gate_id)
-        elif not _has_terminal and not use_pill:
-            # Nothing attached to this kernel can answer, and without timeout=
-            # the cell blocks indefinitely. The agent sees this push, so give it
-            # the literal command to hand the human rather than leaving both of
-            # them waiting on a pane that does not exist.
-            content += (
-                f"\nno terminal attached. Answer from the project dir with: "
-                f"repld gate answer {gate_id} <value>"
-            )
-        push_channel(
-            content, meta, session=tasks.current_origin(), fallback_broadcast=True
-        )
+        if not _is_shown_by_client(gate_id):
+            _push_awaiting_human(gate_id, use_pill)
+        _refresh_waiting(_gates[gate_id].task_id)
         emit(HumanPromptOpen(gate_id, kind, prompt, options, schema, secret))
         if on_open is not None:
             on_open(gate_id)
@@ -406,6 +395,8 @@ async def _gate(
             _cancel_elicitation(elicit_id)
         with _gates_lock:
             gate = _gates.pop(gate_id, None)
+        if gate is not None:
+            _refresh_waiting(gate.task_id)
         if use_pill and tab is not None:
             bg.spawn(tab._hide_gate(gate_id), name=f"repld-gate-hide-{gate_id}")
         # A gate ending unanswered has to be announced, not just forgotten:
@@ -425,6 +416,57 @@ async def _gate(
                     {"elicitationId": f"repld-elicit-{gate_id}"},
                 )
             )
+
+
+def _push_awaiting_human(gate_id: str, use_pill: bool) -> None:
+    """Announce the gate `gate_id` to the session that asked, as an `awaiting_human` push."""
+    gate = _gates[gate_id]
+    meta = {"kind": "awaiting_human", "gate_id": gate_id, "prompt_kind": gate.kind}
+    if gate.options:
+        meta["options"] = ",".join(gate.options)
+    content = f"awaiting human: {gate.prompt}"
+    if gate.secret:
+        content += _secret_hint(gate_id)
+    elif not _has_terminal and not use_pill:
+        # Nothing attached to this kernel can answer, and without timeout=
+        # the cell blocks indefinitely. The agent sees this push, so give it
+        # the literal command to hand the human rather than leaving both of
+        # them waiting on a pane that does not exist.
+        content += (
+            f"\nno terminal attached. Answer from the project dir with: "
+            f"repld gate answer {gate_id} <value>"
+        )
+    push_channel(content, meta, session=tasks.current_origin(), fallback_broadcast=True)
+
+
+def _is_shown_by_client(gate_id: str) -> bool:
+    """Whether the asking cell's own client request carries this gate to the human.
+
+    True for a gate opened in a running `exec` cell whose origin is a
+    registered connection: its bridge shows the gate on that call or task, so
+    an `awaiting_human` push as well would announce it twice. A gate from
+    `defer()` is on a task no client polls and keeps the push.
+    """
+    task = tasks.get(_gates[gate_id].task_id or "")
+    origin = tasks.current_origin()
+    return (
+        task is not None
+        and task["cell"]
+        and not task["done_event"].is_set()
+        and origin is not None
+        and origin.registered
+    )
+
+
+def _refresh_waiting(task_id: str | None) -> None:
+    """Tell `tasks` whether `task_id` still has an unanswered gate open."""
+    if task_id is None:
+        return
+    with _gates_lock:
+        waiting = any(
+            g.task_id == task_id and not g.future.done() for g in _gates.values()
+        )
+    tasks.set_gate_waiting(task_id, waiting)
 
 
 def _send_elicitation(gate_id: str, prompt: str, schema: dict, tab) -> str | None:
@@ -581,6 +623,7 @@ def _decline_gate(gate: _Gate) -> None:
         gate.future.set_exception(GateDeclined(gate.prompt))
     except concurrent.futures.InvalidStateError:
         pass
+    _refresh_waiting(gate.task_id)
 
 
 def resolve_gate(gate_id: str, value) -> bool:
@@ -608,6 +651,7 @@ def resolve_gate(gate_id: str, value) -> bool:
         with _gates_lock:
             gate.answered = False
         return False
+    _refresh_waiting(gate.task_id)
     emit(HumanPromptResponse(gate_id, "***" if gate.secret else value))
     return True
 
@@ -631,6 +675,7 @@ def open_gates() -> list[dict]:
             "options": list(g.options or []),
             "schema": g.schema,
             "secret": g.secret,
+            "task_id": g.task_id,
             "waiting_s": round(now - g.opened_at, 1),
         }
         for gid, g in pending
@@ -765,6 +810,39 @@ def answer_gate(gate_id: str, text: str) -> bool | str | dict:
         value = parse_response(gate["kind"], text, gate["options"], gate["schema"])
     except ValueError as exc:
         raise GateAnswerError(str(exc)) from None
+    if not resolve_gate(gate_id, value):
+        raise GateAnswerError(f"gate {gate_id} was already answered")
+    return value
+
+
+def answer_gate_typed(gate_id: str, action: object, content: object) -> object:
+    """Apply a client dialog's typed reply to the named pending gate; returns the value.
+
+    `accept` validates `content` against the gate's schema and resolves with it
+    (the one field of a wrapper gate unwrapped). `decline` is `False` for a
+    `confirm` and `GateDeclined` raised into the cell for the rest, returning
+    None (RUNLOG, Session 1, row 9b). Raises `GateAnswerError` for an unknown
+    gate, a secret one, content the schema refuses, or any other action.
+    """
+    with _gates_lock:
+        gate = _gates.get(gate_id)
+    if gate is None or gate.future.done():
+        raise GateAnswerError(f"no gate awaiting an answer: {gate_id}")
+    if gate.secret:
+        raise GateAnswerError(f"gate {gate_id} takes a secret: answer it on its page")
+    if action == "decline" and gate.kind != "confirm":
+        _decline_gate(gate)
+        return None
+    if action == "decline":
+        value: object = False
+    elif action == "accept":
+        try:
+            fields = validate_form(content, gate.schema)
+        except (ValueError, TypeError) as exc:
+            raise GateAnswerError(str(exc)) from None
+        value = fields if gate.field is None else fields[gate.field]
+    else:
+        raise GateAnswerError(f"gate {gate_id}: action must be accept or decline")
     if not resolve_gate(gate_id, value):
         raise GateAnswerError(f"gate {gate_id} was already answered")
     return value

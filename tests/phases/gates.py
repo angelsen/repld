@@ -11,7 +11,7 @@ import subprocess
 import time
 from urllib.parse import urlsplit
 
-from harness import REPO, Bridge, Kernel, assert_eq, assert_true
+from harness import REPO, Bridge, Kernel, KernelSocket, assert_eq, assert_true
 
 from repld import paths
 
@@ -251,6 +251,7 @@ def phase_17_gates(kernel: Kernel) -> None:
         print("  ✓ ask on a pinned tab keeps its headless answer route")
 
         _elicitation(kernel)
+        _typed_answers(kernel)
         _timeout_closes_the_gate(b, kernel)
         _dashboard_answers_a_gate(b, kernel)
         _secret_gate(kernel)
@@ -259,6 +260,91 @@ def phase_17_gates(kernel: Kernel) -> None:
         _tty_prompt_declines_once_display_owns_stdin()
     finally:
         b.close()
+
+
+def _typed_answers(kernel: Kernel) -> None:
+    """`gates/resolve` takes a dialog's typed reply; `until_gate` ends the wait when a gate opens."""
+    home, req = KernelSocket(kernel.cwd), KernelSocket(kernel.cwd)
+
+    def ask(code: str) -> tuple[str, str]:
+        """Run a gate cell with a long `timeout`; the task and gate it stopped on."""
+        params = {
+            "name": "exec",
+            "arguments": {"code": code, "timeout": 30},
+            "_meta": {"until_gate": True},
+        }
+        started = time.monotonic()
+        meta = req.call("tools/call", params)["result"]["_meta"]
+        assert_true(time.monotonic() - started < 10, "the gate ended the 30 s wait")
+        assert_eq(meta["done"], False, "a cell at a gate is not done")
+        listed = req.call("gates/list")["result"]["gates"]
+        mine = [g for g in listed if g["task_id"] == meta["task_id"]]
+        assert_eq(
+            [g["gate_id"] for g in mine], [meta["gate_id"]], "gate names its task"
+        )
+        return meta["task_id"], meta["gate_id"]
+
+    def settle(task_id: str) -> dict:
+        wait = {"task_id": task_id, "until_gate": True}
+        return req.call("tasks/wait", wait, timeout=15.0)["result"]
+
+    try:
+        home.call("sessions/register", {"session_id": "smoke-typed"})
+
+        task_id, gate_id = ask('print("confirm:", await confirm("typed?"))')
+        reply = req.call("gates/resolve", {"gate_id": gate_id, "action": "decline"})
+        assert_eq(reply["result"]["value"], False, "declining a confirm answers False")
+        assert_true(
+            "confirm: False" in settle(task_id)["text"], "and the cell reads it"
+        )
+
+        task_id, gate_id = ask('await ask("typed name?")')
+        req.call("gates/resolve", {"gate_id": gate_id, "action": "decline"})
+        assert_eq(
+            settle(task_id)["exception"],
+            "GateDeclined",
+            "declining an ask raises GateDeclined into the cell",
+        )
+        print("  ✓ gates/resolve decline: False for confirm, GateDeclined for the rest")
+
+        task_id, gate_id = ask(
+            'print("form:", await form("typed form?", '
+            '{"replicas": {"type": "integer", "maximum": 5}, "env": ["dev", "prod"]}))'
+        )
+        over = {"replicas": 9, "env": "prod"}
+        refused = req.call(
+            "gates/resolve", {"gate_id": gate_id, "action": "accept", "content": over}
+        )
+        assert_eq(refused["error"]["code"], -32602, "content past a bound is refused")
+        assert_true("at most 5" in refused["error"]["message"], "naming the bound")
+        still = settle(task_id)
+        assert_eq(still["gate_id"], gate_id, "and the gate is still the one waiting")
+        fits = {"replicas": 3, "env": "prod"}
+        req.call(
+            "gates/resolve", {"gate_id": gate_id, "action": "accept", "content": fits}
+        )
+        assert_true(
+            "form: {'replicas': 3, 'env': 'prod'}" in settle(task_id)["text"],
+            "accepted content is the form's value",
+        )
+
+        task_id, gate_id = ask(
+            'print("chose:", await choose("typed pick?", ["a", "b"]))'
+        )
+        picked = req.call(
+            "gates/resolve",
+            {"gate_id": gate_id, "action": "accept", "content": {"answer": "b"}},
+        )
+        assert_eq(
+            picked["result"]["value"], "b", "a wrapper gate's one field is unwrapped"
+        )
+        assert_true("chose: b" in settle(task_id)["text"], "and the cell reads it")
+        print(
+            "  ✓ gates/resolve accept: typed content checked against the gate's schema"
+        )
+    finally:
+        home.close()
+        req.close()
 
 
 def _elicit_request(b: Bridge, prompt: str) -> dict:

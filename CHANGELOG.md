@@ -8,6 +8,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `get_task` snapshots carry `started_at` (epoch seconds), in `structuredContent` and the tool's `outputSchema`.
+
 ### Changed
 
 ### Fixed

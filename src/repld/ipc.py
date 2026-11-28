@@ -353,6 +353,9 @@ class Session:
         # Order in which connections took their id (`Server._bind_seq`), so a close restores the newest survivor.
         self.claude_bind_seq = 0
         self.inbox_socket: str | None = None
+        # Set by `Server.register_home`: the one connection a 2026-07-28 bridge
+        # holds, which its per-request connections stand behind.
+        self.registered = False
         # The `claude` above the bridge, resolved at register (peer_pid alone is the bridge).
         self.claude_pid: int | None = None
         # `claude_pid` came from the bridge's say-so (`SUPERVISE_SEAT_PID`), not the process tree.
@@ -505,8 +508,13 @@ class Session:
         """Route a channel push to the wire or the inbox.
 
         A `bg` session with a known inbox gets the push there instead: a
-        `claude --bg` worker drops channel pushes. Caller holds write_lock.
+        `claude --bg` worker drops channel pushes. A registered connection
+        gets it there for every kind, and drops it with no inbox, since a
+        channel message cannot ride its client's protocol (RUNLOG, Session 1,
+        rows 4, 4b and 5). Caller holds write_lock.
         """
+        if msg.get("method") == CHANNEL_METHOD and self.registered:
+            return self.inbox_socket is not None and self._write_inbox(msg)
         if (
             msg.get("method") == CHANNEL_METHOD
             and self.claude_session_kind == "bg"
@@ -631,6 +639,8 @@ class Server:
         # claude_session_id -> Session, same lock as `sessions` since both
         # mutate together on register/disconnect.
         self._claude_sessions: dict[str, Session] = {}
+        # Bridge pid -> the connection that bridge registered; same lock.
+        self._homes: dict[int, Session] = {}
         self._bind_seq = 0
         # claude_session_id -> pushes owed to whichever connection next
         # carries that id, oldest first. Same lock as `_claude_sessions`, so
@@ -689,7 +699,7 @@ class Server:
         downgrading everyone else's copy to a targeted per-session loop.
         """
         with self.sessions_lock:
-            targets = list(self.sessions)
+            targets = [s for s in self.sessions if not self._is_request_locked(s)]
         for s in targets:
             if s is exclude or s.peer:
                 continue
@@ -743,6 +753,42 @@ class Server:
         if owed_until is None or session.claude_session_id is None:
             return Post.FAILED
         return self._owe(session.claude_session_id, _Owed(msg, on_flush, owed_until))
+
+    def register_home(
+        self,
+        session: Session,
+        session_id: str | None,
+        project_dir: str | None,
+        session_kind: str | None,
+        inbox_socket: object,
+    ) -> None:
+        """Make `session` the home of its bridge process, under `session_id` when it has one.
+
+        The latest registration of an id or of a bridge pid wins. The
+        connection takes pushes at once: it sends no `notifications/initialized`.
+        """
+        with self.sessions_lock:
+            session.registered = True
+            session.claude_session_id = session_id
+            session.claude_project_dir = project_dir
+            session.claude_session_kind = session_kind
+            session.inbox_socket = _check_inbox_socket(inbox_socket)
+            if session_id is not None:
+                self._claude_sessions[session_id] = session
+            if session.peer_pid is not None:
+                self._homes[session.peer_pid] = session
+        session.set_initialized()
+
+    def resolve_home(self, session: Session) -> Session:
+        """The registered connection of `session`'s bridge process, else `session` itself."""
+        with self.sessions_lock:
+            home = self._homes.get(session.peer_pid) if session.peer_pid else None
+        return session if home is None or home.closed else home
+
+    def _is_request_locked(self, session: Session) -> bool:
+        """Whether `session` is one request's connection standing behind a registered home."""
+        home = self._homes.get(session.peer_pid) if session.peer_pid else None
+        return home is not None and home is not session
 
     def register_claude_session(
         self,
@@ -1029,9 +1075,12 @@ class Server:
         return None
 
     def list_claude_sessions(self) -> list[tuple[str | None, str | None, str | None]]:
-        """All connected non-peer sessions as (session_id, project_dir, kind) tuples."""
+        """All connected non-peer sessions as (session_id, project_dir, kind) tuples.
+
+        One request's connection behind a registered home is not a session.
+        """
         with self.sessions_lock:
-            targets = list(self.sessions)
+            targets = [s for s in self.sessions if not self._is_request_locked(s)]
         return [
             (s.claude_session_id, s.claude_project_dir, s.claude_session_kind)
             for s in targets
@@ -1161,6 +1210,8 @@ class Server:
         """Clean up after a reader thread exits: unregister, close, settle, hooks."""
         with self.sessions_lock:
             self.sessions.discard(session)
+            if session.peer_pid and self._homes.get(session.peer_pid) is session:
+                del self._homes[session.peer_pid]
             # Only if it is still this session; a reconnect can have
             # already replaced the entry via register_claude_session.
             sid = session.claude_session_id
@@ -1338,6 +1389,25 @@ def expire_outbox() -> int:
     if _server is None:
         return 0
     return _server.expire_outbox()
+
+
+def register_home(
+    session: Session,
+    session_id: str | None,
+    project_dir: str | None,
+    session_kind: str | None,
+    inbox_socket: object,
+) -> None:
+    """Register `session` as its bridge's home connection (see `Server.register_home`)."""
+    if _server is not None:
+        _server.register_home(
+            session, session_id, project_dir, session_kind, inbox_socket
+        )
+
+
+def resolve_home(session: Session) -> Session:
+    """The registered connection of `session`'s bridge process, else `session` itself."""
+    return session if _server is None else _server.resolve_home(session)
 
 
 def register_claude_session(

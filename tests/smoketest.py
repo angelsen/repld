@@ -129,6 +129,7 @@ from phases.core import (
     phase_3_code_mode,
     phase_3_own_group_signal,
     phase_3_patch_targets,
+    phase_3_registered_connection,
     phase_3_task_spawns,
 )
 from phases.dashboard import phase_14_dashboard
@@ -171,6 +172,7 @@ PHASES = {
     2: lambda k: phase_2_pure(),
     3: lambda k: (
         phase_3(k),
+        phase_3_registered_connection(k),
         phase_3_code_mode(k),
         phase_3_argv_and_registry(k),
         phase_3_patch_targets(k),

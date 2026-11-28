@@ -1194,6 +1194,7 @@ class _Context:
         """Create a tracked task for an exec cell and schedule it on the loop."""
         n = next(_exec_count)
         task_id, task = tasks.new_task(origin=origin)
+        task["cell"] = True
         events.emit(CellStart(task_id, src, time.time()))
         asyncio.run_coroutine_threadsafe(_run_cell(task_id, src, n), self.loop)
         return task_id, task["done_event"]

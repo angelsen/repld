@@ -522,6 +522,56 @@ class Kernel:
         self.proc.wait()
 
 
+class KernelSocket:
+    """One direct connection to the kernel socket of `cwd`, speaking its own JSON-RPC.
+
+    What a bridge holds: bare methods (`sessions/register`, `gates/resolve`,
+    `tasks/wait`) and `tools/call`, with no `initialize`.
+    """
+
+    def __init__(self, cwd: Path) -> None:
+        import socket
+
+        from repld import paths
+
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(str(paths.socket_path(cwd)))
+        self._rfile = self.sock.makefile("r", encoding="utf-8")
+        self._next_id = 1
+        self.pushed: list[dict] = []
+
+    def call(
+        self, method: str, params: dict | None = None, *, timeout: float = 10.0
+    ) -> dict:
+        """Send one request and return its reply; anything read before it lands in `pushed`."""
+        rid = f"ks-{self._next_id}"
+        self._next_id += 1
+        req = {"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}}
+        self.sock.sendall((json.dumps(req) + "\n").encode())
+        return self.read(lambda m: m.get("id") == rid, timeout=timeout)
+
+    def read(self, where: Callable[[dict], bool], *, timeout: float = 10.0) -> dict:
+        """The first message matching `where`, stash first; `TimeoutError` if none arrives."""
+        for msg in self.pushed:
+            if where(msg):
+                self.pushed.remove(msg)
+                return msg
+        self.sock.settimeout(timeout)
+        try:
+            for line in self._rfile:
+                msg = json.loads(line)
+                if where(msg):
+                    return msg
+                self.pushed.append(msg)
+        except TimeoutError:
+            pass
+        raise TimeoutError(f"no matching kernel message within {timeout}s")
+
+    def close(self) -> None:
+        self._rfile.close()
+        self.sock.close()
+
+
 def content_text(resp: dict) -> str:
     """The first text block of a tools/call result."""
     return resp["result"]["content"][0]["text"]

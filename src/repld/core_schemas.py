@@ -195,6 +195,10 @@ CORE_TOOLS: list[dict] = [
                     "description": "bounded repr of the awaited value, when one exists",
                 },
                 "done": {"type": "boolean"},
+                "started_at": {
+                    "type": "number",
+                    "description": "epoch seconds the task started",
+                },
                 "finished_at": {
                     "type": ["number", "null"],
                     "description": "epoch seconds the task finished, null while running",
@@ -246,6 +250,7 @@ CORE_TOOLS: list[dict] = [
                 "exception",
                 "result",
                 "done",
+                "started_at",
                 "finished_at",
                 "label",
                 "push_delivered",

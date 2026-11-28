@@ -6,7 +6,15 @@ import time
 from pathlib import Path
 from queue import Empty
 
-from harness import REPO, Bridge, Kernel, assert_eq, assert_true, content_text
+from harness import (
+    REPO,
+    Bridge,
+    Kernel,
+    KernelSocket,
+    assert_eq,
+    assert_true,
+    content_text,
+)
 
 from repld import core_schemas
 from repld.ipc import Session
@@ -337,6 +345,79 @@ def _phase_3_client_cancel(b: Bridge) -> None:
     )
     assert_eq(b.call("ping", {})["result"], {}, "an unknown cancelled id is ignored")
     print("  ✓ notifications/cancelled: the cell stops, no reply, unknown ids ignored")
+
+
+def phase_3_registered_connection(kernel: Kernel) -> None:
+    """A connection that sent `sessions/register` is the session of its process's other connections."""
+    home, req = KernelSocket(kernel.cwd), KernelSocket(kernel.cwd)
+    gist = kernel.cwd / "gists" / "smoke_registered.py"
+    gist.parent.mkdir(exist_ok=True)
+
+    def run(sock: KernelSocket, code: str, **arguments: object) -> dict:
+        params = {"name": "exec", "arguments": {"code": code, **arguments}}
+        return sock.call("tools/call", params)["result"]
+
+    try:
+        found = home.call("discover")["result"]
+        assert_true(
+            found["instructions"].startswith("Execution model")
+            or "exec" in found["instructions"],
+            "discover carries the instructions",
+        )
+        assert_true(isinstance(found["version"], str), "discover names the version")
+        identity = {"session_id": "smoke-registered", "project_dir": "/smoke/reg"}
+        assert_eq(home.call("sessions/register", identity)["result"], {}, "registered")
+
+        row = "('smoke-registered', '/smoke/reg', None)"
+        listed = run(req, "print(sorted(map(str, claude_sessions())))")
+        on_home = run(home, "print(sorted(map(str, claude_sessions())))")
+        text = listed["content"][0]["text"]
+        assert_true(row in text, f"the home is listed (got {text!r})")
+        assert_eq(
+            text,
+            on_home["content"][0]["text"],
+            "a request's own connection adds no row to claude_sessions()",
+        )
+        who = run(req, "print(current_session_id())")["content"][0]["text"]
+        assert_true(
+            "smoke-registered" in who,
+            f"a request's session is its bridge's home (got {who!r})",
+        )
+        print("  ✓ registered connection: its requests are its session, in no listing")
+
+        slow = run(req, "import asyncio\nawait asyncio.sleep(0.6)\n'late'", timeout=0.1)
+        assert_eq(slow["_meta"]["done"], False, "past its wait the cell is a task")
+        assert_true(
+            "via channel" not in slow["content"][0]["text"],
+            "a registered origin is promised no completion push",
+        )
+        done = req.call("tasks/wait", {"task_id": slow["_meta"]["task_id"]})["result"]
+        assert_true("late" in done["text"], "tasks/wait returns the finished cell")
+        assert_eq(done["push_state"], "none", "and no push was attempted")
+        assert_true(done["started_at"] <= done["finished_at"], "snapshot started_at")
+        print("  ✓ registered origin: a slow cell is polled, never nudged or pushed")
+
+        time.sleep(3.0)  # outlast one listing poll, so the change below is its own
+        home.pushed.clear()
+        gist.write_text(
+            '"""Smoketest gist: registered."""\n\n'
+            "def _tool_smoke_registered() -> str:\n"
+            '    """Appears mid-session."""\n'
+            '    return "x"\n'
+        )
+        method = "notifications/tools/list_changed"
+        home.read(lambda m: m.get("method") == method, timeout=6.0)
+        assert_true(
+            not any(m.get("method") == method for m in req.pushed),
+            "a request's connection is sent no notification",
+        )
+        gist.unlink()
+        home.read(lambda m: m.get("method") == method, timeout=6.0)
+        print("  ✓ registered connection: tools/list_changed with no initialized sent")
+    finally:
+        gist.unlink(missing_ok=True)
+        home.close()
+        req.close()
 
 
 def phase_3_code_mode(kernel: Kernel) -> None:
