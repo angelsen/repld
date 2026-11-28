@@ -44,6 +44,15 @@ def negotiate_version(requested: object) -> str:
     return requested if requested in SUPPORTED_VERSIONS else PROTOCOL_VERSION
 
 
+# The one revision `front.py` speaks: no `initialize`, nothing negotiated. A
+# request naming any other is refused, with no fallback to the handshake above.
+VERSION = "2026-07-28"
+# Prefix of the spec's own `_meta` keys (`protocolVersion`, `clientCapabilities`,
+# `serverInfo`, `subscriptionId`).
+META = "io.modelcontextprotocol/"
+TASKS_EXTENSION = META + "tasks"
+
+
 # -- Bridge identity keys ----------------------------------------------------
 
 # Bridge-identity fields the bridge rides on its `initialize` forward (see
@@ -114,6 +123,15 @@ CAPABILITIES: dict = {
     "experimental": {
         "claude/channel": {},
     },
+}
+
+
+# What `server/discover` declares at 2026-07-28: no channel (it cannot ride
+# that revision), and the tasks extension `exec` answers with.
+SERVER_CAPABILITIES: dict = {
+    "tools": {"listChanged": True},
+    "resources": {"listChanged": True},
+    "extensions": {TASKS_EXTENSION: {}},
 }
 
 

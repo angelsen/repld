@@ -26,7 +26,7 @@ os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp(prefix="repld-smoketest-state-")
 # Read once at `repld.loopguard` import, in this process and every kernel it spawns.
 os.environ.setdefault("REPLD_LOOP_GUARD", "raise")
 
-from harness import Kernel, ThrowawayChrome
+from harness import Kernel, ThrowawayChrome, old_only
 from phases.browser import (
     phase_6,
     phase_6_actionability,
@@ -127,6 +127,7 @@ from phases.core import (
     phase_3,
     phase_3_argv_and_registry,
     phase_3_code_mode,
+    phase_3_front,
     phase_3_own_group_signal,
     phase_3_patch_targets,
     phase_3_registered_connection,
@@ -172,6 +173,7 @@ PHASES = {
     2: lambda k: phase_2_pure(),
     3: lambda k: (
         phase_3(k),
+        phase_3_front(k),
         phase_3_registered_connection(k),
         phase_3_code_mode(k),
         phase_3_argv_and_registry(k),
@@ -181,13 +183,13 @@ PHASES = {
     ),
     4: lambda k: (
         phase_4(k),
-        phase_4b_pregate(k),
+        old_only(phase_4b_pregate, k),
         phase_4_push_kind_args(k),
         phase_4c_claude_sessions(k),
         phase_4d_channel_spill(k),
         phase_4e_exclude_and_current_session_id(k),
         phase_4f_meta_augmenter(k),
-        phase_4g_owed_push(k),
+        old_only(phase_4g_owed_push, k),
     ),
     5: lambda k: (
         phase_5(k),
@@ -350,7 +352,16 @@ def main() -> int:
     ap.add_argument(
         "--repeat", type=int, default=1, help="with --only: run it N times (flake hunt)"
     )
+    ap.add_argument(
+        "--mcp2",
+        action="store_true",
+        help="run every Bridge on the 2026-07-28 front (`repld.front`); gone at the flip",
+    )
     args = ap.parse_args()
+    if args.mcp2:
+        import harness
+
+        harness.MCP2 = True
     selected = (
         parse_phases(args.phases)
         if args.phases

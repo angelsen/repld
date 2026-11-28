@@ -754,6 +754,7 @@ class Server:
         project_dir: str | None,
         session_kind: str | None,
         inbox_socket: object,
+        code_mode: bool = False,
     ) -> None:
         """Make `session` the home of its bridge process, under `session_id` when it has one.
 
@@ -766,6 +767,7 @@ class Server:
             session.claude_project_dir = project_dir
             session.claude_session_kind = session_kind
             session.inbox_socket = _check_inbox_socket(inbox_socket)
+            session.code_mode = code_mode
             if session_id is not None:
                 self._claude_sessions[session_id] = session
             if session.peer_pid is not None:
@@ -1390,11 +1392,12 @@ def register_home(
     project_dir: str | None,
     session_kind: str | None,
     inbox_socket: object,
+    code_mode: bool = False,
 ) -> None:
     """Register `session` as its bridge's home connection (see `Server.register_home`)."""
     if _server is not None:
         _server.register_home(
-            session, session_id, project_dir, session_kind, inbox_socket
+            session, session_id, project_dir, session_kind, inbox_socket, code_mode
         )
 
 

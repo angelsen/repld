@@ -880,7 +880,7 @@ class Dispatcher(BrowserDispatchMixin):
         if method == "ping":
             return None if rid is None else _response(rid, {})
         if method == "tools/list":
-            return self._tools_list(rid, session)
+            return self._tools_list(rid, ipc.resolve_home(session))
         if method == "tools/call":
             return self._tools_call(rid, params, session)
         if method == "resources/list":
@@ -1481,6 +1481,7 @@ class Dispatcher(BrowserDispatchMixin):
             params.get("project_dir"),
             params.get("kind"),
             params.get("inbox_socket"),
+            params.get("code_mode") is True,
         )
         return _response(rid, {})
 

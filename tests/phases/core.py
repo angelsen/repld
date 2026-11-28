@@ -24,53 +24,10 @@ def phase_3(kernel: Kernel) -> None:
     """initialize → tools/list → exec sync → exec nudge → get_task (poll to done)."""
     b = Bridge(kernel.cwd)
     try:
-        resp = b.call("initialize", {"protocolVersion": "2024-11-05"})
-        result = resp["result"]
-        assert_eq(result["serverInfo"]["name"], "repld", "initialize.serverInfo.name")
-        assert_true(
-            "claude/channel" in result["capabilities"]["experimental"],
-            "initialize.capabilities advertises claude/channel",
-        )
-        # The spec's negotiation rule: echo a supported requested version. A
-        # server that always answers its own latest tells a 2024-11-05 client
-        # to disconnect for no reason.
-        assert_eq(
-            result["protocolVersion"],
-            "2024-11-05",
-            "a supported requested version is echoed, not overridden",
-        )
-        # Drift guard, paired with the kernel-less assertion in phase 15: both
-        # sides of the socket answer `initialize`, and a capability declared in
-        # only one of them is silently absent from half the sessions.
-        assert_eq(
-            result["capabilities"],
-            core_schemas.CAPABILITIES,
-            "live kernel negotiates exactly core_schemas.CAPABILITIES",
-        )
-        print("  ✓ initialize")
-
-        # The rest of negotiate_version is pure: unknown or absent versions get
-        # our latest rather than an echo of a string nobody implements.
-        assert_eq(
-            core_schemas.negotiate_version("2099-01-01"),
-            core_schemas.PROTOCOL_VERSION,
-            "unknown requested version → our latest",
-        )
-        assert_eq(
-            core_schemas.negotiate_version(None),
-            core_schemas.PROTOCOL_VERSION,
-            "absent requested version → our latest",
-        )
-        for v in core_schemas.SUPPORTED_VERSIONS:
-            assert_eq(core_schemas.negotiate_version(v), v, f"{v} echoes")
-        print("  ✓ version negotiation: echo supported, latest otherwise")
-
-        resp = b.call("ping", {})
-        assert_eq(resp["result"], {}, "ping answered with an empty result")
-        print("  ✓ ping")
-
-        b.send("notifications/initialized", {}, notif=True)
-        print("  ✓ notifications/initialized sent")
+        if b.mcp2:
+            _phase_3_discover(b)
+        else:
+            _phase_3_initialize(b)
 
         resp = b.call("tools/list")
         tool_names = [t["name"] for t in resp["result"]["tools"]]
@@ -97,16 +54,19 @@ def phase_3(kernel: Kernel) -> None:
         )
         meta = resp["result"]["_meta"]
         assert_eq(meta["done"], False, "nudge exec meta.done")
-        # Claude Code shows structuredContent in place of the text, so a plain
-        # session must never get it: the sentence is all the model reads.
-        assert_true(
-            "structuredContent" not in resp["result"],
-            "a plain session's nudge carries no structuredContent",
-        )
-        assert_true(
-            content_text(resp).startswith(f"[task {meta['task_id']} still running"),
-            f"a plain session's nudge is the sentence (got {content_text(resp)!r})",
-        )
+        if b.mcp2:
+            assert_eq(resp["result"]["resultType"], "task", "past its wait: a task")
+            assert_eq(resp["result"]["taskId"], meta["task_id"], "the kernel's own id")
+        else:
+            # Old framing, gone at the flip: the nudge sentence.
+            assert_true(
+                "structuredContent" not in resp["result"],
+                "a plain session's nudge carries no structuredContent",
+            )
+            assert_true(
+                content_text(resp).startswith(f"[task {meta['task_id']} still running"),
+                f"a plain session's nudge is the sentence (got {content_text(resp)!r})",
+            )
         task_id = meta["task_id"]
         assert_true(task_id, "nudge has task_id")
         print(f"  ✓ nudged exec: task_id={task_id}")
@@ -129,11 +89,13 @@ def phase_3(kernel: Kernel) -> None:
         )
         # get_task declares an outputSchema, which commits every success to a
         # conforming structuredContent (2025-06-18); the text block mirrors it.
+        structured = resp["result"]["structuredContent"]
         assert_eq(
-            resp["result"]["structuredContent"],
-            snap,
+            {k: snap[k] for k in structured},
+            structured,
             "get_task carries structuredContent matching its snapshot",
         )
+        snap = structured
         gt_schema = next(t for t in core_schemas.CORE_TOOLS if t["name"] == "get_task")[
             "outputSchema"
         ]
@@ -164,6 +126,8 @@ def phase_3(kernel: Kernel) -> None:
         _phase_3_input_validation(b)
         _phase_3_jsonrpc_edges(b)
         _phase_3_client_cancel(b)
+        if b.mcp2:
+            _phase_3_tasks(b)
 
         # An argument no schema declares is refused in-band (isError, so the model sees it), never dropped.
         for name, args in (
@@ -245,6 +209,57 @@ def phase_3(kernel: Kernel) -> None:
         b.close()
 
 
+def _phase_3_initialize(b: Bridge) -> None:
+    """Old framing, gone at the flip: `initialize`, version negotiation, `ping`."""
+    resp = b.call("initialize", {"protocolVersion": "2024-11-05"})
+    result = resp["result"]
+    assert_eq(result["serverInfo"]["name"], "repld", "initialize.serverInfo.name")
+    assert_true(
+        "claude/channel" in result["capabilities"]["experimental"],
+        "initialize.capabilities advertises claude/channel",
+    )
+    # The spec's negotiation rule: echo a supported requested version. A
+    # server that always answers its own latest tells a 2024-11-05 client
+    # to disconnect for no reason.
+    assert_eq(
+        result["protocolVersion"],
+        "2024-11-05",
+        "a supported requested version is echoed, not overridden",
+    )
+    # Drift guard, paired with the kernel-less assertion in phase 15: both
+    # sides of the socket answer `initialize`, and a capability declared in
+    # only one of them is silently absent from half the sessions.
+    assert_eq(
+        result["capabilities"],
+        core_schemas.CAPABILITIES,
+        "live kernel negotiates exactly core_schemas.CAPABILITIES",
+    )
+    print("  ✓ initialize")
+
+    # The rest of negotiate_version is pure: unknown or absent versions get
+    # our latest rather than an echo of a string nobody implements.
+    assert_eq(
+        core_schemas.negotiate_version("2099-01-01"),
+        core_schemas.PROTOCOL_VERSION,
+        "unknown requested version → our latest",
+    )
+    assert_eq(
+        core_schemas.negotiate_version(None),
+        core_schemas.PROTOCOL_VERSION,
+        "absent requested version → our latest",
+    )
+    for v in core_schemas.SUPPORTED_VERSIONS:
+        assert_eq(core_schemas.negotiate_version(v), v, f"{v} echoes")
+    print("  ✓ version negotiation: echo supported, latest otherwise")
+
+    resp = b.call("ping", {})
+    assert_eq(resp["result"], {}, "ping answered with an empty result")
+    print("  ✓ ping")
+
+    b.send("notifications/initialized", {}, notif=True)
+    print("  ✓ notifications/initialized sent")
+
+
 def _phase_3_input_validation(b: Bridge) -> None:
     """A call that breaks its inputSchema is an isError the model can read, never a run or a -32603."""
     for name, args, needle in (
@@ -278,23 +293,26 @@ def _phase_3_input_validation(b: Bridge) -> None:
 def _phase_3_jsonrpc_edges(b: Bridge) -> None:
     """Notifications get no reply; unparseable and malformed lines get -32700 / -32600."""
     assert b.proc.stdin is not None
-    caps = b.call("initialize", {"protocolVersion": "2025-06-18"})["result"][
-        "capabilities"
-    ]
-    assert_true(
-        "claude/channel/permission" not in caps["experimental"],
-        "no permission-relay capability is declared (nothing implements it)",
-    )
+    # 2026-07-28 has no `ping`; an id-less request of any method is a notification.
+    probe = "tools/list" if b.mcp2 else "ping"
+    if not b.mcp2:
+        # Old framing, gone at the flip.
+        caps = b.call("initialize", {"protocolVersion": "2025-06-18"})["result"][
+            "capabilities"
+        ]
+        assert_true(
+            "claude/channel/permission" not in caps["experimental"],
+            "no permission-relay capability is declared (nothing implements it)",
+        )
 
     def raw(line: str) -> None:
         assert b.proc.stdin is not None
         b.proc.stdin.write(line + "\n")
         b.proc.stdin.flush()
 
-    raw(json.dumps({"jsonrpc": "2.0", "method": "ping"}))
-    raw(json.dumps({"jsonrpc": "2.0", "method": "ping", "id": None}))
-    resp = b.call("ping", {})
-    assert_eq(resp["result"], {}, "a ping with an id is still answered")
+    raw(json.dumps({"jsonrpc": "2.0", "method": probe}))
+    raw(json.dumps({"jsonrpc": "2.0", "method": probe, "id": None}))
+    assert_true("result" in b.call(probe, {}), "a request with an id is answered")
     # `Bridge.call` stashes whatever precedes its own reply, so a stray answer is there.
     assert_true(
         not any("result" in m for m in b._notifs),
@@ -308,7 +326,7 @@ def _phase_3_jsonrpc_edges(b: Bridge) -> None:
         raw(line)
         msg = b.inbox.get(timeout=3)
         assert_eq(msg.get("error", {}).get("code"), code, f"{label} -> {code}")
-    assert_eq(b.call("ping", {})["result"], {}, "the bridge survives all of it")
+    assert_true("result" in b.call(probe, {}), "the bridge survives all of it")
     print(
         "  ✓ JSON-RPC edges: null-id ping silent, -32700 / -32600 for malformed lines"
     )
@@ -316,18 +334,35 @@ def _phase_3_jsonrpc_edges(b: Bridge) -> None:
 
 def _phase_3_client_cancel(b: Bridge) -> None:
     """`notifications/cancelled` stops the exec and suppresses its reply; unknown ids are ignored."""
+    _cancel_in_flight(b, wait=20)
+    if b.mcp2:
+        # Past the kernel's wait a call with no tasks capability is held open
+        # by the bridge, and its cancel reaches the task (RUNLOG, Session 1, row 7b).
+        declared, b.caps = b.caps, {}
+        try:
+            _cancel_in_flight(b, wait=0.1)
+        finally:
+            b.caps = declared
+    b.send("notifications/cancelled", {"requestId": 424242}, notif=True)
+    probe = "tools/list" if b.mcp2 else "ping"
+    assert_true("result" in b.call(probe, {}), "an unknown cancelled id is ignored")
+    print("  ✓ notifications/cancelled: the cell stops, no reply, unknown ids ignored")
+
+
+def _cancel_in_flight(b: Bridge, *, wait: float) -> None:
+    """Cancel an `exec` 0.5 s in, with `wait` as its `timeout`: no reply, and the cell's `finally` ran."""
     code = (
         "import asyncio\n"
+        "CANCEL_SEEN = False\n"
         "try:\n"
         "    await asyncio.sleep(30)\n"
         "finally:\n"
         "    CANCEL_SEEN = True\n"
     )
     rid = b.send(
-        "tools/call", {"name": "exec", "arguments": {"code": code, "timeout": 20}}
+        "tools/call", {"name": "exec", "arguments": {"code": code, "timeout": wait}}
     )
     time.sleep(0.5)
-    b.send("notifications/cancelled", {"requestId": 424242}, notif=True)
     b.send("notifications/cancelled", {"requestId": rid, "reason": "test"}, notif=True)
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline:
@@ -343,8 +378,89 @@ def _phase_3_client_cancel(b: Bridge) -> None:
         "True" in content_text(b.exec("print(globals().get('CANCEL_SEEN'))")),
         "the cancelled cell was actually stopped",
     )
-    assert_eq(b.call("ping", {})["result"], {}, "an unknown cancelled id is ignored")
-    print("  ✓ notifications/cancelled: the cell stops, no reply, unknown ids ignored")
+
+
+def phase_3_front(kernel: Kernel) -> None:
+    """The 2026-07-28 front against a live kernel, in every run until it is the only bridge."""
+    b = Bridge(kernel.cwd, mcp2=True)
+    try:
+        _phase_3_discover(b)
+        _phase_3_tasks(b)
+    finally:
+        b.close()
+
+
+def _phase_3_discover(b: Bridge) -> None:
+    """No `initialize`: `server/discover` names the one version, and the lists follow."""
+    refused = b.call("initialize", {"protocolVersion": "2025-06-18"})
+    assert_eq(refused["error"]["code"], -32022, "initialize is refused, not served")
+    assert_eq(refused["error"]["data"], {"supported": ["2026-07-28"]}, "naming ours")
+    stale = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2025-06-18"}}
+    assert_eq(
+        b.call("tools/list", stale)["error"]["code"],
+        -32022,
+        "a request naming another version is refused",
+    )
+    b.send("subscriptions/listen", {"notifications": {"toolsListChanged": True}})
+    ack = b.wait_notification("notifications/subscriptions/acknowledged")["params"]
+    assert_eq(ack["notifications"], {"toolsListChanged": True}, "the kinds asked")
+    found = b.handshake()["result"]
+    assert_eq(found["resultType"], "complete", "server/discover completes")
+    assert_eq(found["supportedVersions"], ["2026-07-28"], "one version")
+    assert_eq(found["capabilities"], core_schemas.SERVER_CAPABILITIES, "capabilities")
+    info = found["_meta"]["io.modelcontextprotocol/serverInfo"]
+    assert_eq(info["name"], "repld", "serverInfo names repld")
+    assert_true("exec" in found["instructions"], "discover carries instructions")
+    assert_true(b.call("resources/list")["result"]["resources"], "resources/list")
+    guide = b.call("resources/read", {"uri": "repld://docs/guide"})["result"]
+    assert_true(guide["contents"][0]["text"], "resources/read serves a doc")
+    assert_eq(b.call("ping")["error"]["code"], -32601, "ping is no method here")
+    print(
+        "  ✓ initialize and a stale version refused; discover, lists and a doc served"
+    )
+
+
+def _phase_3_tasks(b: Bridge) -> None:
+    """`exec` past its wait is a task for a client that declares tasks, and a held call for one that does not."""
+    slow = "import asyncio\nawait asyncio.sleep(0.6)\nprint('front slow')"
+    task = b.exec(slow, timeout=0.1)["result"]
+    assert_eq(task["resultType"], "task", "past its wait the cell is a task")
+    assert_eq(task["status"], "working", "that is working")
+    assert_eq(task["_meta"]["task_id"], task["taskId"], "under the kernel's own id")
+    done = b.wait_task(task["taskId"])
+    assert_eq(done["status"], "completed", "tasks/get reports it completed")
+    assert_true("front slow" in done["result"]["content"][0]["text"], "with output")
+    assert_eq(done["result"]["isError"], False, "and no error")
+    assert_eq(done["createdAt"], task["createdAt"], "createdAt is the kernel's")
+    boom = b.exec("import asyncio\nawait asyncio.sleep(0.4)\n1/0", timeout=0.1)
+    raised = b.wait_task(boom["result"]["taskId"])
+    assert_eq(raised["status"], "completed", "a raise still completes the task")
+    assert_eq(raised["result"]["isError"], True, "as an error result")
+    gone = b.call("tasks/get", {"taskId": "no-such-task"})["result"]
+    assert_eq(gone["status"], "failed", "an id the kernel lacks is a failed task")
+    assert_true("no longer holds" in gone["statusMessage"], "saying so")
+
+    stopped = b.exec("import asyncio\nawait asyncio.sleep(30)", timeout=0.1)["result"]
+    for _ in range(2):  # the client sends it twice (RUNLOG, Session 1, row 8)
+        ack = b.call("tasks/cancel", {"taskId": stopped["taskId"]})["result"]
+        assert_eq(ack["resultType"], "complete", "tasks/cancel is acknowledged")
+    assert_eq(b.wait_task(stopped["taskId"])["status"], "cancelled", "and cancels")
+    assert_eq(
+        b.call("tasks/cancel", {"taskId": "no-such-task"})["result"]["resultType"],
+        "complete",
+        "an unknown id is acknowledged too",
+    )
+    print("  ✓ exec past its wait: a task polled to completed, failed or cancelled")
+
+    declared, b.caps = b.caps, {}
+    try:
+        held = b.exec(slow, timeout=0.1, call_timeout=10)["result"]
+    finally:
+        b.caps = declared
+    assert_eq(held["resultType"], "complete", "no tasks capability: held inline")
+    assert_true("front slow" in held["content"][0]["text"], "until the cell ends")
+    assert_eq(held["_meta"]["done"], True, "and reads as done")
+    print("  ✓ a client with no tasks capability has its call held open")
 
 
 def phase_3_registered_connection(kernel: Kernel) -> None:
@@ -443,22 +559,29 @@ def phase_3_code_mode(kernel: Kernel) -> None:
 
         resp = scripted.exec("import time; time.sleep(0.6)", timeout=0.1)
         task_id = resp["result"]["_meta"]["task_id"]
-        assert_eq(
-            json.loads(content_text(resp)),
-            {"task_id": task_id, "done": False},
-            "code mode: the nudge text parses to the id",
-        )
-        # Claude Code hands a Code Mode script structuredContent as a string.
-        assert_true(
-            "structuredContent" not in resp["result"],
-            "code mode: the nudge carries no structuredContent",
-        )
-        scripted.wait_notification(
-            "notifications/claude/channel",
-            kind="task_done",
-            where=lambda m: m["params"]["meta"].get("task_id") == task_id,
-        )
-        print("  ✓ REPLD_CODE_MODE: JSON values, null, JSON nudge; plain untouched")
+        if scripted.mcp2:
+            # Past the wait the client writes what a script receives, not repld
+            # (RUNLOG, Session 2b, the Code Mode row).
+            assert_eq(resp["result"]["resultType"], "task", "code mode: still a task")
+            scripted.wait_task(task_id)
+        else:
+            # Old framing, gone at the flip: the nudge as JSON text, then the push.
+            assert_eq(
+                json.loads(content_text(resp)),
+                {"task_id": task_id, "done": False},
+                "code mode: the nudge text parses to the id",
+            )
+            # Claude Code hands a Code Mode script structuredContent as a string.
+            assert_true(
+                "structuredContent" not in resp["result"],
+                "code mode: the nudge carries no structuredContent",
+            )
+            scripted.wait_notification(
+                "notifications/claude/channel",
+                kind="task_done",
+                where=lambda m: m["params"]["meta"].get("task_id") == task_id,
+            )
+        print("  ✓ REPLD_CODE_MODE: JSON values and null inline; plain untouched")
 
         get = {"name": "get_task", "arguments": {"task_id": task_id}}
         resp = scripted.call("tools/call", get)

@@ -198,6 +198,10 @@ def main() -> None:
     sub = _SUBCOMMANDS.get(argv[0]) if argv else None
     if sub:
         mod, func, _ = sub
+        # The smoketest's `--mcp2` switch: the 2026-07-28 front, until it
+        # replaces `bridge.py`.
+        if mod == "bridge" and os.environ.get("REPLD_FRONT") == "1":
+            mod = "front"
         handler = getattr(import_module(f".{mod}", __package__), func)
         raise SystemExit(handler(argv[1:]))
 

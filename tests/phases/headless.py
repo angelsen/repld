@@ -31,6 +31,8 @@ from phases.core import _phase_3_jsonrpc_edges
 from repld import core_schemas, paths, state
 from repld.exec_cmd import _call, _connect
 
+CHANNEL = "notifications/claude/channel"
+
 
 def _handshake(b: Bridge) -> dict:
     return b.handshake(timeout=30)
@@ -48,6 +50,57 @@ def _wait_lock(cwd: Path, timeout: float = 20.0) -> dict:
         except OSError, json.JSONDecodeError:
             time.sleep(0.1)
     raise AssertionError(f"no kernel lockfile appeared under {lock_path_for(cwd)}")
+
+
+def _front_cold_start() -> None:
+    """The 2026-07-28 front with no kernel: discovery spawns none, a tool call does, a death is a failed task."""
+    tmp = Path(tempfile.mkdtemp(prefix="repld-front-"))
+    b = Bridge(tmp, mcp2=True)
+    try:
+        found = b.handshake(timeout=30)["result"]
+        assert_true("exec" in found["instructions"], "static instructions served")
+        names = [t["name"] for t in b.call("tools/list")["result"]["tools"]]
+        assert_true("exec" in names and "repld_restart" in names, "static tools/list")
+        b.call("resources/list")
+        b.call("resources/read", {"uri": "repld://docs/guide"})
+        assert_true(not lock_path_for(tmp).exists(), "discovery started no kernel")
+        print(
+            "  ✓ front, cold: discover, lists, a doc and a subscription start no kernel"
+        )
+
+        b.exec("SENTINEL = 1", call_timeout=40)
+        first_pid = _wait_lock(tmp)["pid"]
+        b.wait_notification("notifications/tools/list_changed", timeout=10)
+        b.exec("notify('over the inbox', kind='front_note')")
+        note = b.wait_notification(CHANNEL, kind="front_note", timeout=10)
+        assert_eq(note["params"]["content"], "over the inbox", "notify() on the inbox")
+        print(
+            "  ✓ front, cold: a tool call starts the kernel; list_changed, then a push"
+        )
+
+        code = "import asyncio\nawait asyncio.sleep(30)"
+        task = b.exec(code, timeout=0.2)["result"]
+        held = b.send(
+            "tools/call", {"name": "exec", "arguments": {"code": code, "timeout": 25}}
+        )
+        time.sleep(1.0)
+        os.kill(int(first_pid), signal.SIGKILL)
+        lost = b.wait_notification("", where=lambda m: m.get("id") == held, timeout=15)
+        assert_eq(lost["error"]["code"], -31001, "the request in flight is answered")
+        failed = b.wait_task(task["taskId"])
+        assert_eq(failed["status"], "failed", "a dead kernel's task reads failed")
+        assert_true("gone" in failed["statusMessage"], "saying the kernel is gone")
+        healed = b.exec("print('SENTINEL' in dir())", call_timeout=40)
+        assert_true("False" in content_text(healed), "the next call starts a fresh one")
+        again = b.wait_task(task["taskId"])
+        assert_true("no longer holds" in again["statusMessage"], "the old id: failed")
+        print(
+            "  ✓ front: kernel death is -31001 in flight and a failed task; next call heals"
+        )
+    finally:
+        b.close()
+        stop_kernel_at(tmp)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _autospawn_and_heal(tmp: Path) -> None:
@@ -2344,6 +2397,7 @@ def phase_15_ephemeral_bridge(_kernel: Kernel) -> None:
 def phase_15_headless(_kernel: Kernel) -> None:
     tmp = Path(tempfile.mkdtemp(prefix="repld-headless-"))
     try:
+        _front_cold_start()
         _autospawn_and_heal(tmp)
         _bridge_served_tools(tmp)
         _lazy_discovery_from_cache(tmp)
