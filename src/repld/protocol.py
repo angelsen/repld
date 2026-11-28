@@ -1,8 +1,8 @@
 """MCP JSON-RPC tool schemas + dispatch.
 
-Kernel-side only. `bridge.py` is a stateful proxy: it tracks in-flight ids and
-replays the client's handshake onto a fresh kernel, but it never interprets a
-tool call, so every schema and handler below lives on this side of the socket.
+Kernel-side only. `bridge.py` maps MCP 2026-07-28 onto these methods (a task
+for a slow `exec`, a dialog for a gate) but never interprets a tool call, so
+every schema and handler below lives on this side of the socket.
 """
 
 import asyncio
@@ -22,14 +22,12 @@ import __main__
 from . import ipc
 from .browser_dispatch import BrowserDispatchMixin
 from .core_schemas import (
-    CAPABILITIES,
     CORE_TOOLS,
     DOC_HELP_ATTRS,
     DOC_HELP_TOPICS,
     PEER_CALL_METHOD,
     PEER_INSPECT_METHOD,
     PEER_LIST_METHOD,
-    PROTOCOL_VERSION,
     RESOURCE_TEMPLATES,
     STATIC_RESOURCES,
     check_arguments,
@@ -37,9 +35,6 @@ from .core_schemas import (
 )
 from .core_schemas import (
     error as _error,
-)
-from .core_schemas import (
-    negotiate_version as _negotiate_version,
 )
 from .core_schemas import (
     response as _response,
@@ -866,11 +861,6 @@ class Dispatcher(BrowserDispatchMixin):
         method = req.get("method")
         rid = req.get("id")
         params = req.get("params") or {}
-        if method == "initialize":
-            return self._initialize(rid, params, session)
-        if method == "notifications/initialized":
-            session.set_initialized()
-            return None
         if method == "ping":
             return None if rid is None else _response(rid, {})
         if method == "tools/list":
@@ -918,31 +908,10 @@ class Dispatcher(BrowserDispatchMixin):
                 rid,
                 {"version": self.server_version, "instructions": _build_instructions()},
             )
-        # `peer.py` calls these on a connection of its own that never sends `initialize`.
+        # `peer.py` calls these on a connection of its own.
         if method in (PEER_LIST_METHOD, PEER_INSPECT_METHOD, PEER_CALL_METHOD):
             return self._peer(rid, method, params, session)
         return None
-
-    # ------------------------------------------------------------------
-    # initialize
-    # ------------------------------------------------------------------
-
-    def _initialize(
-        self, rid, params: dict, session: ipc.Session | None = None
-    ) -> dict:
-        """Negotiate the protocol version for a CLI connection; a session registers by `sessions/register`."""
-        return _response(
-            rid,
-            {
-                "protocolVersion": _negotiate_version(params.get("protocolVersion")),
-                "capabilities": CAPABILITIES,
-                "serverInfo": {
-                    "name": "repld",
-                    "version": self.server_version,
-                },
-                "instructions": _build_instructions(),
-            },
-        )
 
     # ------------------------------------------------------------------
     # tools/list, tools/call
@@ -1388,9 +1357,8 @@ class Dispatcher(BrowserDispatchMixin):
     def _sessions_register(self, rid, params: dict, session: ipc.Session) -> dict:
         """Make this connection the home of its bridge's Claude Code session.
 
-        What `initialize` carried as bridge-identity fields, for a bridge whose
-        client sends no `initialize` (MCP 2026-07-28). The bridge keeps the
-        connection; its requests arrive on others.
+        The identity rides here because an MCP 2026-07-28 client sends no
+        `initialize`. The bridge keeps the connection; its requests arrive on others.
         """
         ipc.register_home(
             session,
@@ -1701,16 +1669,15 @@ def tool_listing_state() -> tuple:
 
 
 def build_discovery_cache() -> dict:
-    """Build the initialize/tools/resources triple for `kernel.cache`.
+    """Build the instructions, tools and resources for `kernel.cache`.
 
-    Same composition `_initialize`/`_tools_list`/`_resources_list` produce,
+    Same composition `discover`/`_tools_list`/`_resources_list` produce,
     called once at boot so the bridge can answer MCP discovery methods without
     a live kernel (see `kernel._write_cache`).
     """
     from . import __version__
 
     return {
-        "protocolVersion": PROTOCOL_VERSION,
         "version": __version__,
         "instructions": _build_instructions(),
         "tools": _build_tools(),

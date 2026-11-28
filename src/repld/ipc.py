@@ -1,14 +1,15 @@
 """Unix-socket IPC server (kernel side).
 
-NDJSON wire protocol: one JSON-RPC object per line, \\n-terminated. The socket
-is the session, there is no session id. What sits on the other end is
-`bridge.py`, a stateful proxy rather than a byte-pipe; see its module
-docstring for why it cannot be one.
+NDJSON wire protocol: one JSON-RPC object per line, \\n-terminated. A
+`bridge.py` process holds one connection it registered (`register_home`),
+which is its session, and opens another per request. A CLI or a calling peer
+kernel connects and registers nothing.
 
 Each connection gets a reader thread (parses NDJSON, dispatches via handler)
 and on-demand writes (held under a per-session lock). `broadcast_channel()`
-delivers server-initiated notifications (channel pushes) to all connected
-sessions; `post_to()` targets one.
+delivers channel pushes to every registered connection, `post_to()` to one,
+and `deliver()` to a session id, kept in the outbox while no connection
+carries it.
 
 Scope: this module is the socket layer only. Where state files live is
 `paths.py`; how they are written and validated is `state.py`.
@@ -123,7 +124,7 @@ class Post(enum.Enum):
     `WRITTEN` is the most a push can know: Claude Code never acknowledges one.
     """
 
-    WRITTEN = "written"  # on the wire to the bridge or inbox, or queued only pending `initialized`
+    WRITTEN = "written"  # on the wire to the bridge, or to the inbox socket
     FAILED = "failed"    # connection closed, or the inbox write failed
     QUEUED = "queued"    # owed to its claude_session_id; no connection carries it yet
 
@@ -150,12 +151,6 @@ class Session:
         self.rfile = sock.makefile("r", encoding="utf-8")
         self.wfile = sock.makefile("w", encoding="utf-8")
         self.write_lock = threading.Lock()
-        self.initialized = False
-        # Channel notifications received before the client sends
-        # notifications/initialized are queued here, then flushed when
-        # set_initialized() is called. Replaces the prototype's
-        # threading.Timer(1.0) retry hack.
-        self.pending: list[dict] = []
         self._closed = False
         # Set by `Server.register_home`. None for a connection that never
         # registered, or a bridge run outside Claude Code.
@@ -166,11 +161,11 @@ class Session:
         # Set by `Server.register_home`: the one connection a 2026-07-28 bridge
         # holds, which its per-request connections stand behind.
         self.registered = False
-        # Whether the bridge stamped `core_schemas.BRIDGE_CODE_MODE_KEY`: this
-        # session's `exec` results are shaped for a script, not a reader.
+        # Whether the bridge registered with `code_mode`: this session's
+        # `exec` results are shaped for a script, not a reader.
         self.code_mode = False
         # Set on the first `peer/*` request: a kernel-to-kernel call connection,
-        # one per call, that never sends `initialize`. It is not a session
+        # one per call. It is not a session
         # anything can be pushed to, so `post_channel` refuses and the
         # broadcast/listing paths skip it.
         self.peer = False
@@ -195,28 +190,12 @@ class Session:
     def post_channel(self, msg: dict) -> Post:
         """Send a server-initiated notification; `FAILED` for a closed or peer connection, or a failed write.
 
-        Queued until the session is marked initialized, which reads as
-        `WRITTEN`. Responses to client requests use `write()` directly.
+        Responses to client requests use `write()` directly.
         """
         with self.write_lock:
             if self._closed or self.peer:
                 return Post.FAILED
-            if not self.initialized:
-                self.pending.append(msg)
-                return Post.WRITTEN
             return Post.WRITTEN if self._emit(msg) else Post.FAILED
-
-    def set_initialized(self) -> None:
-        """Flush pre-init push queue and mark this session as ready for channel pushes."""
-        with self.write_lock:
-            if self._closed or self.initialized:
-                return
-            self.initialized = True
-            pending, self.pending = self.pending, []
-            for msg in pending:
-                self._emit(msg)
-                if self._closed:
-                    return
 
     def close(self) -> None:
         """Shut down the socket and release resources under the write lock."""
@@ -226,7 +205,7 @@ class Session:
     def say_goodbye(self) -> None:
         """Mark the coming EOF as a clean shutdown.
 
-        Skips `pending` on purpose: it is addressed to the bridge, never the client.
+        Addressed to the bridge or a calling peer, never the client.
         """
         with self.write_lock:
             if not self._closed:
@@ -424,8 +403,7 @@ class Server:
     ) -> None:
         """Make `session` the home of its bridge process, under `session_id` when it has one.
 
-        The latest registration of an id or of a bridge pid wins. The
-        connection takes pushes at once: it sends no `notifications/initialized`.
+        The latest registration of an id or of a bridge pid wins.
         Whatever is owed to `session_id` (a `defer()` completion whose bridge
         had gone) is delivered here.
         """
@@ -440,7 +418,6 @@ class Server:
                 self._claude_sessions[session_id] = session
             if session.peer_pid is not None:
                 self._homes[session.peer_pid] = session
-        session.set_initialized()
         if session_id is not None:
             self._drain_outbox(session_id, session)
 

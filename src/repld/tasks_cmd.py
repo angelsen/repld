@@ -168,9 +168,7 @@ def _wait(sock_path: Path, rest: list[str], as_json: bool) -> int:
         return 1
     sock, rfile, wfile, _lock = conn
     try:
-        resp = _call(
-            rfile, wfile, "tasks/wait", {"task_id": task_id}, json_mode=as_json
-        )
+        resp = _call(rfile, wfile, "tasks/wait", {"task_id": task_id})
         if resp is None:
             _err("kernel disconnected")
             return 1

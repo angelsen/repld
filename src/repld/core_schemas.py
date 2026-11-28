@@ -16,36 +16,8 @@ before the dict goes on the wire (`wire()`).
 
 # -- Protocol version --------------------------------------------------------
 
-# The MCP revisions repld speaks. Here rather than in `protocol.py` because
-# three parties answer `initialize` and only one can import it: the kernel
-# (`protocol._initialize`), the bridge when no kernel has ever run in this
-# project (`bridge._try_bridge_intercept`), and `repld exec`, which handshakes
-# over the socket itself. Importing `protocol.py` from the other two would drag
-# in browser_dispatch/help/kernel_context/tasks for one string, so the
-# alternative is a hand-synced copy in each, a drift no test can see since
-# every side would still be internally consistent.
-#
-# 2025-06-18 is the ceiling on purpose: 2025-11-25 adds nothing repld negotiates
-# (icons, experimental tasks), and 2026-07-28 removes the
-# `initialize` handshake outright. Adopting it is a bridge rearchitecture,
-# not a version bump. Everything repld uses from 2025-06-18 (tool annotations,
-# structuredContent/outputSchema, resource templates) is additive, which is
-# what makes serving the older revisions from the same code correct.
-PROTOCOL_VERSION = "2025-06-18"
-SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
-
-
-def negotiate_version(requested: object) -> str:
-    """Echo `requested` when we support it, else answer our latest.
-
-    The spec's negotiation rule (lifecycle.mdx): never echo an unknown string
-    back, that would promise a revision nobody implements.
-    """
-    return requested if requested in SUPPORTED_VERSIONS else PROTOCOL_VERSION
-
-
-# The one revision `bridge.py` speaks: no `initialize`, nothing negotiated. A
-# request naming any other is refused, with no fallback to the handshake above.
+# The one MCP revision `bridge.py` speaks: no `initialize`, nothing negotiated.
+# A request naming any other is refused.
 VERSION = "2026-07-28"
 # Prefix of the spec's own `_meta` keys (`protocolVersion`, `clientCapabilities`,
 # `serverInfo`, `subscriptionId`).
@@ -53,28 +25,6 @@ META = "io.modelcontextprotocol/"
 TASKS_EXTENSION = META + "tasks"
 
 
-# -- Bridge identity keys ----------------------------------------------------
-
-# Bridge-identity fields the bridge rides on its `initialize` forward (see
-# bridge._stamp_identity) so the kernel can register the session for
-# notify(session=)/claude_sessions(). Internal wire only, never advertised
-# to the MCP client; `_`-prefixed to signal that alongside the spec's own
-# params.
-BRIDGE_SESSION_ID_KEY = "_claude_session_id"
-BRIDGE_PROJECT_DIR_KEY = "_claude_project_dir"
-# "bg" when the bridge's own CLAUDE_JOB_DIR env var is set (a `claude --bg`
-# worker), else absent. CLAUDE_CODE_SESSION_KIND/CLAUDE_BG_* never reach a
-# spawned MCP server's environment (confirmed live), so CLAUDE_JOB_DIR is the
-# only usable signal for this.
-BRIDGE_SESSION_KIND_KEY = "_claude_session_kind"
-# The bridge's CLAUDE_CODE_MESSAGING_SOCKET: the session's own inbox socket. A
-# `--bg` worker drops channel pushes but accepts a line there, so the kernel
-# delivers `bg` sessions' pushes through it (`ipc.Session._write_inbox`).
-BRIDGE_INBOX_SOCKET_KEY = "_claude_inbox_socket"
-# True when the bridge's own REPLD_CODE_MODE is "1": whoever launched it
-# promises a client whose scripts consume `exec` results (Claude Code's Code
-# Mode). Nothing the client sends at `initialize` tells the two apart.
-BRIDGE_CODE_MODE_KEY = "_repld_code_mode"
 CHANNEL_METHOD = "notifications/claude/channel"
 # Kernel to bridge only: the last frame of a clean shutdown. A socket EOF with
 # no goodbye before it is a crash, and the bridge says so to its own client.
@@ -85,7 +35,7 @@ BRIDGE_GOODBYE_METHOD = "notifications/repld/goodbye"
 
 # Kernel-to-kernel calls (`peer.py` client, `peer_host.py` + protocol.py
 # callee). Bare JSON-RPC methods on the kernel socket, never MCP tools: no
-# client is told they exist, and a peer connection sends no `initialize`.
+# client is told they exist.
 PEER_LIST_METHOD = "peer/list"
 PEER_INSPECT_METHOD = "peer/inspect"
 PEER_CALL_METHOD = "peer/call"
@@ -99,24 +49,6 @@ PEER_ERR_REFUSED = -32011
 
 
 # -- Capabilities ------------------------------------------------------------
-
-# What `initialize` negotiates, from either side of the socket. Shared for the
-# same reason the tool schemas are: the bridge answers `initialize` itself when
-# no kernel has ever run here, so a capability declared only in `protocol.py`
-# would be silently missing from exactly the sessions that start cold, and
-# `build_discovery_cache()` does not carry capabilities, so not even a warm
-# `kernel.cache` could correct for it. Both parties may only use what was
-# negotiated, so a drifted copy disables the feature rather than degrading it:
-# `listChanged` is what lets the bridge invalidate the client's tool list after
-# respawning a kernel.
-CAPABILITIES: dict = {
-    "tools": {"listChanged": True},
-    "resources": {"listChanged": True},
-    "experimental": {
-        "claude/channel": {},
-    },
-}
-
 
 # What `server/discover` declares at 2026-07-28: no channel (it cannot ride
 # that revision), and the tasks extension `exec` answers with.
@@ -134,7 +66,7 @@ def strip_output_schemas(tools: list[dict]) -> list[dict]:
     """Return `tools` with no `outputSchema`, for a session answered in JSON text alone.
 
     A declared `outputSchema` obliges every result to carry `structuredContent`,
-    which a `BRIDGE_CODE_MODE_KEY` session never gets.
+    which a Code Mode session never gets.
     """
     return [{k: v for k, v in t.items() if k != "outputSchema"} for t in tools]
 

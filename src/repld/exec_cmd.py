@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import IO, Any
 
 from .cli_args import wants_help
-from .core_schemas import PROTOCOL_VERSION
 from .ipc import connect_to_kernel
 from .paths import resolve_lock_path
 from .tasks import spill_marker
@@ -37,42 +36,27 @@ def _call(
     wfile: IO[str],
     method: str,
     params: dict[str, Any] | None = None,
-    json_mode: bool = False,
 ) -> dict[str, Any] | None:
-    """Send a request and wait for the matching response.
-
-    Channel notifications arriving while blocked are rendered to stderr.
-    Returns the response dict, or None on disconnect.
-    """
+    """Send a request and wait for the matching response; None on disconnect."""
     rid = _send(wfile, method, params)
     while True:
         data = _recv(rfile)
         if data is None:
             return None
-        if "id" in data and data["id"] == rid:
+        if data.get("id") == rid:
             return data
-        if "method" in data:
-            _handle_notification(data, json_mode)
 
 
-def _send(
-    wfile: IO[str],
-    method: str,
-    params: dict[str, Any] | None = None,
-    *,
-    notif: bool = False,
-) -> int | None:
-    """Write a JSON-RPC message and return the request id, None for a notification."""
+def _send(wfile: IO[str], method: str, params: dict[str, Any] | None = None) -> int:
+    """Write a JSON-RPC request and return its id."""
     global _next_id
-    msg: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+    _next_id += 1
+    msg: dict[str, Any] = {"jsonrpc": "2.0", "id": _next_id, "method": method}
     if params is not None:
         msg["params"] = params
-    if not notif:
-        _next_id += 1
-        msg["id"] = _next_id
     wfile.write(json.dumps(msg) + "\n")
     wfile.flush()
-    return msg.get("id")
+    return _next_id
 
 
 def _recv(rfile: IO[str]) -> dict[str, Any] | None:
@@ -86,27 +70,14 @@ def _recv(rfile: IO[str]) -> dict[str, Any] | None:
     return json.loads(line)
 
 
-def _handle_notification(data: dict[str, Any], json_mode: bool) -> None:
-    """Render a channel notification to stderr."""
-    params = data.get("params", {})
-    if json_mode:
-        json.dump(params, sys.stderr)
-        sys.stderr.write("\n")
-    else:
-        content = params.get("content", "")
-        if content:
-            sys.stderr.write(content + "\n")
-    sys.stderr.flush()
-
-
 def _connect(
     lock_path: Path, *, label: str = "repld exec"
 ) -> tuple[socket.socket, IO[str], IO[str], dict[str, Any]] | None:
-    """Open a handshaken MCP session to the running kernel.
+    """Connect to the running kernel: (sock, rfile, wfile, lock_info), or None with the reason printed.
 
-    Returns (sock, rfile, wfile, lock_info) or None on failure.  `label`
-    names the calling command in error messages; `repld gate` shares this
-    function rather than keeping a second handshake copy.
+    The connection registers nothing, so it is no session and is sent no
+    push. `label` names the calling command in error messages; `repld gate`
+    and `repld tasks` share this function.
     """
     result = connect_to_kernel(lock_path)
     if isinstance(result, str):
@@ -121,25 +92,6 @@ def _connect(
 
     rfile = sock.makefile("r", encoding="utf-8")
     wfile = sock.makefile("w", encoding="utf-8")
-
-    from . import __version__
-
-    resp = _call(
-        rfile,
-        wfile,
-        "initialize",
-        {
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {"name": "repld-exec", "version": __version__},
-        },
-    )
-    if resp is None:
-        print(f"{label}: kernel disconnected during handshake", file=sys.stderr)
-        sock.close()
-        return None
-    _send(wfile, "notifications/initialized", notif=True)
-
     return sock, rfile, wfile, lock
 
 
@@ -212,7 +164,6 @@ def _exec_and_print(
             "name": "exec",
             "arguments": {"code": src, "timeout": 30},
         },
-        json_mode=json_mode,
     )
     if resp is None:
         _err("kernel disconnected")
@@ -271,7 +222,7 @@ def _wait_task(
     named: set[str] = set()
     try:
         while True:
-            resp = _call(rfile, wfile, "tasks/wait", wait, json_mode)
+            resp = _call(rfile, wfile, "tasks/wait", wait)
             gate_id = ((resp or {}).get("result") or {}).get("gate_id")
             if resp is None or "error" in resp or resp["result"]["done"]:
                 break

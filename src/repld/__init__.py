@@ -100,8 +100,7 @@ def __getattr__(name: str) -> object:
     """
     if name == "__version__":
         # `importlib.metadata` is ~24 ms, half the bridge's import; only the
-        # discovery paths (cache check, static fallback) and `initialize`
-        # authors read it, and an attached bridge reads it never.
+        # discovery paths (cache check, static fallback, `serverInfo`) read it.
         import importlib.metadata
 
         version = importlib.metadata.version("repld-tool")
