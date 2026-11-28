@@ -14,6 +14,8 @@ from queue import Empty
 
 from harness import REPO, Bridge, Kernel, assert_eq, assert_true, content_text
 
+CHANNEL = "notifications/claude/channel"
+
 
 def phase_4_push_kind_args(_kernel: Kernel) -> None:
     """Every `push_kind(content, kind)` call site passes them in that order.
@@ -77,30 +79,10 @@ def phase_4(kernel: Kernel) -> None:
         b.handshake()
         print("  ✓ initialize + notifications/initialized")
 
-        # Nudge-and-wait-for-channel
-        resp = b.exec(
-            "import time; time.sleep(0.5); print('slow done')",
-            timeout=0.1,
-            call_timeout=3.0,
-        )
-        meta = resp["result"]["_meta"]
-        assert_eq(meta["done"], False, "nudge meta.done")
-        task_id = meta["task_id"]
-        print(f"  ✓ nudged: task_id={task_id}")
-
-        notif = b.wait_notification(
-            "notifications/claude/channel", kind="task_done", timeout=5.0
-        )
-        params = notif["params"]
-        nmeta = params["meta"]
-        assert_eq(nmeta["kind"], "task_done", "channel meta.kind")
-        assert_eq(nmeta["task_id"], task_id, "channel meta.task_id matches")
-        assert_eq(nmeta["error"], "0", "channel meta.error=0 for success")
-        assert_true(
-            "slow done" in params["content"],
-            f"channel content contains delta (got {params['content']!r})",
-        )
-        print(f"  ✓ channel task_done: {params['content'][:60]!r}...")
+        if b.mcp2:
+            _task_result_no_push(b)
+        else:
+            _task_done_push(b)
 
         # notify() from user code
         resp = b.exec("notify('ping', kind='user', color='blue')", call_timeout=3.0)
@@ -122,24 +104,79 @@ def phase_4(kernel: Kernel) -> None:
         )
         print("  ✓ notify(): a meta key outside letters/digits/underscores raises")
 
-        # Error in nudged exec → error="1" + traceback content
-        resp = b.exec(
-            "import time\ntime.sleep(0.3)\nraise RuntimeError('boom')",
-            timeout=0.1,
-            call_timeout=3.0,
-        )
-        err_task_id = resp["result"]["_meta"]["task_id"]
-        notif = b.wait_notification(
-            "notifications/claude/channel", kind="task_done", timeout=5.0
-        )
-        nmeta = notif["params"]["meta"]
-        assert_eq(nmeta["task_id"], err_task_id, "error channel task_id")
-        assert_eq(nmeta["error"], "1", "channel error=1 on exception")
-        print(
-            f"  ✓ error case: error=1, content mentions RuntimeError={('RuntimeError' in notif['params']['content'])}"
-        )
     finally:
         b.close()
+
+
+def _task_result_no_push(b: Bridge) -> None:
+    """A cell past its wait is the client's task: its result is polled, and no `task_done` push follows."""
+    task = b.exec("import time; time.sleep(0.5); print('slow done')", timeout=0.1)[
+        "result"
+    ]
+    assert_eq(task["resultType"], "task", "past its wait the cell is a task")
+    done = b.wait_task(task["taskId"])
+    assert_eq(done["status"], "completed", "tasks/get reports it completed")
+    assert_true("slow done" in done["result"]["content"][0]["text"], "with the output")
+    boom = b.exec(
+        "import time\ntime.sleep(0.3)\nraise RuntimeError('boom')", timeout=0.1
+    )["result"]
+    raised = b.wait_task(boom["taskId"])
+    assert_true(
+        raised["result"]["isError"]
+        and "RuntimeError" in raised["result"]["content"][0]["text"],
+        "a raise is the task's error result",
+    )
+    try:
+        extra = b.wait_notification(CHANNEL, kind="task_done", timeout=1.5)
+        raise AssertionError(f"a polled task was pushed as well: {extra}")
+    except TimeoutError:
+        pass
+    print("  ✓ exec past its wait: polled to its result, and no task_done push")
+
+
+def _task_done_push(b: Bridge) -> None:
+    """Old framing, gone at the flip: a nudged cell's completion arrives as a `task_done` push."""
+    # Nudge-and-wait-for-channel
+    resp = b.exec(
+        "import time; time.sleep(0.5); print('slow done')",
+        timeout=0.1,
+        call_timeout=3.0,
+    )
+    meta = resp["result"]["_meta"]
+    assert_eq(meta["done"], False, "nudge meta.done")
+    task_id = meta["task_id"]
+    print(f"  ✓ nudged: task_id={task_id}")
+
+    notif = b.wait_notification(
+        "notifications/claude/channel", kind="task_done", timeout=5.0
+    )
+    params = notif["params"]
+    nmeta = params["meta"]
+    assert_eq(nmeta["kind"], "task_done", "channel meta.kind")
+    assert_eq(nmeta["task_id"], task_id, "channel meta.task_id matches")
+    assert_eq(nmeta["error"], "0", "channel meta.error=0 for success")
+    assert_true(
+        "slow done" in params["content"],
+        f"channel content contains delta (got {params['content']!r})",
+    )
+    print(f"  ✓ channel task_done: {params['content'][:60]!r}...")
+
+    # Error in nudged exec → error="1" + traceback content
+    resp = b.exec(
+        "import time\ntime.sleep(0.3)\nraise RuntimeError('boom')",
+        timeout=0.1,
+        call_timeout=3.0,
+    )
+    err_task_id = resp["result"]["_meta"]["task_id"]
+    notif = b.wait_notification(
+        "notifications/claude/channel", kind="task_done", timeout=5.0
+    )
+    nmeta = notif["params"]["meta"]
+    assert_eq(nmeta["task_id"], err_task_id, "error channel task_id")
+    assert_eq(nmeta["error"], "1", "channel error=1 on exception")
+    print(
+        f"  ✓ error case: error=1, content mentions RuntimeError={('RuntimeError' in notif['params']['content'])}"
+    )
 
 
 def phase_4b_pregate(kernel: Kernel) -> None:
@@ -381,7 +418,9 @@ def phase_4f_meta_augmenter(kernel: Kernel) -> None:
 
         b.exec(
             "from repld import channel\n"
-            "channel.set_meta_augmenter(lambda: {'roster': 'sess-A:busy'})",
+            # Not `roster`: an inbox frame leaves that one key out of its text
+            # (`ipc.Session._write_inbox`), so it would not show under 2026-07-28.
+            "channel.set_meta_augmenter(lambda: {'board': 'sess-A:busy'})",
             call_timeout=3.0,
         )
         b.exec("notify('ping', kind='user')", call_timeout=3.0)
@@ -389,7 +428,7 @@ def phase_4f_meta_augmenter(kernel: Kernel) -> None:
             "notifications/claude/channel", kind="user", timeout=3.0
         )
         assert_eq(
-            notif["params"]["meta"]["roster"], "sess-A:busy", "augmenter's key merged"
+            notif["params"]["meta"]["board"], "sess-A:busy", "augmenter's key merged"
         )
         print("  ✓ set_meta_augmenter: augmented key present on an unrelated push")
 
@@ -434,7 +473,7 @@ def phase_4f_meta_augmenter(kernel: Kernel) -> None:
             "notifications/claude/channel", kind="after-clear", timeout=3.0
         )
         assert_true(
-            "roster" not in notif["params"]["meta"],
+            "board" not in notif["params"]["meta"],
             f"cleared augmenter stops merging (got {notif['params']['meta']!r})",
         )
         print("  ✓ set_meta_augmenter(None) clears it")
