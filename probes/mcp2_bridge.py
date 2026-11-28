@@ -412,7 +412,8 @@ def tools_call(params: dict, call: Call) -> dict | None:
     if "requestState" in params:
         # The retry of a request answered `input_required`: the cell is already running.
         state = json.loads(base64.urlsafe_b64decode(params["requestState"]))
-        call.task_id = state["task_id"]
+        task_id: str = state["task_id"]
+        call.task_id = task_id
         left = answer_gates(params.get("inputResponses") or {})
         if left:
             return build_text_result(
@@ -420,7 +421,7 @@ def tools_call(params: dict, call: Call) -> dict | None:
                 f"{', '.join(left)}, and this client asked nobody. Answer it with "
                 f"`repld gate answer <gate_id> <value>`]"
             )
-        return wait_inline(params, call, started)
+        return wait_inline(params, call, task_id, started)
     wait = float(args.get("timeout", INLINE_S))
     exec_args = {"code": args["code"], "timeout": wait}
     result = kernel("tools/call", {"name": "exec", "arguments": exec_args}, call)
@@ -428,21 +429,26 @@ def tools_call(params: dict, call: Call) -> dict | None:
     meta: dict = result.get("_meta") or {"done": True}
     if meta["done"]:
         return complete(content=result["content"], isError=bool(result.get("isError")))
-    call.task_id = meta["task_id"]
+    task_id = meta["task_id"]
+    call.task_id = task_id
     if has_tasks_cap(params):
         return {
             "resultType": "task",
-            **build_task(call.task_id, "working", f"running past {wait:g}s"),
+            **build_task(task_id, "working", f"running past {wait:g}s"),
         }
-    return wait_inline(params, call, started)
+    return wait_inline(params, call, task_id, started)
 
 
-def wait_inline(params: dict, call: Call, started: float) -> dict | None:
+def wait_inline(params: dict, call: Call, task_id: str, started: float) -> dict | None:
     """Hold a request with no tasks capability open until the cell ends or asks a human."""
     while True:
-        snap = snapshot(call.task_id)
+        snap = snapshot(task_id)
         if call.cancelled:
             return None  # a cancelled request gets no response, finished or not
+        if snap is None:
+            return build_text_result(
+                f"[the kernel no longer holds task {task_id}]", True
+            )
         if snap["done"]:
             waited = time.monotonic() - started
             tail = f"[inline after {waited:.1f}s: this client takes no tasks]"
@@ -451,7 +457,7 @@ def wait_inline(params: dict, call: Call, started: float) -> dict | None:
             )
         gates = open_gates() if "elicitation" in parse_client_caps(params) else []
         if gates:
-            state = json.dumps({"task_id": call.task_id}).encode()
+            state = json.dumps({"task_id": task_id}).encode()
             return {
                 "resultType": "input_required",
                 "_meta": {META + "serverInfo": SERVER_INFO},
@@ -475,14 +481,15 @@ def cancel_call(params: dict) -> None:
             kernel("requests/cancel", {"request_id": call.kernel_rid})
         finally:
             try:
-                call.abort()
+                if call.abort is not None:
+                    call.abort()
             except OSError, TypeError:
                 pass  # the request ended on its own first
 
 
 def tasks_get(params: dict) -> dict:
     """A kernel task's state as a Task; an open gate makes it `input_required`."""
-    task_id = params.get("taskId")
+    task_id: str = params["taskId"]
     try:
         snap = snapshot(task_id)
     except KernelGone as e:

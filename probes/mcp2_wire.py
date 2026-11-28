@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import IO, cast
 
 P = "io.modelcontextprotocol/"
 TASKS = P + "tasks"
@@ -36,6 +37,9 @@ class Bridge:
             text=True,
             env={**os.environ, **env},
         )
+        # Both are pipes, since Popen was given PIPE for each.
+        self.stdin = cast(IO[str], self.p.stdin)
+        self.stdout = cast(IO[str], self.p.stdout)
         self.n = 0
 
     def send(
@@ -52,12 +56,12 @@ class Bridge:
             P + "clientInfo": {"name": "wire", "version": "0"},
             P + "clientCapabilities": TASK_CAPS if caps is None else caps,
         }
-        req = {"jsonrpc": "2.0", "method": method}
+        req: dict[str, object] = {"jsonrpc": "2.0", "method": method}
         if not notification:
             req["id"] = self.n
         req["params"] = {**(params or {}), "_meta": meta}
-        self.p.stdin.write(json.dumps(req) + "\n")
-        self.p.stdin.flush()
+        self.stdin.write(json.dumps(req) + "\n")
+        self.stdin.flush()
         return self.n
 
     def call(
@@ -74,7 +78,7 @@ class Bridge:
         start = time.monotonic()
         rid = self.send(method, params, caps)
         while True:
-            msg = json.loads(self.p.stdout.readline())
+            msg = json.loads(self.stdout.readline())
             if msg.get("id") == rid:
                 out = msg.get("result") or {"error": msg["error"]}
                 out.pop("_meta", None)
@@ -99,6 +103,7 @@ class Bridge:
     def until(self, task_id: str, *statuses: str, limit: float = 20) -> dict:
         """Poll `tasks/get` until one of `statuses`, an error, or `limit` seconds."""
         end = time.monotonic() + limit
+        out: dict = {}
         while time.monotonic() < end:
             out = self.get(task_id, show=False)
             if out.get("status") in statuses or "error" in out:
@@ -109,7 +114,7 @@ class Bridge:
 
     def close(self) -> None:
         """Close stdin and wait for the bridge to exit."""
-        self.p.stdin.close()
+        self.stdin.close()
         self.p.wait(timeout=10)
 
 
@@ -256,7 +261,7 @@ def row_notask_gate() -> None:
         params = {"name": "exec", "arguments": args}
         out = b.call("tools/call", params, caps=caps)
         gate_id = next(iter(out["inputRequests"]))
-        response = {"action": action}
+        response: dict[str, object] = {"action": action}
         if action == "accept":
             response["content"] = {"answer": True}
         retry = {**params, "inputResponses": {gate_id: response}}
@@ -284,7 +289,7 @@ def row_client_cancel() -> None:
             "tools/call", {"name": "exec", "arguments": {"code": f"SEEN_{timeout}"}}
         )
         while True:
-            msg = json.loads(b.p.stdout.readline())
+            msg = json.loads(b.stdout.readline())
             if msg.get("id") == rid:
                 raise SystemExit(
                     f"  cancelled {label}: request {rid} was still answered: {msg}"
@@ -324,7 +329,7 @@ def row_shared() -> None:
         time.sleep(0.2)
         get = b.send("tasks/get", {"taskId": t["taskId"]})
         for _ in range(2):
-            msg = json.loads(b.p.stdout.readline())
+            msg = json.loads(b.stdout.readline())
             what = "tasks/get" if msg["id"] == get else "inline exec"
             print(
                 f"  shared={shared}: {what} answered at {time.monotonic() - start:.2f}s"
