@@ -1944,7 +1944,8 @@ exec(code, timeout=2.0)
   A client with no tasks (`claude -p`) has its call held open until the cell
   ends, whatever timeout said. An exec cell sends no completion push.
   timeout is only how long to wait inline; leave it out unless you want a
-  longer inline wait. A cell that asks a human (ask/confirm/choose/form)
+  longer inline wait. A client with tasks waits 110 s at most, then gets
+  the task: Claude Code takes a call from the model after 120 s anyway. A cell that asks a human (ask/confirm/choose/form)
   hands over at once: the human gets a dialog on that task.
   The result is text; a value is its Python repr, so print(json.dumps(x))
   for a caller that parses it. The task id the client names is the kernel's:

@@ -230,7 +230,7 @@ def _banner(
     lines = [
         f"\033[90m[repld] pid={os.getpid()}  socket={socket_path}",
         (
-            f"  watchdog:  loop_blocked channel push if cell holds the loop > "
+            f"  watchdog:  loop_blocked push if cell holds the loop > "
             f"{watchdog_threshold}s (REPLD_LOOP_BLOCK_THRESHOLD)"
         ),
         (
@@ -251,7 +251,7 @@ def _banner(
         )
     lines += [
         "  register:  claude mcp add repld -- repld bridge",
-        "  launch:    claude --dangerously-load-development-channels server:repld",
+        "  launch:    claude",
         "  human:     repld exec   # interactive REPL (state shared with agent)",
         "  observe:   repld log -f | repld status | repld dashboard\033[0m",
     ]

@@ -371,6 +371,22 @@ def _phase_3_tasks(b: Bridge) -> None:
     assert_eq(held["_meta"]["done"], True, "and reads as done")
     print("  ✓ a client with no tasks capability has its call held open")
 
+    # A silent call is aborted by the client past its idle window (RUNLOG, break 25).
+    call = {"name": "exec", "arguments": {"code": "import time; time.sleep(11)"}}
+    call["_meta"] = {"progressToken": "tok-ae44"}
+    declared, b.caps = b.caps, {}
+    try:
+        held = b.call("tools/call", call, timeout=20)["result"]
+    finally:
+        b.caps = declared
+    assert_eq(held["_meta"]["done"], True, "the 11 s cell was held to its end")
+    progress = b.wait_notification(
+        "notifications/progress",
+        where=lambda m: m["params"]["progressToken"] == "tok-ae44",
+    )
+    assert_eq(progress["params"]["progress"], 1, "progress went out while it was held")
+    print("  ✓ a held call sends progress on its token while the cell runs")
+
 
 def phase_3_registered_connection(kernel: Kernel) -> None:
     """A connection that sent `sessions/register` is the session of its process's other connections."""

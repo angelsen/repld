@@ -67,6 +67,14 @@ KERNEL_GONE = -31001
 UNSUPPORTED_VERSION = -32022
 
 POLL_INTERVAL_MS = 1000
+# How often an `exec` call still unanswered tells the client it is alive.
+# Claude Code aborts a call that sent no response or progress for its idle
+# window, 30 s at the shortest setting (RUNLOG, break 25).
+PROGRESS_EVERY_S = 10.0
+# The longest a tasks-capable call waits inline. Claude Code moves a call
+# still unanswered after 120 s to a background call of its own, which does not
+# survive the session where an MCP task does (RUNLOG, break 26).
+INLINE_MAX_S = 110.0
 # How long `get_task` can still report on a finished task (`tasks._EVICT_AGE`).
 TASK_TTL_MS = 3_600_000
 
@@ -344,7 +352,7 @@ class Bridge:
             found = self._kernel("requests/cancel", {"request_id": kernel_rid})
             if found["cancelled"]:
                 return True
-            if call.task_id is not None or call.ended:
+            if call.task_id is not None or call.done.is_set():
                 return False
             time.sleep(0.05)
         return False
@@ -483,6 +491,7 @@ class Bridge:
             return self._complete(self._kernel("tools/call", forwarded, spawn=True))
         with self._state_lock:
             call = self._calls[rid]
+        self._start_progress(params, call)
         try:
             result = self._exec(params, call)
         except _KernelGone:
@@ -490,11 +499,31 @@ class Bridge:
                 raise
             result = None
         finally:
-            call.ended = True
+            call.done.set()
             with self._state_lock:
                 del self._calls[rid]
         # A cancelled request is owed no response, finished or not.
         return None if call.cancelled else result
+
+    def _start_progress(self, params: dict, call: _Call) -> None:
+        """Send `notifications/progress` on the call's token until the call ends.
+
+        A call held open (a long `timeout`, or a client with no tasks) is
+        silent for as long as its cell runs, and the client aborts a silent
+        call past its idle window, leaving the cell running (RUNLOG, break 25).
+        """
+        token = (params.get("_meta") or {}).get("progressToken")
+        if token is None:
+            return
+
+        def tick() -> None:
+            for count in itertools.count(1):
+                if call.done.wait(PROGRESS_EVERY_S):
+                    return
+                progress = {"progressToken": token, "progress": count}
+                self._to_client(_notification("notifications/progress", progress))
+
+        threading.Thread(target=tick, daemon=True, name="repld-bridge-progress").start()
 
     def _bridge_tool(self, name: str, args: dict) -> dict:
         """Run a tool this process serves itself, before any kernel is looked for."""
@@ -514,12 +543,14 @@ class Bridge:
 
         Decided per request from the capabilities it declares. `timeout` is
         the caller's inline wait and nothing else: a client with no tasks
-        capability is held until the cell ends whatever it said, and a gate
-        ends the wait at once.
+        capability is held until the cell ends whatever it said, a gate ends
+        the wait at once, and a tasks-capable call waits `INLINE_MAX_S` at most.
         """
         if "requestState" in params:
             return self._resume_exec(params, call)
         forwarded = {"name": "exec", "arguments": params.get("arguments") or {}}
+        if _has_tasks(params):
+            forwarded["arguments"] = _clamp_timeout(forwarded["arguments"])
         result = self._kernel("tools/call", forwarded, spawn=True, call=call)
         meta = result.get("_meta") or {}
         if meta.get("done") is not False:
@@ -890,7 +921,7 @@ class _Call:
         self.kernel_rid: str | None = None
         self.task_id: str | None = None
         self.sock: socket.socket | None = None
-        self.ended = False
+        self.done = threading.Event()
 
 
 class _RpcError(Exception):
@@ -986,6 +1017,13 @@ def _client_caps(params: dict) -> dict:
 def _has_tasks(params: dict) -> bool:
     """Whether this request declares the tasks extension."""
     return TASKS_EXTENSION in (_client_caps(params).get("extensions") or {})
+
+
+def _clamp_timeout(args: object) -> object:
+    """`exec` arguments with `timeout` held to `INLINE_MAX_S`; anything malformed is left for the kernel to refuse."""
+    if not isinstance(args, dict) or not isinstance(args.get("timeout"), int | float):
+        return args
+    return {**args, "timeout": min(args["timeout"], INLINE_MAX_S)}
 
 
 def _build_text(text: str, *, is_error: bool = False) -> dict:

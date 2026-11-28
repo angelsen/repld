@@ -104,7 +104,7 @@ down)
   dir=$(dirname "$(sock)")
   repld stop || true
   rm -rf "$dir"
-  rmdir "$TMUX_TMPDIR/tmux-$(id -u)" "$TMUX_TMPDIR" 2>/dev/null || true
+  rm -rf "$TMUX_TMPDIR"
   ;;
 *) sed -n 2,20p "$0" ;;
 esac

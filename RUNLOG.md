@@ -1289,3 +1289,86 @@ task's result (break 24), and one setting in the owner's `claude` wrapper next t
 `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` did the same for an 8 s cell and reaches every MCP
 call, so it is the wider knob). `help.py`'s `exec` topic and the tool text say so. Not
 built, because no row asked for it: the handle shape, `get_task(wait=)`, a clamp.
+
+### Commits 9 and 10: docs, phase 20, the live check
+
+Commit 9 rewrote `CLAUDE.md`, the archive entries under the same headings, the phase list,
+`help.py`'s instructions, `exec` and `gates` topics and `GUIDE`, the two core tool texts,
+README, the site's start and reference pages, `docs/ARCHITECTURE.md` and the changelog. Not
+touched, and still saying "channel" where they mean a push: the browser docs in `help.py`
+and the site's marketing pages (sessions 5 and 7).
+
+Phase 20 was rewritten for the new route and run once, green (three `-p` and `--bg`
+sessions of its own, Haiku): a `-p` call past the wait is held and answered with the cell's
+output; a `-p` gate comes back as text naming it and the CLI answers it; a `--bg` worker's
+`defer()` completion on its inbox wakes it, shown by the cell it then runs
+(`tests/phases/live_claude.py`).
+
+**The live check**, against the real bridge of this worktree (`probes/live.sh`), a scratch
+kernel with its own config home, an isolated tmux server. One interactive session (`lv`)
+and two `claude -p` (`pidle`, `pidle2`); log `probes/logs/live-check.jsonl`.
+
+| row | result | how |
+| --- | --- | --- |
+| 1: started with no kernel and no cache | the model quoted "No kernel is running for this" and "repld://docs/peers before calling another project's kernel." as the first and last words; `repld status` then read `no kernel running` | ran: live, `lv` |
+| 2: `1+1`, then an 8 s cell | `2` inline (this call spawned the kernel). The 8 s call returned the client's "started server-side task fd0784a0ba4f ... moved to the background" text, and the idle session was woken once with `MCP task fd0784a0ba4f (repld/exec) completed` and `'slow-ae44'`; no second frame | ran: live, `lv` |
+| 3: `confirm()` with Accept, `ask()` with Decline | the dialog `MCP server "repld" requests your input` on each. Accept: `tasks/update` with `{"answer": true}`, the cell printed `True`. Decline: `tasks/update` with `action: decline`, the task `failed` and the model read `repld.gates.GateDeclined` | ran: live, `lv` |
+| 4: `defer()` of a 5 s coroutine, then idle | one turn started by "Another Claude session sent a message: [repld push kind="task_done" ... label="probe"]" with `'deferred-ae44'`; exactly one | ran: live, `lv` |
+| 5: the kernel killed (`kill -9`) 14 s into a 40 s task | the session was woken with `MCP task ... failed`, the model read "the repld kernel that ran this task is gone"; the next `exec` (`1+2`) answered `3` from a fresh kernel | ran: live, `lv` |
+| 6: a cell with `timeout` 60, Escape after 11 s | one `notifications/cancelled` for the request; the cell's `finally` ran (read back with `repld exec`) | ran: live, `lv` |
+| 7: a gist file with two tools added mid-session, a resource read, `get_task` | both `list_changed` arrived; `probe_echo` returned its dict; `probe_pic` (a `repld.Image` and a caption) was seen as a red image with its caption; `repld://docs/guide` was read (first line quoted); `get_task` on a `defer()` task returned the snapshot, and on an id from the killed kernel the "unknown task_id" error that names the kernel | ran: live, `lv` |
+| 8: an interactive `exec` with `timeout` 150 and a 135 s cell | break 26 below; after the fix the call became a task at 110 s and the session was woken with `MCP task fde85e088935 (repld/exec) completed` | ran: live, `lv`, once before and once after |
+| 9: `claude -p`, a 45 s cell, `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT=20000` | break 25 below; after the fix the call returned `idle-ae44` at 45 s, with four `notifications/progress` on the way | ran: `pidle` before, `pidle2` after |
+| a `-p` cell held inline, and a `-p` gate as text | phase 20's two `-p` cases | ran: phase 20 |
+
+25. **A held call is aborted by the client when it is silent past the idle window, and the
+    cell runs on.** `claude -p` with `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT=20000` and a 45 s
+    cell: the call failed at 30 s with `MCP server "repld" tool "exec" sent no response or
+    progress for 30s; aborting`, no `notifications/cancelled` was written, and the cell was
+    still running. (The window read 30 s though 20000 was set; the default is 30 minutes,
+    docs.) The bridge now sends `notifications/progress` on the call's `progressToken` every
+    10 s while an `exec` call is unanswered (`src/repld/bridge.py:/def _start_progress/`),
+    for a held call and a long inline wait alike. ran: `pidle`, then `pidle2` with the fix;
+    phase 3 case (`tests/phases/core.py:/a held call sends progress/`).
+26. **Claude Code takes an interactive call still unanswered after 120 s.** `exec` with
+    `timeout` 150 and a 135 s cell: the model reported "the call ran inline for 120 seconds",
+    the client moved it to a background call of its own (`MCP task k2r5t7nst`, a client id,
+    not the kernel's) and delivered the result from there at 135 s. That background call
+    does not survive the session (docs), where an MCP task does. The owner's decision for
+    this case was a clamp: a tasks-capable call now waits `INLINE_MAX_S` (110 s) inline at
+    most and then becomes a task under the kernel's id
+    (`src/repld/bridge.py:/INLINE_MAX_S/`). A client with no tasks is still held to the end.
+    ran: live, `lv`, before and after; no suite case (it would hold a phase for 110 s).
+    The first cut of the clamp read `arguments` as a dict and turned a non-object
+    `arguments` into `-32603`, where the kernel answers `-32602`; phase 3 caught it on the
+    full run (`tests/phases/core.py:/non-object arguments are -32602/`), and the clamp now
+    leaves anything malformed for the kernel to refuse.
+
+Seen on the way, not breaks:
+
+- `/mcp` showed the session's `repld` server with "Config location: ~/.claude.json
+  [project: .../repld]" although the server running was the `--mcp-config` one (the only
+  `tap.py` process, and the kernel's cwd was the scratch project): the label follows the
+  name. The session also loaded the owner's `easel` plugin server despite
+  `--strict-mcp-config`, and the scratch kernel read `~/.repld/gists` (53 tools), since
+  both follow `HOME`.
+- The owner's Stop hook (`supervise/.../open-items-need-a-home.py`) ran in the probe
+  sessions and made the model add a line after two answers. It changed no row.
+- A `task_done` push for a short value still ends with `[full output: <path>]`: the marker
+  is written whenever the task spilled, and every task with output spills. Not new.
+
+### Left behind
+
+Nothing running: the scratch kernel, its runtime directory, the isolated tmux server and
+its socket directory, `.live.local/` and phase 20's runtime directory are gone. Six probe
+transcripts remain under `~/.claude/projects/` (`r0a`, `r0b`, `lv`, `pidle`, `pidle2` and
+phase 20's sessions are `--no-session-persistence` or stopped `--bg` jobs). The scratch
+kernel never wrote under `$XDG_STATE_HOME`: the durable cache writers were already gone.
+`$XDG_RUNTIME_DIR/repld/projects/` holds about a hundred `proj-main-*` directories of dead
+suite kernels (phase 15's worktree case, from these and earlier runs); any kernel's boot
+sweep reclaims them, and they were not removed by hand.
+
+`basedpyright` is clean for `src/` and `tests/`. `probes/` keeps its 23 errors from
+session 1 (`mcp2_bridge.py`, `mcp2_wire.py`, optional members); the three probe files added
+here add none. They were not fixed: the two spike files are evidence for rows already
+recorded, and the real bridge replaced them.

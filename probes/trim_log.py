@@ -30,8 +30,23 @@ def clip(value: object) -> object:
 
 
 print(json.dumps({"note": sys.argv[1]}))
-for path in sys.argv[2:]:
-    rows = [json.loads(line) for line in open(path)]
+def split_runs(rows: list[dict]) -> list[list[dict]]:
+    """`rows` cut where a request id repeats: a reconnected server starts its ids over."""
+    runs: list[list[dict]] = [[]]
+    seen: set[object] = set()
+    for row in rows:
+        msg = row["msg"]
+        if row["dir"] == "in" and isinstance(msg, dict) and "id" in msg:
+            if msg["id"] in seen:
+                runs.append([])
+                seen = set()
+            seen.add(msg["id"])
+        runs[-1].append(row)
+    return runs
+
+
+def keep(rows: list[dict], session: str) -> None:
+    """Print the rows of one server run that a RUNLOG row would cite."""
     methods = {
         r["msg"]["id"]: r["msg"].get("method")
         for r in rows
@@ -58,5 +73,11 @@ for path in sys.argv[2:]:
             if seen_meta:
                 params.pop("_meta")
             seen_meta = seen_meta or msg.get("method") == "tools/call"
-        row = {**r, "msg": clip(msg), "session": path.rsplit("/", 1)[-1][:-6]}
+        row = {**r, "msg": clip(msg), "session": session}
         print(PATH.sub("<path>", json.dumps(row)))
+
+
+for path in sys.argv[2:]:
+    rows = [json.loads(line) for line in open(path)]
+    for run in split_runs(rows):
+        keep(run, path.rsplit("/", 1)[-1][:-6])
