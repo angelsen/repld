@@ -1,5 +1,7 @@
 """Phase 7: defer() — fire-and-forget with channel push on completion."""
 
+import time
+
 from harness import Bridge, Kernel, assert_eq, assert_true, content_text
 
 
@@ -14,6 +16,37 @@ def phase_7_defer(kernel: Kernel) -> None:
         _return_value(b)
     finally:
         b.close()
+    _completion_owed_to_the_session(kernel)
+
+
+def _completion_owed_to_the_session(kernel: Kernel) -> None:
+    """A completion whose bridge went away reaches the next bridge that registers its session id (RUNLOG, break 16)."""
+    env: dict[str, str | None] = {"CLAUDE_CODE_SESSION_ID": "sess-owed"}
+    first = Bridge(kernel.cwd, env=env)
+    try:
+        first.handshake()
+        _defer(
+            first,
+            "import asyncio\n"
+            "async def _late():\n"
+            "    await asyncio.sleep(1.5)\n"
+            "    return 'owed value'\n"
+            "print('task_id=' + defer(_late(), 'owed'))",
+            "owed",
+        )
+    finally:
+        first.close()
+    time.sleep(2.5)
+    second = Bridge(kernel.cwd, env=env)
+    try:
+        second.handshake()
+        assert_true(
+            "owed value" in _done(second, "owed")["content"],
+            "the completion waited for its session id to register again",
+        )
+    finally:
+        second.close()
+    print("  ✓ defer(): a completion with no connection is owed to its session id")
 
 
 def _done(b: Bridge, label: str) -> dict:

@@ -46,7 +46,7 @@ from . import (
     state,
     tasks,
 )
-from .channel import push_channel
+from .channel import push_channel, push_owed
 from .channel import push_kind as _push
 from .events import CellDone, CellStart
 from .paths import default_socket_path, lock_for
@@ -727,11 +727,18 @@ def _maybe_push_done(task_id: str) -> None:
     }
     if label:
         meta_dict["label"] = label
-    push_channel("\n".join(parts), meta_dict, session=task.get("origin"))
+    origin = task.get("origin")
+    if origin is None:
+        push_channel("\n".join(parts), meta_dict)
+        return
+    # Owed to the origin's session id for as long as `get_task` can report on
+    # the task: a bridge that went away and registers the id again still gets
+    # it (RUNLOG, break 16).
+    push_owed("\n".join(parts), meta_dict, session=origin, owed_s=tasks._EVICT_AGE)
 
 
 def _finalize_cell(task_id: str, task: dict, t_start: float) -> None:
-    """Emit CellDone, finalize the task registry entry, and push if nudged."""
+    """Emit CellDone, finalize the task registry entry, and push a `defer()` task's completion."""
     elapsed = (time.monotonic() - t_start) * 1000
     events.emit(CellDone(task_id, elapsed, task.get("exception")))
     tasks.finalize(task_id)

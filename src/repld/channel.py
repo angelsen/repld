@@ -64,8 +64,8 @@ def push_channel(
     targets the one that asked for the work. If that session has since
     disconnected the push is *dropped*, never downgraded to a broadcast:
     leaking one session's output into every other one is worse than silence,
-    and the local event still reaches `repld log`. A task result goes through
-    `push_owed` instead, which waits for the id to come back.
+    and the local event still reaches `repld log`. A `defer()` completion goes
+    through `push_owed` instead, which waits for the id to come back.
 
     `exclude` only applies to the broadcast path (`session=None`): skip one
     session (the caller's own) that already has this update some other way

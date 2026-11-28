@@ -398,6 +398,23 @@ def _input_required(kernel: Kernel) -> None:
         assert_eq(answered["resultType"], "complete", "the retry holds to the end")
         assert_eq(answered["content"][0]["text"].strip(), "True", "with the value")
 
+        # Another surface answers while the dialog is open: the late reply is
+        # dropped and the call still ends with the cell's result (RUNLOG, break 18).
+        asked = b.call("tools/call", call, timeout=15)["result"]
+        (gate_id,) = asked["inputRequests"]
+        _gate_cli(kernel, "answer", gate_id, "n")
+        late = {
+            **call,
+            "requestState": asked["requestState"],
+            "inputResponses": {
+                gate_id: {"action": "accept", "content": {"answer": True}}
+            },
+        }
+        answered = b.call("tools/call", late, timeout=15)["result"]
+        assert_eq(
+            answered["content"][0]["text"].strip(), "False", "the first answer stands"
+        )
+
         asked = b.call("tools/call", call, timeout=15)["result"]
         (gate_id,) = asked["inputRequests"]
         retry = {

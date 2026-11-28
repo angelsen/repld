@@ -135,6 +135,9 @@ class Bridge:
             "code_mode": os.environ.get("REPLD_CODE_MODE") == "1",
         }
         self._home: socket.socket | None = None
+        self._home_pid: int | None = None
+        # Kernel pids that refused `sessions/register`: started by an older repld.
+        self._unregistrable: set[int | None] = set()
         self._home_lock = threading.Lock()
         self._spawn_lock = threading.Lock()
         self._stdout_lock = threading.Lock()
@@ -315,18 +318,35 @@ class Bridge:
             if self._subscription is not None and self._subscription[0] == request_id:
                 self._subscription = None
             call = self._calls.get(request_id)
-        if call is None:
-            return
-        call.cancelled = True
+            if call is None:
+                return
+            call.cancelled = True
+            task_id, kernel_rid = call.task_id, call.kernel_rid
         with contextlib.suppress(_KernelGone, _RpcError):
-            if call.task_id is not None:
-                self._kernel("tasks/cancel", {"task_id": call.task_id})
-            elif call.kernel_rid is not None:
-                self._kernel("requests/cancel", {"request_id": call.kernel_rid})
+            if task_id is not None:
+                self._kernel("tasks/cancel", {"task_id": task_id})
+            elif kernel_rid is not None and not self._cancel_request(call, kernel_rid):
+                # The kernel will still answer: `_exec` cancels by the task id it names.
+                return
         sock = call.sock
         if sock is not None:
             with contextlib.suppress(OSError):
                 sock.shutdown(socket.SHUT_RDWR)
+
+    def _cancel_request(self, call: _Call, kernel_rid: str) -> bool:
+        """Whether the kernel cancelled the `exec` behind `kernel_rid`, asked for up to a second.
+
+        A cancel can arrive before the kernel has filed the request it names
+        (RUNLOG, break 17), so a miss is asked again until the call ends.
+        """
+        for _ in range(20):
+            found = self._kernel("requests/cancel", {"request_id": kernel_rid})
+            if found["cancelled"]:
+                return True
+            if call.task_id is not None or call.ended:
+                return False
+            time.sleep(0.05)
+        return False
 
     # -- discovery -------------------------------------------------------------
 
@@ -337,7 +357,9 @@ class Bridge:
         try:
             found = self._kernel("discover", {})
             self._note_listed(self._kernel_pid or 0)
-        except _KernelGone:
+        except _KernelGone, _RpcError:
+            # An `_RpcError` is a kernel from before the upgrade, which has no
+            # `discover`; `_ensure_home` has said so on stderr.
             cache = self._load_cache()
             self._note_listed(0)
             found = cache or {
@@ -467,6 +489,7 @@ class Bridge:
                 raise
             result = None
         finally:
+            call.ended = True
             with self._state_lock:
                 del self._calls[rid]
         # A cancelled request is owed no response, finished or not.
@@ -501,7 +524,13 @@ class Bridge:
         if meta.get("done") is not False:
             # Finished, or refused on its arguments before any cell ran.
             return self._complete(result)
-        call.task_id = meta["task_id"]
+        with self._state_lock:
+            call.task_id = meta["task_id"]
+            cancelled = call.cancelled
+        if cancelled:
+            # The cancel found no request to stop: it came before the kernel filed this one.
+            self._kernel("tasks/cancel", {"task_id": call.task_id})
+            raise _KernelGone("cancelled")
         if _has_tasks(params):
             return self._build_task_result(meta)
         return self._hold(params, call, meta.get("gate_id"))
@@ -613,7 +642,7 @@ class Bridge:
         return next((g for g in self._list_gates() if g["gate_id"] == gate_id), None)
 
     def _answer_gates(self, responses: object) -> None:
-        """Hand each gate's dialog reply to the kernel; cancel answers nothing.
+        """Hand each still-open gate's dialog reply to the kernel; cancel answers nothing.
 
         The kernel's schema is what refuses a bad value, and its refusal is
         raised as this request's error (RUNLOG, Session 2a, wire `form`).
@@ -622,7 +651,9 @@ class Bridge:
             return
         for gate_id, reply in responses.items():
             action = reply.get("action") if isinstance(reply, dict) else None
-            if action not in ("accept", "decline"):
+            if action not in ("accept", "decline") or not self._find_gate(gate_id):
+                # Cancel answers nothing, and a gate another surface answered
+                # while the dialog was open has nothing left to answer.
                 continue
             answer = {
                 "gate_id": gate_id,
@@ -656,7 +687,13 @@ class Bridge:
             )
         rid = f"{os.getpid()}-{next(self._request_ids)}"
         if call is not None:
-            call.kernel_rid, call.sock = rid, sock
+            with self._state_lock:
+                cancelled = call.cancelled
+                call.kernel_rid, call.sock = rid, sock
+            if cancelled:
+                # Cancelled before anything was written: nothing to stop, nothing to send.
+                _close(sock)
+                raise _KernelGone("cancelled")
         req = {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}
         try:
             sock.sendall((json.dumps(req) + "\n").encode("utf-8"))
@@ -742,7 +779,7 @@ class Bridge:
         return None
 
     def _ensure_home(self, pid: int | None) -> None:
-        """Hold one registered connection to the kernel, opening it again when it died.
+        """Hold one registered connection to the kernel `pid`, opening it again when it died or the kernel changed.
 
         Called before every request reaches a kernel, so the kernel knows the
         session (and its inbox socket) before it runs anything for it. A
@@ -750,7 +787,13 @@ class Bridge:
         with both `list_changed`: its tools and resources may differ.
         """
         with self._home_lock:
+            if self._home is not None and self._home_pid == pid:
+                return
             if self._home is not None:
+                # Still open on a kernel that is draining after a restart.
+                _close(self._home)
+                self._home = None
+            if pid in self._unregistrable:
                 return
             found = ipc.connect_to_kernel(self.lock_path)
             if isinstance(found, str):
@@ -765,11 +808,19 @@ class Bridge:
             try:
                 home.sendall((json.dumps(req) + "\n").encode("utf-8"))
                 rfile = home.makefile("r", encoding="utf-8")
-                rfile.readline()
-            except OSError:
+                reply = json.loads(rfile.readline() or "{}")
+            except OSError, ValueError:
                 _close(home)
                 return
-            self._home = home
+            if "result" not in reply:
+                _err(
+                    f"kernel pid {pid} predates this repld and cannot register a "
+                    "session: no pushes, tasks or gates until `repld restart`"
+                )
+                self._unregistrable.add(pid)
+                _close(home)
+                return
+            self._home, self._home_pid = home, pid
             threading.Thread(
                 target=self._read_home,
                 args=(home, rfile),
@@ -838,6 +889,7 @@ class _Call:
         self.kernel_rid: str | None = None
         self.task_id: str | None = None
         self.sock: socket.socket | None = None
+        self.ended = False
 
 
 class _RpcError(Exception):

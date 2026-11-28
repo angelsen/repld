@@ -284,7 +284,7 @@ class _Owed(NamedTuple):
 def _run_callbacks(callbacks: list[tuple[Callable[[bool], None], bool]]) -> None:
     """Run delivery callbacks with no lock held.
 
-    They are caller code (`tasks.mark_push_delivered`).
+    They are caller code.
     """
     for cb, ok in callbacks:
         try:
@@ -552,7 +552,7 @@ class Session:
         vs. the Timer).
 
         Callbacks fire after `write_lock` is released: they run arbitrary
-        caller code (`tasks.mark_push_delivered` today), and calling that
+        caller code, and calling that
         while still holding a lock this module's own `write()`/`post_channel`
         need is an unnecessary way to invite a deadlock later.
         """
@@ -754,6 +754,8 @@ class Server:
 
         The latest registration of an id or of a bridge pid wins. The
         connection takes pushes at once: it sends no `notifications/initialized`.
+        Whatever is owed to `session_id` (a `defer()` completion whose bridge
+        had gone) is delivered here.
         """
         with self.sessions_lock:
             session.registered = True
@@ -767,6 +769,8 @@ class Server:
             if session.peer_pid is not None:
                 self._homes[session.peer_pid] = session
         session.set_initialized()
+        if session_id is not None:
+            self._drain_outbox(session_id, session)
 
     def resolve_home(self, session: Session) -> Session:
         """The registered connection of `session`'s bridge process, else `session` itself."""
@@ -1073,13 +1077,11 @@ class Server:
     def list_claude_connections(
         self,
     ) -> list[tuple[int | None, str | None, str | None]]:
-        """All connected non-peer sessions as (claude_pid, session_id, kind) tuples."""
+        """Every registered connection as a (claude_pid, session_id, kind) tuple."""
         with self.sessions_lock:
-            targets = list(self.sessions)
+            targets = [s for s in self.sessions if s.registered]
         return [
-            (s.claude_pid, s.claude_session_id, s.claude_session_kind)
-            for s in targets
-            if not s.peer
+            (s.claude_pid, s.claude_session_id, s.claude_session_kind) for s in targets
         ]
 
     def expire_outbox(self) -> int:

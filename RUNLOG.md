@@ -1132,15 +1132,75 @@ registers an inbox per bridge.
   unregistered connection. The other pure cases of section 1 (`_elicitation_pure`,
   `_ps_ancestry`, `_one_snapshot_per_call`, `_taken_id_returns_when_the_taker_closes`) still
   pass and wait for their subjects' deletion.
-- **`defer()` completion goes through `push_channel`** to the origin's connection and is
-  dropped when that is gone. `push_owed` and what stands behind it (outbox, successors, park)
-  are still in `ipc.py` and `channel.py` with no caller, for part 2's commit 7.
+- **`defer()` completion is owed to the origin's session id** (`push_owed`, the outbox,
+  drained by `register_home`), after the flip first dropped it with a gone connection
+  (break 16). So part 2's commit 7 keeps `channel.push_owed`, `ipc.deliver`, `_owe`,
+  `_drain_outbox`, `_outbox`, `_Owed`, `expire_outbox` and `Post.QUEUED`; section 1 listed
+  them as deleted. Park, successors and rebind still go, and `_owe`'s walk of `_successors`
+  with them.
 - **`broadcast_channel` and `claude_sessions()` walk registered connections only**, as
   section 4 item 4 says for the flip; a `repld exec` connection is in neither and is sent no
   push (the changelog says so).
 - **The bridge announces `list_changed` whenever its registration lands on a kernel other
   than the one its lists came from**, not only after a cold discovery: a restart is the
   same case (`src/repld/bridge.py:/A kernel other than the one/`).
+
+### Review of 376e4b06..HEAD
+
+A code review after the flip gave ten candidates from reading. Each was traced in source
+before any change; one was run first. Breaks 16 to 22 are the confirmed ones.
+
+16. **A `defer()` completion was dropped when its bridge had gone.** The flip sent it to the
+    origin connection alone, and a stale-server restart, a `/mcp` Reconnect or a relaunch
+    closes that connection while the task runs. It is owed to the origin's session id
+    again, with the code that was already there, and `register_home` drains what is owed.
+    A `repld exec` origin has no id and still gets nothing. ran: phase 7,
+    `_completion_owed_to_the_session`, failing before the fix
+    (`tests/phases/defer.py:/def _completion_owed_to_the_session/`).
+17. **Three windows in which `notifications/cancelled` stopped nothing**: before the request
+    was written, before the kernel had filed it under its request id, and between the
+    kernel's answer and the bridge noting the task id. The cell then ran on, and a held call
+    kept waiting on it. The bridge now sends nothing for a call cancelled before the write,
+    asks `requests/cancel` again for up to a second on a miss, and cancels by task id when
+    the kernel's answer names one after the cancel. source; the first window has a case
+    (`tests/phases/headless.py:/cancelled before it was sent/`), the other two do not.
+18. **A dialog's reply for a gate another surface had answered failed the request.**
+    `gates/resolve` answers `-32602` for a gate that is gone, which on a held call's retry
+    replaced the cell's result with an error, and on `tasks/update` showed the client an
+    error for nothing. The bridge skips a gate that is no longer open. source; phase 17
+    case (`tests/phases/gates.py:/the first answer stands/`), not run before the fix.
+19. **A kernel started before the upgrade answered `discover` and `sessions/register` with
+    `-32601`**, so the session got an error where its instructions should be, and an
+    unregistered connection was kept as its home. `server/discover` falls back to the cache
+    or the static text, and a refused registration is said once on stderr, naming
+    `repld restart`, and not kept. Such a kernel still nudges and has no tasks: it works
+    for inline calls only until it is restarted. source; a case for the discover half.
+20. **`repld exec` stood silent at a gate its cell opened after the 30 s inline wait**: a
+    cell's own gate sends no push, and the wait was a plain one. It now waits with
+    `until_gate` and names each gate once, polling twice a second while one is open.
+    source; the phase 17 CLI case runs the loop for a gate at the start, not after 30 s.
+21. **The registered connection stayed on a draining kernel across `repld_restart`**, so
+    requests to the new kernel had no session until the old one closed its sockets. It is
+    tied to the kernel's pid and opened again when that differs. Not done: registering
+    again when the connection ends with no request in hand, which is the owner's decision 7
+    (an idle session misses pushes until its next call). source.
+22. **`_refresh_waiting` read the open gates under `_gates_lock` and wrote the task's wake
+    flag after releasing it**, so the loop opening a gate and an IPC thread resolving one
+    could leave "a gate is open" set with none open, and a held call's wait would return at
+    once, again and again. Read and write are one hold now. source; no case (a race).
+
+Not changed:
+
+- Code Mode's shape past the wait (`_build_cell_result` is prose): what a script receives
+  there is the client's sentence, whatever the bridge sends (the Code Mode row), so a JSON
+  shape would have no reader. Recommendation for commit 8: keep the inline shaping if Code
+  Mode is kept at all, and build nothing for the task result.
+- The bridge reads `kernel.cache` beside the socket only (the owner's decision 4). The
+  kernel still writes the two durable copies; part 2's commit 7 deletes those writers
+  (`kernel._write_cache`'s durable half, `_strip_project_gists`, `paths.state_cache_for`,
+  `GLOBAL_CACHE`, `STATE_PROJECTS_DIR`). The changelog names the consequence.
+- Stale comments naming `tasks.mark_push_delivered` and "push if nudged" are corrected, and
+  `list_claude_connections` walks registered connections like `list_claude_sessions`.
 
 ### Where part 2 starts
 

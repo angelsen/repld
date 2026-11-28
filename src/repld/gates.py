@@ -440,14 +440,19 @@ def _is_shown_by_client(gate_id: str) -> bool:
 
 
 def _refresh_waiting(task_id: str | None) -> None:
-    """Tell `tasks` whether `task_id` still has an unanswered gate open."""
+    """Tell `tasks` whether `task_id` still has an unanswered gate open.
+
+    Read and written in one hold of `_gates_lock`: the loop opens a gate while
+    an IPC thread resolves one, and a stale "open" applied last would leave
+    the task's waiters returning at once with no gate to show.
+    """
     if task_id is None:
         return
     with _gates_lock:
         waiting = any(
             g.task_id == task_id and not g.future.done() for g in _gates.values()
         )
-    tasks.set_gate_waiting(task_id, waiting)
+        tasks.set_gate_waiting(task_id, waiting)
 
 
 def _send_elicitation(gate_id: str, prompt: str, schema: dict, tab) -> str | None:

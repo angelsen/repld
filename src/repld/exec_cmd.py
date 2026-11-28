@@ -16,6 +16,7 @@ import json
 import signal
 import socket
 import sys
+import time
 from pathlib import Path
 from typing import IO, Any
 
@@ -236,13 +237,7 @@ def _exec_and_print(
                 print(text, file=sys.stderr if is_error else sys.stdout)
         return 1 if is_error else 0
 
-    task_id = meta.get("task_id", "")
-    if meta.get("gate_id") and not json_mode:
-        _err(
-            f"waiting on a human; answer with: repld gate answer {meta['gate_id']} <value>"
-        )
-
-    return _wait_task(rfile, wfile, task_id, json_mode, lock_path)
+    return _wait_task(rfile, wfile, meta.get("task_id", ""), json_mode, lock_path)
 
 
 def _err(msg: str) -> None:
@@ -255,8 +250,10 @@ def _wait_task(
 ) -> int:
     """Block on `tasks/wait` until the task ends, then print its output.
 
-    Ctrl-C cancels the task over a connection of its own, since this one is
-    parked in the wait; a second Ctrl-C exits.
+    Each gate the cell opens on the way is named on stderr with the command
+    that answers it: no push reaches a CLI connection, so nothing else would
+    say why the cell stands still. Ctrl-C cancels the task over a connection
+    of its own, since this one is parked in the wait; a second Ctrl-C exits.
     """
     original_handler = signal.getsignal(signal.SIGINT)
     cancelled = False
@@ -270,8 +267,22 @@ def _wait_task(
         _cancel_task(lock_path, task_id)
 
     signal.signal(signal.SIGINT, _cancel_handler)
+    wait = {"task_id": task_id, "until_gate": True}
+    named: set[str] = set()
     try:
-        resp = _call(rfile, wfile, "tasks/wait", {"task_id": task_id}, json_mode)
+        while True:
+            resp = _call(rfile, wfile, "tasks/wait", wait, json_mode)
+            gate_id = ((resp or {}).get("result") or {}).get("gate_id")
+            if resp is None or "error" in resp or resp["result"]["done"]:
+                break
+            if gate_id and gate_id not in named:
+                named.add(gate_id)
+                _err(
+                    "waiting on a human; answer with: "
+                    f"repld gate answer {gate_id} <value>"
+                )
+            # The wait returns at once while a gate stays open.
+            time.sleep(0.5)
     finally:
         signal.signal(signal.SIGINT, original_handler)
     if resp is None:

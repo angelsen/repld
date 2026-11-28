@@ -383,6 +383,34 @@ def _lost_request_answered(tmp: Path) -> None:
     assert_eq(b._calls, {}, "and the call is no longer tracked")
     print("  ✓ a request whose kernel hung up is answered -31001, never retried")
 
+    # A cancel that lands before the request is written stops it there (RUNLOG, break 17).
+    b = bridge.Bridge(tmp / "nonexistent.sock")
+    sent.clear()
+    b._to_client = sent.append  # pyright: ignore[reportAttributeAccessIssue]
+    ours, theirs = socket.socketpair()
+    b._connect = lambda **kw: ours  # pyright: ignore[reportAttributeAccessIssue]
+    msg = b._parse_line(line)
+    assert msg is not None
+    b._handle_cancelled({"requestId": 7})
+    b._handle_message(msg)
+    theirs.settimeout(2)
+    assert_eq(
+        theirs.recv(64), b"", "a call cancelled before it was sent is never written"
+    )
+    assert_eq(sent, [], "and is owed no response")
+    theirs.close()
+
+    # A kernel from before the upgrade has no `discover`: the cold answer stands in.
+    def refuse(method: str, params: dict, **kw: object) -> dict:
+        raise bridge._RpcError(-32601, f"method not found: {method}")
+
+    b._kernel = refuse  # pyright: ignore[reportAttributeAccessIssue]
+    found = b._discover()
+    assert_true("exec" in found["instructions"], "discover falls back, not errors")
+    print(
+        "  ✓ a cancel before the write sends nothing; an old kernel's discover falls back"
+    )
+
 
 def _inbox_for_every_kind(tmp: Path) -> None:
     """Every session's pushes go to its inbox socket; one that named no inbox gets none."""
