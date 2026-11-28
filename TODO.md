@@ -202,19 +202,6 @@ infinite scroll.
     forwarding it until `ControlPersist` ends. The next boot sweep reclaims the file; nothing
     cancels the forward.
   - [ ] `peers.list()` has no remote form.
-  - [x] Claude ancestry (`ipc._resolve_ancestry`, `_is_claude_process`) reads `ps` on macOS:
-    `comm` there is the path as invoked and reads `claude` for a Claude Code started through
-    its symlink (measured on 2.1.270, and on the Homebrew cask's 2.1.319 through
-    `/opt/homebrew/bin/claude`, each a `-p` run); an interactive session's is unmeasured. `register_claude_session` (an
-    `initialize` carrying a session id) and `rebind_claude_session` (every registered
-    connection's chain plus its own) each fork `ps -axwwo pid=,ppid=,comm=` once per call
-    (`ipc._read_tree`), on the connection's reader thread, outside `sessions_lock`, the
-    fork bounded at 2 s.
-  - [x] (measured on macOS 27.2, 2026-11-24: one snapshot is 766 processes in 0.029 s, a `comm`
-    path with a space and one of 122 characters come through whole, the native and the Homebrew
-    `claude` both resolve, and a rebind with 8 bridges each under its own `claude` re-keys every
-    one, 0.052 s median) The one-snapshot `ps` read (`ipc._read_ps_table`) was built and tested on Linux only (procps
-    `comm`, a canned macOS-shaped table).
   - [ ] Unverified: whether a kernel started over ssh on a Mac can codesign. One 2026 write-up
     says no (`errSecInternalComponent`, needs the GUI session via `launchctl asuser` or a
     LaunchAgent); `PEERS_GUIDE` warns, nothing was tested. docduty note:
@@ -859,7 +846,6 @@ Follow-ups to 0.11.1-0.11.3 (rebind `old_id=`, bridge `kernel_crashed` push, bri
 - [x] A kernel refuses a signal aimed at its own process group for every project, without per-project init: `os.killpg(own_pgid, ...)` or `os.kill(-own_pgid, ...)` from a cell raises before signalling. 2026-11-01: a worker tore down its dev server with `os.killpg` on a pid whose group was the kernel's, and the SIGKILL took every session's state in it. Today only each project's `repld_init.py` guards it (`gists/kill_guard.py` in bulletins-chat and in the supervise cairn).
 - [x] `rebind_claude_session(new_id, pid, old_id=...)` with no connection in `pid`'s own pane takes another pane's: 2026-11-04 08:4x, four `/clear`s at once in supervise panes whose bridges had not reattached after the 23:46 kernel restart (a gap longer than the 30 s window; each bridge reconnected only on its session's first MCP call, still labelled with its predecessor's id). Each hook's `old_id=` matched nothing, the bare call fell through to the depth tie-break, and the only connection in the tree, the master pane's bridge, was relabelled by each clear in turn (b2eb, 0b12, 67bd, fb70 stole it one after another; the master's `current_session_id()` read `fb704cc9`, its `roster.tell` came back to itself). Wanted: the match bounded to the pane's own `claude` subtree (the hook's ancestor), `LookupError` when that holds no connection, never a walk up to a shared tmux ancestor. Theft fixed in cc2e7b51; the refused pane's mislabel fixed by a kept pending rebind applied when its bridge registers. Fixed by hand with five explicit rebinds (`supervise` ledger `~/supervise-patches/day-2026-11-04-batch.txt`, the 08:5x line).
 - [x] Id-collision warning in `Server.register_claude_session` (a new connection taking an id a live one holds, stderr only) is tested by `_id_collision_warning` in phase 15 (9914a0c1); negative checks 2026-11-06: removing the `stderr.write` and removing the `holder is not session` guard each fail it. Phases 6-14, 16, 18, 19 passed against the deferred-rebind change in `ipc.py` at e5bad543.
-- [ ] Whether Claude Code runs several SessionStart hooks in sequence or in parallel is unmeasured; it matters to anything that pins `repld rebind`'s order against another hook (recap ffe9e89c).
 - [x] A pending rebind (`_PendingRebind`) did not carry pushes already held in `Server._outbox` under the old id. `register_claude_session` now drains the stale id's outbox before the successor's; phase 15 `_deferred_rebind` covers it.
 - [ ] The boot sweep's flock fix (6be58531) leaves a narrow window: a boot contending for a dead project's `kernel.flock` in the instant `state.sweep_dead_project_dirs` holds it, before the unlink, exits 0 as if an incumbent existed. No kernel results until the next trigger; not reproduced.
 

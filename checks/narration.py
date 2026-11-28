@@ -50,7 +50,7 @@ def markdown_files() -> list[pathlib.Path]:
     ]
 
 
-# ---- signatures (slipp2's, verbatim) -------------------------------------
+# ---- signatures (slipp2's, but code's dated exempts MCP revisions) ------
 
 EXEMPT = "narration: ok"
 
@@ -59,7 +59,7 @@ EXEMPT = "narration: ok"
 MCP_REVISIONS = r"(?:2024-11-05|2025-03-26|2025-06-18|2025-11-25|2026-07-28)"
 
 SIGNATURES = {
-    "dated": rf"\b(?!{MCP_REVISIONS}\b)20\d\d-\d\d-\d\d\b",
+    "dated": rf"\b(?!{MCP_REVISIONS}(?![-\d]))20\d\d-\d\d-\d\d\b",
     "prior state": r"\bused to\b|\bthere was an?\b|\bthis was\b|\bwas DELETED\b"
     r"|\bbefore this\b|\bpreviously\b|\bformerly\b|\boriginally\b",
     "discovery": r"\bturned out\b|\bwe tried\b|\bafter trying\b|\bfound by\b"

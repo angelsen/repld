@@ -31,7 +31,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Removed
 
 - **`repld rebind`, and everything that re-keyed a connection**: `ipc.rebind_claude_session`, `park_pushes`, `unpark_pushes`, `list_claude_connections`, the `SUPERVISE_SEAT_PID` claim, the `sessions/rebind` method. A session is identified by what its bridge registers, and the inbox socket outlives `/clear` and a resume. Remove any SessionStart hook that runs `repld rebind`. **supervise 1.x calls these and stays on the last 0.24 release.**
-- `repld.channel.set_meta_augmenter`, the hook supervise 1.x used to merge its roster into every push's meta, and the special case that kept a `roster` key out of a push's text. A `repld_init.py` that calls it fails at boot with `init_error`; the kernel stays up.
+- `repld.channel.set_meta_augmenter`, the hook supervise 1.x used to merge its roster into every push's meta, and the special case that kept a `roster` key out of a push's text. A `repld_init.py` that calls it, as a supervise 1.x cairn's does, fails at boot with `init_error` and the kernel stays up; keep such a cairn on 0.24.
 - **`ask(secret=True)` raises `RuntimeError` instead of asking.** The secret route is gone: the dashboard's `/secret/<gate_id>` page, the URL-mode elicitation that opened it, the `secret` key of `repld gate --json` and of the event log's gate entries. A secret must not pass through the MCP client. Read a password or token from the environment (`./.env`).
 - `push_delivered` and `push_state` in `get_task` snapshots and `repld tasks --json`: an `exec` cell's result is no longer pushed.
 - Version negotiation with MCP 2024-11-05, 2025-03-26 and 2025-06-18, and the kernel's own `initialize`.
