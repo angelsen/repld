@@ -10,9 +10,19 @@ import json
 import subprocess
 import time
 
-from harness import REPO, Bridge, Kernel, KernelSocket, assert_eq, assert_true
+from harness import (
+    REPO,
+    Bridge,
+    Kernel,
+    KernelSocket,
+    assert_eq,
+    assert_true,
+    old_only,
+)
 
 from repld import paths
+
+CHANNEL = "notifications/claude/channel"
 
 
 def _gate_cli(kernel: Kernel, *args: str) -> subprocess.CompletedProcess:
@@ -100,6 +110,34 @@ def _stdin_is_tty() -> bool:
         return False
 
 
+def _announced_gate(b: Bridge, task_id: str) -> str:
+    """The id of the gate `task_id`'s cell opened, read where its client is told of it."""
+    if b.mcp2:
+        task = b.wait_task(task_id)
+        assert_eq(task["status"], "input_required", "the task waits on its gate")
+        ((gate_id, request),) = task["inputRequests"].items()
+        assert_eq(request["method"], "elicitation/create", "as an elicitation request")
+        assert_eq(request["params"]["mode"], "form", "in form mode")
+        print(f"  ✓ tasks/get reads input_required, carrying gate {gate_id}")
+        return gate_id
+    # Old framing, gone at the flip: the `awaiting_human` push for a cell's own gate.
+    push = b.wait_notification(
+        "notifications/claude/channel", kind="awaiting_human", timeout=10.0
+    )
+    params = push["params"]
+    gate_id = params["meta"]["gate_id"]
+    assert_eq(params["meta"]["prompt_kind"], "confirm", "push names the gate kind")
+    # The headless hint is the whole point: the agent that sees this push is
+    # the one that has to tell a human where to answer.
+    assert_true(
+        "no terminal attached" in params["content"]
+        and f"repld gate answer {gate_id}" in params["content"],
+        f"push carries the headless answer command (got {params['content']!r})",
+    )
+    print(f"  ✓ awaiting_human push carries gate {gate_id} + answer command")
+    return gate_id
+
+
 def phase_17_gates(kernel: Kernel) -> None:
     b = Bridge(kernel.cwd)
     try:
@@ -110,20 +148,7 @@ def phase_17_gates(kernel: Kernel) -> None:
         # -- confirm, answered from the CLI -----------------------------------
         task_id = _open_gate(b, 'await confirm("Deploy the release?")')
 
-        push = b.wait_notification(
-            "notifications/claude/channel", kind="awaiting_human", timeout=10.0
-        )
-        params = push["params"]
-        gate_id = params["meta"]["gate_id"]
-        assert_eq(params["meta"]["prompt_kind"], "confirm", "push names the gate kind")
-        # The headless hint is the whole point: the agent that sees this push is
-        # the one that has to tell a human where to answer.
-        assert_true(
-            "no terminal attached" in params["content"]
-            and f"repld gate answer {gate_id}" in params["content"],
-            f"push carries the headless answer command (got {params['content']!r})",
-        )
-        print(f"  ✓ awaiting_human push carries gate {gate_id} + answer command")
+        gate_id = _announced_gate(b, task_id)
 
         listed = _pending(kernel)
         assert_eq(len(listed), 1, "exactly one gate pending")
@@ -249,7 +274,9 @@ def phase_17_gates(kernel: Kernel) -> None:
         assert_eq(answered.returncode, 0, "and the CLI can actually answer it")
         print("  ✓ ask on a pinned tab keeps its headless answer route")
 
-        _elicitation(kernel)
+        old_only(_elicitation, kernel)
+        if b.mcp2:
+            _input_required(kernel)
         _typed_answers(kernel)
         _timeout_closes_the_gate(b, kernel)
         _dashboard_answers_a_gate(b, kernel)
@@ -257,6 +284,164 @@ def phase_17_gates(kernel: Kernel) -> None:
         _pane_reshows_the_question()
         _pane_drops_a_timed_out_gate()
         _tty_prompt_declines_once_display_owns_stdin()
+    finally:
+        b.close()
+
+
+def _input_required(kernel: Kernel) -> None:
+    """A cell's gate rides its task as `input_required`, or the call itself for a client with no tasks.
+
+    Accept answers, decline is "no" (`confirm` False, the rest `GateDeclined`),
+    cancel answers nothing and leaves the gate to the other surfaces.
+    """
+    b = Bridge(kernel.cwd)
+
+    def gate_of(task_id: str) -> tuple[str, dict]:
+        task = b.wait_task(task_id)
+        assert_eq(task["status"], "input_required", f"task {task_id} waits on a gate")
+        ((gate_id, request),) = task["inputRequests"].items()
+        return gate_id, request["params"]
+
+    def reply(task_id: str, gate_id: str, action: str, content: dict | None = None):
+        answer = {"action": action, **({"content": content} if content else {})}
+        update = {"taskId": task_id, "inputResponses": {gate_id: answer}}
+        return b.call("tasks/update", update)
+
+    def result_text(task_id: str) -> str:
+        task = b.wait_task(task_id)
+        assert_eq(task["status"], "completed", f"task {task_id} ran to its end")
+        return task["result"]["content"][0]["text"]
+
+    try:
+        b.handshake(capabilities={"elicitation": {"form": {}}})
+
+        # -- accept and decline, on the task ----------------------------------
+        task_id = _open_gate(b, 'print("shipped:", await confirm("Ship it?"))')
+        gate_id, params = gate_of(task_id)
+        assert_eq(params["message"], "Ship it?", "the request carries the prompt")
+        schema = params["requestedSchema"]
+        assert_eq(schema["properties"]["answer"]["type"], "boolean", "confirm schema")
+        try:
+            push = b.wait_notification(CHANNEL, kind="awaiting_human", timeout=1.5)
+            raise AssertionError(f"a gate its task carries was pushed as well: {push}")
+        except TimeoutError:
+            pass
+        reply(task_id, gate_id, "accept", {"answer": True})
+        assert_true("shipped: True" in result_text(task_id), "accept is the value")
+
+        task_id = _open_gate(b, 'print("shipped:", await confirm("Ship it?"))')
+        reply(task_id, gate_of(task_id)[0], "decline")
+        assert_true("shipped: False" in result_text(task_id), "declined confirm: False")
+
+        task_id = _open_gate(b, 'await choose("Which?", ["alpha", "beta"])')
+        gate_id, params = gate_of(task_id)
+        assert_eq(
+            params["requestedSchema"]["properties"]["answer"]["enum"],
+            ["alpha", "beta"],
+            "choose schema carries the options",
+        )
+        reply(task_id, gate_id, "decline")
+        assert_true("GateDeclined" in result_text(task_id), "declined choose raises")
+        print(
+            "  ✓ input_required on the task: accept answers, decline is the gate's no"
+        )
+
+        # -- a form, and a value the kernel refuses ---------------------------
+        task_id = _open_gate(
+            b,
+            'await form("Deploy?", {"replicas": {"type": "integer", "maximum": 5},'
+            ' "env": ["dev", "prod"]})',
+        )
+        gate_id, params = gate_of(task_id)
+        assert_eq(
+            sorted(params["requestedSchema"]["required"]), ["env", "replicas"], ""
+        )
+        over = reply(task_id, gate_id, "accept", {"replicas": 9, "env": "prod"})
+        assert_eq(over["error"]["code"], -32602, "a value past a bound is refused")
+        assert_true("at most 5" in over["error"]["message"], "naming the bound")
+        assert_eq(gate_of(task_id)[0], gate_id, "and the task still waits on it")
+        reply(task_id, gate_id, "accept", {"replicas": 3, "env": "prod"})
+        assert_true("'replicas': 3" in result_text(task_id), "the form's value")
+        print("  ✓ a form on the task: typed content, a refused value stays open")
+
+        # -- cancel answers nothing; the CLI still can ------------------------
+        task_id = _open_gate(b, 'await ask("Later?")')
+        gate_id, _ = gate_of(task_id)
+        assert_eq(
+            reply(task_id, gate_id, "cancel")["result"]["resultType"], "complete", ""
+        )
+        assert_eq(
+            gate_of(task_id)[0], gate_id, "a cancelled dialog leaves the gate open"
+        )
+        _gate_cli(kernel, "answer", gate_id, "from the shell")
+        assert_true("from the shell" in result_text(task_id), "and the CLI answers it")
+
+        # -- a gate from defer() shows on no task and keeps its push ----------
+        code = (
+            'defer(ask("Deferred?"), "deferred-ask")\n'
+            "import asyncio\nawait asyncio.sleep(2.5)"
+        )
+        task_id = b.exec(code, timeout=0.2)["result"]["taskId"]
+        push = b.wait_notification(
+            CHANNEL,
+            kind="awaiting_human",
+            where=lambda m: "Deferred?" in m["params"]["content"],
+            timeout=10,
+        )
+        gate_id = push["params"]["meta"]["gate_id"]
+        assert_true(
+            f"repld gate answer {gate_id}" in push["params"]["content"],
+            "a deferred gate's push names the answer command",
+        )
+        polled = b.call("tasks/get", {"taskId": task_id})["result"]
+        assert_eq(polled["status"], "working", "and it is no input of the cell's task")
+        _gate_cli(kernel, "answer", gate_id, "x")
+        b.wait_task(task_id)
+        print("  ✓ cancel leaves a gate open; a defer() gate is pushed, on no task")
+
+        # -- no tasks capability: the gate comes back on the call itself ------
+        b.caps = {"elicitation": {"form": {}}}
+        call = {"name": "exec", "arguments": {"code": 'await confirm("Inline?")'}}
+        asked = b.call("tools/call", call, timeout=15)["result"]
+        assert_eq(asked["resultType"], "input_required", "the call asks for input")
+        ((gate_id, request),) = asked["inputRequests"].items()
+        assert_eq(request["params"]["message"], "Inline?", "with the gate's prompt")
+        retry = {
+            **call,
+            "requestState": asked["requestState"],
+            "inputResponses": {
+                gate_id: {"action": "accept", "content": {"answer": True}}
+            },
+        }
+        answered = b.call("tools/call", retry, timeout=15)["result"]
+        assert_eq(answered["resultType"], "complete", "the retry holds to the end")
+        assert_eq(answered["content"][0]["text"].strip(), "True", "with the value")
+
+        asked = b.call("tools/call", call, timeout=15)["result"]
+        (gate_id,) = asked["inputRequests"]
+        retry = {
+            **call,
+            "requestState": asked["requestState"],
+            "inputResponses": {gate_id: {"action": "cancel"}},
+        }
+        text = b.call("tools/call", retry, timeout=15)["result"]["content"][0]["text"]
+        assert_true(
+            f"repld gate answer {gate_id} <value>" in text
+            and "Inline?" in text
+            and "get_task(" in text,
+            f"a cancelled retry names the gate, the command and get_task (got {text!r})",
+        )
+        _gate_cli(kernel, "answer", gate_id, "n")
+
+        b.caps = {}
+        text = b.call("tools/call", call, timeout=15)["result"]["content"][0]["text"]
+        (gate,) = _pending(kernel)
+        assert_true(
+            f"repld gate answer {gate['gate_id']} <value>" in text,
+            f"a client that declares neither gets the text at once (got {text!r})",
+        )
+        _gate_cli(kernel, "answer", gate["gate_id"], "n")
+        print("  ✓ no tasks capability: input_required on the call, else the text")
     finally:
         b.close()
 
