@@ -412,18 +412,12 @@ def _async_behaviour(a: Bridge, b_path: Path) -> None:
         _last_json(out) < 0.6, "a blocking sync callee does not stall the callee's loop"
     )
 
-    # A call outliving exec's inline budget defers; the value arrives with the push.
+    # A call outliving exec's inline budget defers; the value arrives with its completion.
     resp = a.exec("await pp_peer.call('svc.slow', 2.5)", timeout=1, call_timeout=10)
     meta = resp["result"]["_meta"]
     assert_eq(meta["done"], False, "a long peer call defers the caller's cell")
-    notif = a.wait_notification(
-        "notifications/claude/channel",
-        kind="task_done",
-        where=lambda m: m["params"]["meta"].get("task_id") == meta["task_id"],
-        timeout=15.0,
-    )
     assert_true(
-        "ok" in notif["params"]["content"], "the completion push carries the value"
+        "ok" in a.wait_cell(resp, timeout=15.0), "the completion carries the value"
     )
 
     _run(a, "await pp_peer.call('svc.reset')")
