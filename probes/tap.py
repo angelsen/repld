@@ -15,7 +15,7 @@ import threading
 from datetime import UTC, datetime
 from typing import IO
 
-log = open(sys.argv[1], "a", buffering=1)
+log = open(sys.argv[1], "a", buffering=1)  # noqa: SIM115  # held for the whole relay; the process exit closes it
 lock = threading.Lock()
 
 

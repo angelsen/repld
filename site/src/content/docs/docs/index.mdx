@@ -14,8 +14,8 @@ The browser is a first-class object: attach to your logged-in Chrome tabs, disco
 ## How it works
 
 ```
-Terminal 1:  claude                   # the agent, with repld registered
-Terminal 2:  repld exec               # you — same namespace, same state
+Terminal 1:  claude      # the agent, with repld registered
+Terminal 2:  repld exec  # you — same namespace, same state
 ```
 
 You don't start the kernel. Claude Code spawns `repld bridge`, which attaches to a kernel already running for the project or spawns a headless one the first time a repld tool is actually used. Run `repld` yourself only when you want the live TUI display instead.

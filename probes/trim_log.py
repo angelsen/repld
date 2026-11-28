@@ -79,6 +79,7 @@ def keep(rows: list[dict], session: str) -> None:
 
 
 for path in sys.argv[2:]:
-    rows = [json.loads(line) for line in open(path)]
+    with open(path) as f:
+        rows = [json.loads(line) for line in f]
     for run in split_runs(rows):
         keep(run, path.rsplit("/", 1)[-1][:-6])
