@@ -527,8 +527,11 @@ def parse_inbox_frame(frame: dict) -> dict:
         closer == "</cross-session-message>"
     ), f"inbox frame is not the envelope: {opener!r} ... {closer!r}"
     content, _, tail = body.rpartition("\n")
-    content = content.replace("<\\/cross-session-message", "</cross-session-message")
-    meta = dict(re.findall(r'(\w+)="(.*?)"(?= \w+="|\]$)', tail))
+    content = re.sub(
+        r"<\\(/cross-session-message)", r"<\1", content, flags=re.IGNORECASE
+    )
+    pairs = re.findall(r'(\w+)=("(?:[^"\\]|\\.)*")', tail)
+    meta = {k: json.loads(v) for k, v in pairs}
     return {"method": CHANNEL_METHOD, "params": {"content": content, "meta": meta}}
 
 

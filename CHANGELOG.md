@@ -14,6 +14,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A push meta value with a newline or a double quote no longer breaks the `[repld push ...]` line.** Each value is written as a JSON string (`note="a\nb"`, a backslash doubled), and a push with no meta ends `[repld push]`.
+
 ### Removed
 
 ## [0.25.0] - 2026-11-29

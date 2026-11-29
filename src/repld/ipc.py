@@ -304,14 +304,17 @@ def build_inbox_text(params: dict) -> str:
     a closing `[repld push ...]` line, and the kind names the sender.
     """
     meta = params.get("meta") or {}
-    head = " ".join(
-        f'{k}="{meta[k]}"' for k in ("kind", "task_id") if k in meta
-    ) + "".join(f' {k}="{v}"' for k, v in meta.items() if k not in ("kind", "task_id"))
+    keys = [k for k in ("kind", "task_id") if k in meta]
+    keys += [k for k in meta if k not in keys]
+    # A value is a JSON string, so a newline or a quote in it cannot break
+    # the line or the next key (RUNLOG, break 30).
+    pairs = (f"{k}={json.dumps(str(meta[k]), ensure_ascii=False)}" for k in keys)
+    tail = " ".join(("[repld push", *pairs)) + "]"
     kind = str(meta.get("kind", ""))
     name = f"repld-{kind}" if _INBOX_NAME_OK.fullmatch(kind) else "repld"
     # The human is shown the first body line alone, so it is never left blank.
     content = str(params.get("content") or "").lstrip("\n")
-    body = "\n".join(filter(None, (content, f"[repld push {head.strip()}]")))
+    body = "\n".join(filter(None, (content, tail)))
     # Claude Code hides its peer warning from the human only for a message in
     # this envelope, and shows the sender and the first body line (RUNLOG,
     # break 29). A closing tag in the body would end the envelope early.

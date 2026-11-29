@@ -2019,7 +2019,7 @@ every.cancel_all()  → None  stop all tickers
 get_task(task_id)  → {done, text, spill_path, ...}
 cancel(task_id)    → {cancelled: bool}
 
-Push kinds (each arrives as a message from repld-<kind> ending [repld push kind="..." ...]):
+Push kinds (each arrives as a message from repld-<kind> ending [repld push kind="..." ...]; values are JSON strings):
   task_done             a defer() task finished (an exec cell sends none)
   every                 periodic tick result or error (kind=every, label=fn_name)
   awaiting_human        a gate with no dialog is pending (from defer() or the bootstrap; carries the answer command when headless)

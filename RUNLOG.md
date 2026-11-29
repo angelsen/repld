@@ -1412,6 +1412,13 @@ kernel 0.25.0. The receiving pane was a second interactive session in this proje
 | C | the text inside `<cross-session-message from-name="repld-task_done">` | as B, the envelope tags included; the transcript's origin gains `name` and `body` | one dim line, `› Message from @repld-task_done:` and the first body line, `(ctrl+o to expand)`; no warning | ran: live, idle and mid-turn |
 | D | as C with `from` only, with `from_plugin` on the line, with a kind outside `[A-Za-z0-9_.-]`, with a closing tag in the body | the same | `@repld` for `from` alone and for the odd kind; `from_plugin` changed nothing collapsed; the escaped closing tag stayed text | ran: live |
 | E | the file's `build_inbox_text`: content starting with a newline and holding `</Cross-Session-Message>`; empty content | the body starts at the text, the tag escaped; for empty content the meta line alone | `@repld-task_done:` and the text; `@repld-empty_probe:` and the meta line, never a blank summary | ran: live, after the review |
+| F | `notify(session=, kind=, note="line1\nline2")` to the second session | the meta line split in two: `[repld push kind="probe_s3" note="line1` then `line2"]` | `@repld-probe_s3:` and the text | ran: live |
+| G | the same with `note='say "hi" ok'` | `note="say "hi" ok" n="2"`, the value's end ambiguous | the same | ran: live |
+| H | `notify(session=)` with no meta; to an unknown id; to the second session before its first call after a kernel restart | `[repld push ]` as the last line; `False` and nothing sent for the other two | `@repld:` and the text | ran: live |
+| I | an `@every(3)` ticker raising the same error, two ticks | the first tick's push | `@repld-every:` and the error, then Claude Code's own line "Dropped a peer message from @repld-every (unknown): identical to the previous message from this sender." | ran: live, both sessions |
+| J | `console.error` and an uncaught exception on a tab this session opened (local Chrome, port 9222) | two `console_error` pushes, in this session only | nothing in the second session | ran: live |
+| K | 40 distinct `notify(session=, kind="burst")` in one cell to the idle second session | `notify` answered `True` 40 times; the session received 00 to 29, in order, and never 30 to 39 | 30 `@repld-burst:` lines | ran: live |
+| L | the fixed `build_inbox_text`, by hand to the second session: a newline, a quote with a backslash, no meta | `note="line1\\nline2"` on one line; `note="say \\"hi\\" C:\\\\tmp" n="2"`; `[repld push]`. Three minutes after row K the session still had 00 to 29 only | `@repld-probe_s3:` and `@repld:` lines | ran: live |
 
 Read in the 2.1.332 binary, not run: every `origin.kind == "peer"` message gets the same
 header and warning from one function, whoever sent it, and the cross-session renderer
@@ -1432,3 +1439,24 @@ lines left the one line the human sees empty, and the closing-tag escape was exa
 The harness now refuses an inbox frame that is not the envelope, so every push in the
 suite pins it. Not run and not fixed: a meta value holding a newline or a quote
 (`TODO.md:/A push meta value holding a newline/`).
+
+30. **A meta value with a newline or a quote broke the closing line.** Rows F and G: values
+    were written raw, so a newline split `[repld push ...]` and a quote left the value's end
+    ambiguous. Each value is now a JSON string, and a push with no meta ends `[repld push]`
+    (row H's stray space). ran: rows F to H for the break, row L for the fix; phase 15's
+    inbox case sends such a value and reads it back (`tests/phases/headless.py:/a newline or quote in a value/`).
+    A code review's other candidate, U+2028 in a value, was not run and not changed.
+31. **Claude Code drops a push identical to the last one from the same sender.** Row I: the
+    second tick of a ticker raising the same error never reached the model, and the pane
+    said so ("Dropped a peer message from @repld-every (unknown): identical to the previous
+    message from this sender."). Read in the binary: the sender is keyed on the kernel's
+    pid when the line has no `from`, the comparison is the whole text against the last
+    admitted one, and the window is 30 s. So two `notify("done")` inside 30 s are one, and
+    an `@every(10)` pushing an unchanged status is seen once per 30 s. ran: row I; the
+    window is source.
+32. **Past 30 pushes in a burst the rest are lost, and repld calls them delivered.** Row K:
+    the same guard holds a token bucket per sender, 30 deep and refilled at one per 2 s
+    (source), shared by every push kind from one kernel to one session. The inbox write
+    succeeds either way, so `notify` answers `True` and an owed `task_done` is marked sent.
+    A page logging 30 console errors can cost the next task its completion push. Not
+    changed (`TODO.md:/Claude Code drops a push identical/`). ran: row K, 30 of 40.

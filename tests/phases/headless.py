@@ -425,7 +425,7 @@ def _inbox_for_every_kind(tmp: Path) -> None:
             b.exec("pass", call_timeout=40)  # a kernel is up and knows this session
         out = content_text(
             pane.exec(
-                "r = [notify('hello', session=s, color='blue', kind='probe', task_id='t1')"
+                "r = [notify('hello', session=s, color='l1\\nl2 \"q\"', kind='probe', task_id='t1')"
                 " for s in ('bg-sess', 'pane-sess', 'rogue-sess')]\nprint(r)",
                 call_timeout=40,
             )
@@ -439,8 +439,8 @@ def _inbox_for_every_kind(tmp: Path) -> None:
             assert_eq(params["content"], "hello", "the frame carries the content")
             assert_eq(
                 list(params["meta"].items()),
-                [("kind", "probe"), ("task_id", "t1"), ("color", "blue")],
-                "kind and task_id lead its text, then the other meta",
+                [("kind", "probe"), ("task_id", "t1"), ("color", 'l1\nl2 "q"')],
+                "kind and task_id lead, and a newline or quote in a value stays in it",
             )
         try:
             rogue.wait_notification(CHANNEL, kind="probe", timeout=1.5)
