@@ -1403,7 +1403,8 @@ Also from that review, all confirmed in source and none refuted: stale docstring
 
 Claude Code 2.1.332, interactive sessions started with no channels flag after a reboot,
 kernel 0.25.0. The receiving pane was a second interactive session in this project
-(`repld-62`), read with termtap2 after each line.
+(`repld-62`), read with termtap2 after each line. Rows M and N are the two other session
+kinds, on master at `a827948b`.
 
 | row | what was sent to the inbox | what the model got | what the human saw | how |
 | --- | --- | --- | --- | --- |
@@ -1419,6 +1420,8 @@ kernel 0.25.0. The receiving pane was a second interactive session in this proje
 | J | `console.error` and an uncaught exception on a tab this session opened (local Chrome, port 9222) | two `console_error` pushes, in this session only | nothing in the second session | ran: live |
 | K | 40 distinct `notify(session=, kind="burst")` in one cell to the idle second session | `notify` answered `True` 40 times; the session received 00 to 29, in order, and never 30 to 39 | 30 `@repld-burst:` lines | ran: live |
 | L | the fixed `build_inbox_text`, by hand to the second session: a newline, a quote with a backslash, no meta | `note="line1\\nline2"` on one line; `note="say \\"hi\\" C:\\\\tmp" n="2"`; `[repld push]`. Three minutes after row K the session still had 00 to 29 only | `@repld-probe_s3:` and `@repld:` lines | ran: live |
+| M | a `defer()` completion to an idle `claude --bg` worker (Haiku, a scratch project under `.live.local/`), read through `claude attach` | a turn of its own: the envelope, `from-name="repld-task_done"`, the content, the meta as the last line, then the peer warning; the task was `origin_kind: bg` | `› Message from @repld-task_done: [repld] task b0059e185e74 "bg-row" done (ctrl+o to expand)`, no warning | ran: live, once |
+| N | a `defer()` completion landing while a `claude -p` run held a 15 s cell (`--output-format stream-json`) | a system reminder after the held call's result: "Another Claude session sent a message while you were working:", the same envelope, the peer warning and the reply hint | nothing: the stream has no event for the push, only the model's answer | ran: live, once |
 
 Read in the 2.1.332 binary, not run: every `origin.kind == "peer"` message gets the same
 header and warning from one function, whoever sent it, and the cross-session renderer
