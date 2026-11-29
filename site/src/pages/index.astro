@@ -3,7 +3,7 @@ import { Icon } from '@astrojs/starlight/components';
 import BaseHead from '../components/BaseHead.astro';
 import Nav from '../components/Nav.astro';
 import Footer from '../components/Footer.astro';
-import TerminalHero from '../components/TerminalHero.astro';
+import ClaudeSession from '../components/ClaudeSession.astro';
 import Progression from '../components/Progression.astro';
 
 const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
@@ -89,7 +89,18 @@ const structuredData = {
 					</div>
 				</div>
 				<div class="hero-term" data-hero>
-					<TerminalHero />
+					<ClaudeSession
+						hero
+						title="claude · ~/my-project"
+						rows={[
+							['user', "scan the watchlist, ping me when it's done"],
+							['tool', 'repld', 'defer(acme.scan(watchlist), "account scan")'],
+							['result', "'a91f6c02d4e1'"],
+							['say', "The scan is running in the background. I'll pick it up when it lands."],
+							['push', 'repld-task_done', '[repld] task a91f6c02d4e1 "account scan" done'],
+							['say', 'Scan done: 142 accounts, 3 changed status since last week.'],
+						]}
+					/>
 				</div>
 			</section>
 
@@ -105,33 +116,18 @@ const structuredData = {
 							can open anything it built.
 						</p>
 					</div>
-					<div class="session-card" data-reveal>
-						<div class="sc-bar"><span class="sc-dot"></span>live session</div>
-						<div class="sc-body">
-							<div class="sc-line sc-you">
-								<span class="pr">you ❯</span><span class="sc-say"
-									>"pull the open orders from the admin"</span
-								>
-							</div>
-							<div class="sc-line sc-claude">
-								<span class="pr">claude ❯</span><span class="sc-act"
-									>orders = await sd.orders(status="open")</span
-								>
-							</div>
-							<div class="sc-line sc-out">⤷ <span class="hl">317</span> open orders</div>
-							<div class="sc-gap"></div>
-							<div class="sc-line sc-you">
-								<span class="pr">you ❯</span><span class="sc-say">"who's the biggest?"</span>
-							</div>
-							<div class="sc-line sc-claude">
-								<span class="pr">claude ❯</span><span class="sc-act"
-									>max(orders, key=lambda o: o.total)</span
-								>
-							</div>
-							<div class="sc-line sc-out">
-								⤷ <span class="hl">Nordlys Kafé AS</span> · 2 480,00 kr
-							</div>
-						</div>
+					<div data-reveal>
+						<ClaudeSession
+							title="live session"
+							rows={[
+								['user', 'pull the open orders from the admin'],
+								['tool', 'repld', 'orders = await sd.orders(status="open")'],
+								['result', '<span class="hl">317</span> open orders'],
+								['user', "who's the biggest?"],
+								['tool', 'repld', 'max(orders, key=lambda o: o.total)'],
+								['result', '<span class="hl">Nordlys Kafé AS</span> · 2 480,00 kr'],
+							]}
+						/>
 					</div>
 				</div>
 			</section>
@@ -149,24 +145,15 @@ const structuredData = {
 						</p>
 					</div>
 					<div class="code-stack" data-reveal>
-						<div class="session-card">
-							<div class="sc-bar"><span class="sc-dot"></span>live session</div>
-							<div class="sc-body">
-								<div class="sc-line sc-you">
-									<span class="pr">you ❯</span><span class="sc-say"
-										>"export the products from the Shopify admin"</span
-									>
-								</div>
-								<div class="sc-gap"></div>
-								<div class="sc-line sc-claude">
-									<span class="pr">claude ❯</span><span class="sc-act">clicked Export</span>
-								</div>
-								<div class="sc-line sc-out">
-									⤷ POST /admin/exports <span class="hl">→ 201</span>
-								</div>
-								<div class="sc-line sc-out">⤷ 1,204 products · 2.1 MB</div>
-							</div>
-						</div>
+						<ClaudeSession
+							title="live session"
+							rows={[
+								['user', 'export the products from the Shopify admin'],
+								['tool', 'browser_click', '"Export"'],
+								['result', 'POST /admin/exports <span class="hl">→ 201</span>'],
+								['more', '1,204 products · 2.1 MB'],
+							]}
+						/>
 					</div>
 				</div>
 			</section>
@@ -252,24 +239,14 @@ linkable (other projects — repld gist add &lt;name&gt;):
 						</p>
 					</div>
 					<div class="code-stack" data-reveal>
-						<div class="session-card">
-							<div class="sc-bar"><span class="sc-dot"></span>background</div>
-							<div class="sc-body">
-								<div class="sc-line sc-you">
-									<span class="pr">you ❯</span><span class="sc-say"
-										>"scan the watchlist, ping me when it's done"</span
-									>
-								</div>
-								<div class="sc-line sc-claude">
-									<span class="pr">claude ❯</span><span class="sc-act"
-										>defer(acme.scan(watchlist), "account scan")</span
-									>
-								</div>
-								<div class="sc-line sc-out">
-									⤷ task a91f6c02d4e1 · <span class="hl">running in the background</span>
-								</div>
-							</div>
-						</div>
+						<ClaudeSession
+							title="background"
+							rows={[
+								['user', "scan the watchlist, ping me when it's done"],
+								['tool', 'repld', 'defer(acme.scan(watchlist), "account scan")'],
+								['result', '\'a91f6c02d4e1\' · <span class="hl">running in the background</span>'],
+							]}
+						/>
 						<div class="toast" id="toast">
 							<p class="cc-peer">@ repld❯</p>
 							<p>3 new: Re: term sheet</p>
@@ -794,7 +771,7 @@ linkable (other projects — repld gist add &lt;name&gt;):
 				overflow-x: auto;
 			}
 
-			/* ---------- session card (you ↔ claude scenes) ---------- */
+			/* ---------- pipeline card (section 04) ---------- */
 			.session-card {
 				border: 1px solid var(--color-line);
 				border-radius: 10px;
@@ -829,36 +806,6 @@ linkable (other projects — repld gist add &lt;name&gt;):
 				font-size: 13.5px;
 				line-height: 1.95;
 				overflow-x: auto;
-			}
-			.sc-line {
-				white-space: pre-wrap;
-				word-break: break-word;
-			}
-			.sc-you .pr {
-				color: var(--color-amber);
-				font-weight: 700;
-				margin-right: 8px;
-			}
-			.sc-claude .pr {
-				color: var(--color-accent);
-				font-weight: 700;
-				margin-right: 8px;
-			}
-			.sc-say {
-				color: var(--color-bright);
-			}
-			.sc-act {
-				color: var(--color-fg);
-			}
-			.sc-out {
-				color: var(--color-muted);
-				padding-left: 1.8em;
-			}
-			.sc-out .hl {
-				color: var(--color-accent);
-			}
-			.sc-gap {
-				height: 11px;
 			}
 			/* controls pipeline timeline */
 			.sc-timeline {

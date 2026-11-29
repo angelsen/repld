@@ -1,0 +1,415 @@
+---
+// A Claude Code session, drawn after the real transcript (read from 2.1.332) in the site's palette.
+// Rows are server-rendered; with `hero` they replay on the client: a `user` row is typed in the
+// input box and sent up, the rest land in order.
+type Row =
+	| ['user' | 'say' | 'result' | 'more', string]
+	| ['tool', string, string]
+	| ['push', string, string];
+
+interface Props {
+	title: string;
+	rows: Row[];
+	hero?: boolean;
+}
+
+const { title, rows, hero = false } = Astro.props;
+
+// Claude Code's start-up figure: quadrant-block characters, with the cells in EYES drawn dark so
+// their unset quadrant reads as an eye.
+const FIGURE = [' ▐▛███▛█', '▝▜██████▀', ' ▝▝   ▝▝'];
+const EYES = [[2, 3, 4, 5, 6, 7], [2, 3, 4, 5, 6], []];
+const QUADS: Record<string, number[]> = {
+	'█': [1, 1, 1, 1],
+	'▀': [1, 1, 0, 0],
+	'▐': [0, 1, 0, 1],
+	'▛': [1, 1, 1, 0],
+	'▜': [1, 1, 0, 1],
+	'▝': [0, 1, 0, 0],
+};
+// A terminal cell is twice as tall as wide, so a quadrant is 1 by 2 in a grid of 2 columns per cell.
+const figure = FIGURE.flatMap((row, y) =>
+	[...row].flatMap((ch, x) =>
+		(QUADS[ch] ?? [0, 0, 0, 0]).flatMap((on, q) =>
+			on || EYES[y].includes(x)
+				? [{ x: x * 2 + (q % 2), y: y * 4 + (q > 1 ? 2 : 0), eye: !on }]
+				: [],
+		),
+	),
+);
+---
+
+<div class:list={['cc', { hero }]} aria-label={`Claude Code session: ${title}`}>
+	<div class="cc-bar">
+		{
+			hero ? (
+				<>
+					<span class="dot dot-r" />
+					<span class="dot dot-y" />
+					<span class="dot dot-g" />
+				</>
+			) : (
+				<span class="cc-dot" />
+			)
+		}
+		<span class="cc-title">{title}</span>
+		{
+			hero && (
+				<span class="cc-live">
+					<span class="pulse" />
+					live
+				</span>
+			)
+		}
+	</div>
+	<div class="cc-body">
+		{
+			hero && (
+				<div class="banner">
+					<svg viewBox="0 0 18 12" aria-hidden="true">
+						{figure.map((c) => (
+							<rect x={c.x} y={c.y} width="1.04" height="2.04" class={c.eye ? 'eye' : ''} />
+						))}
+					</svg>
+					<div>
+						<p>
+							<b>Claude Code</b>
+						</p>
+						<p class="dim">repld · MCP connected</p>
+						<p class="dim">~/my-project</p>
+					</div>
+				</div>
+			)
+		}
+		{
+			rows.map(([kind, a, b]) => (
+				<p class:list={['row', kind]} data-kind={kind}>
+					{kind === 'user' && <span class="txt">{a}</span>}
+					{kind === 'tool' && (
+						<Fragment>
+							<b>{a}</b>({b})
+						</Fragment>
+					)}
+					{(kind === 'result' || kind === 'more') && <Fragment set:html={a} />}
+					{kind === 'say' && a}
+					{kind === 'push' && (
+						<span class="cc-push">
+							Message from @{a}: <i>{b}</i>
+						</span>
+					)}
+				</p>
+			))
+		}
+		{
+			hero && (
+				<div class="box">
+					<p class="spin">
+						<i>✻</i> Brewing…
+					</p>
+					<p class="in">
+						<span class="typed" />
+						<span class="cursor" />
+					</p>
+					<p class="stat">⏵⏵ auto mode on</p>
+				</div>
+			)
+		}
+	</div>
+</div>
+
+<style>
+	.cc {
+		background: var(--color-panel-2);
+		border: 1px solid var(--color-line);
+		border-radius: 10px;
+		box-shadow:
+			0 0 0 1px rgb(0 0 0 / 0.4),
+			0 22px 60px -30px rgb(60 232 130 / 0.25),
+			0 8px 30px rgb(0 0 0 / 0.5);
+		overflow: hidden;
+	}
+	.cc.hero {
+		box-shadow:
+			0 0 0 1px rgb(0 0 0 / 0.4),
+			0 24px 80px -24px rgb(60 232 130 / 0.18),
+			0 8px 40px rgb(0 0 0 / 0.55);
+	}
+	.cc-bar {
+		align-items: center;
+		background: var(--color-panel);
+		border-bottom: 1px solid var(--color-line);
+		color: var(--color-muted);
+		display: flex;
+		font-size: 11px;
+		gap: 8px;
+		letter-spacing: 0.14em;
+		padding: 9px 15px;
+		text-transform: uppercase;
+	}
+	.cc-dot {
+		background: var(--color-accent);
+		border-radius: 50%;
+		box-shadow: 0 0 9px rgb(60 232 130 / 0.7);
+		height: 7px;
+		width: 7px;
+	}
+	.dot {
+		border-radius: 50%;
+		height: 11px;
+		opacity: 0.85;
+		width: 11px;
+	}
+	.dot-r {
+		background: #ff5f57;
+	}
+	.dot-y {
+		background: #febc2e;
+	}
+	.dot-g {
+		background: #28c840;
+	}
+	.hero .cc-title {
+		margin-left: 6px;
+	}
+	.cc-live {
+		align-items: center;
+		color: var(--color-accent);
+		display: flex;
+		gap: 6px;
+		margin-left: auto;
+	}
+	.pulse {
+		animation: pulse 2s ease-in-out infinite;
+		background: var(--color-accent);
+		border-radius: 50%;
+		height: 7px;
+		width: 7px;
+	}
+	@keyframes pulse {
+		0%,
+		100% {
+			box-shadow: 0 0 0 0 rgb(60 232 130 / 0.55);
+		}
+		50% {
+			box-shadow: 0 0 0 5px rgb(60 232 130 / 0);
+		}
+	}
+
+	.cc-body {
+		font-size: 13.5px;
+		line-height: 1.6;
+		padding: 16px 18px 18px;
+	}
+	.cc-body p {
+		margin: 0;
+	}
+	.dim {
+		color: var(--color-cc-dim);
+	}
+	.banner {
+		align-items: center;
+		display: flex;
+		gap: 1.1em;
+		line-height: 1.45;
+		margin-bottom: 0.9em;
+	}
+	/* Three terminal rows tall, drawn as rects so no font's block glyphs are involved. */
+	.banner svg {
+		fill: var(--color-amber);
+		flex-shrink: 0;
+		height: 4.35em;
+		shape-rendering: crispEdges;
+		width: calc(4.35em * 18 / 12 * 0.83);
+	}
+	.banner .eye {
+		fill: var(--color-ink);
+	}
+	.banner b {
+		color: var(--color-bright);
+	}
+
+	/* Every row hangs under its two-column mark, as Claude Code wraps it. */
+	.row {
+		overflow-wrap: anywhere;
+		padding-left: 2ch;
+		text-indent: -2ch;
+	}
+	.row::before {
+		content: '● ';
+	}
+	.row + .row:not(.result, .more) {
+		margin-top: 0.75em;
+	}
+	.user {
+		background: rgb(255 255 255 / 0.07);
+		color: var(--color-bright);
+		margin-inline: -8px;
+		padding-inline: calc(8px + 2ch) 8px;
+	}
+	.user::before {
+		color: var(--color-cc-dim);
+		content: '❯ ';
+	}
+	.tool::before {
+		color: var(--color-accent);
+	}
+	.tool b {
+		color: var(--color-bright);
+	}
+	.say {
+		color: var(--color-bright);
+	}
+	.result,
+	.more {
+		color: var(--color-fg);
+		padding-left: 4ch;
+		text-indent: -2ch;
+	}
+	.result::before {
+		color: var(--color-cc-dim);
+		content: '⎿ ';
+	}
+	.more {
+		text-indent: 0;
+	}
+	.more::before {
+		content: none;
+	}
+	.row :global(.hl) {
+		color: var(--color-accent);
+	}
+	.push::before {
+		color: var(--color-cc-dim);
+		content: '› ';
+	}
+
+	.box {
+		margin-top: 0.9em;
+	}
+	.spin {
+		color: var(--color-amber);
+		visibility: hidden;
+	}
+	.spin.on {
+		visibility: visible;
+	}
+	.spin i {
+		animation: spin 1.2s steps(1) infinite;
+		display: inline-block;
+		font-style: normal;
+	}
+	@keyframes spin {
+		50% {
+			opacity: 0.35;
+		}
+	}
+	.in {
+		border-block: 1px solid var(--color-muted);
+		margin-top: 0.35em;
+		min-height: calc(1.6em + 0.7em);
+		overflow-wrap: anywhere;
+		padding: 0.35em 0 0.35em 2ch;
+		text-indent: -2ch;
+	}
+	.in::before {
+		content: '❯ ';
+	}
+	.cursor {
+		animation: blink 1.06s steps(1) infinite;
+		background: var(--color-fg);
+		display: inline-block;
+		height: 1.1em;
+		vertical-align: text-bottom;
+		width: 8px;
+	}
+	@keyframes blink {
+		50% {
+			opacity: 0;
+		}
+	}
+	.stat {
+		color: var(--color-cc-dim);
+		font-size: 0.9em;
+		padding: 0.3em 0 0 2ch;
+	}
+
+	/* The hero's rows keep their space while hidden, so nothing below moves as they land. */
+	.hero .row {
+		visibility: hidden;
+	}
+	.hero .row.shown {
+		visibility: visible;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.hero .push.shown .cc-push {
+			animation: arrive 1.1s ease-out;
+			border-radius: 4px;
+		}
+	}
+	@keyframes arrive {
+		0% {
+			background: rgb(255 180 84 / 0.28);
+		}
+	}
+
+	@media (max-width: 560px) {
+		.cc-body {
+			font-size: 11.5px;
+			padding: 13px 12px 14px;
+		}
+		.user {
+			margin-inline: -6px;
+			padding-inline: calc(6px + 2ch) 6px;
+		}
+	}
+</style>
+
+<script>
+	const hero = document.querySelector<HTMLElement>('.cc.hero');
+	if (hero) {
+		const rows = [...hero.querySelectorAll<HTMLElement>('.row')];
+		const typed = hero.querySelector<HTMLElement>('.typed')!;
+		const spin = hero.querySelector<HTMLElement>('.spin')!;
+		const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+		// How long a row waits before it lands, by kind.
+		const BEAT: Record<string, number> = {
+			tool: 650,
+			result: 320,
+			more: 120,
+			say: 600,
+			push: 1500,
+		};
+
+		const play = async () => {
+			if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+				rows.forEach((r) => r.classList.add('shown'));
+				return;
+			}
+			// wait for the boot preloader to finish (fallback timeout if it never fires)
+			if (!(window as any).__heroReady) {
+				await new Promise<void>((res) => {
+					addEventListener('repld:heroready', () => res(), { once: true });
+					setTimeout(res, 3000);
+				});
+			}
+			await sleep(700);
+			for (const row of rows) {
+				const kind = row.dataset.kind!;
+				if (kind === 'user') {
+					for (const ch of row.querySelector('.txt')!.textContent ?? '') {
+						typed.textContent += ch;
+						await sleep(16 + Math.random() * 34);
+					}
+					await sleep(380);
+					typed.textContent = '';
+				} else {
+					await sleep(BEAT[kind]);
+				}
+				row.classList.add('shown');
+				// Claude is at work from a turn's start (a prompt or a push) until it has spoken.
+				spin.classList.toggle('on', kind !== 'say');
+			}
+		};
+		play();
+	}
+</script>
