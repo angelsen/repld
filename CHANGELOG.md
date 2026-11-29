@@ -10,6 +10,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+### Fixed
+
+### Removed
+
+## [0.25.1] - 2026-11-29
+
+### Changed
+
 - **A push reads as a message from repld, not as your own prompt.** Each inbox message is wrapped in Claude Code's `cross-session-message` envelope, so the terminal shows one line, `Message from @repld-<kind>:` and the push's first line, with the rest behind ctrl+o. The metadata line `[repld push kind="..." ...]` moves from the top of the message to its end. What the model reads around the message is unchanged. Measured on Claude Code 2.1.332.
 - **`notify`'s help says what Claude Code does with repeats and bursts.** A push whose text equals the previous one inside 30 s is dropped by the client, and so is everything past 30 pushes in a burst; the write still succeeds, so `notify(session=...)` answers `True`. Read from Claude Code 2.1.332.
 
@@ -18,7 +26,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A gist dependency you decline at boot is asked about once.** A kernel started in a pane asked `Install? [Y/n]` for the missing packages, and after a no asked again for each gist that carries tools, holding the first call from another kernel until every prompt was answered. A requirement declined at a prompt is now remembered until the kernel restarts.
 - **A push meta value with a newline or a double quote no longer breaks the `[repld push ...]` line.** Each value is written as a JSON string (`note="a\nb"`, a backslash doubled), and a push with no meta ends `[repld push]`.
 
-### Removed
 
 ## [0.25.0] - 2026-11-29
 
