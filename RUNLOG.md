@@ -1544,7 +1544,11 @@ Left behind: nothing. The scratch project, its two kernels and the stub in `./gi
     (nine global gists want it, this project has none of them), and after "n" asked again
     for `finn`, then for `msft_partners`, one prompt per gist that carries tools. The peer
     call waited on the bootstrap the whole time. A headless start asks nothing (row 10).
-    Not changed (`TODO.md:/declined at boot is asked again/`). ran: row 1, once.
+    A requirement declined at a prompt is now remembered for the process
+    (`src/repld/gist_deps.py:/^_declined/`). ran: row 1 for the break; for the fix a pane-started
+    kernel in a scratch project with its own `.venv`, one prompt, then `finn.py: failed to
+    import` and the same for `msft_partners.py`, and phase 12's
+    `tests/phases/links.py:/RUNLOG break 33/`.
 
 Seen and not changed: the service pane prints the gist's API listing after every peer call
 (four calls, four listings); the stub's docstring cuts the peer's first line mid-word

@@ -69,6 +69,12 @@ def _parse_pkg_name(req: str) -> str:
 
 _dist_to_import: dict[str, list[str]] | None = None
 
+# Package names a human said no to at a prompt in this process.  Boot asks for
+# all of them at once, and each gist import that follows rescans its own file:
+# without this a "no" at boot is asked again once per gist that carries tools.
+# Names, not requirement strings: two gists spell one package differently.
+_declined: set[str] = set()
+
 
 def _distribution_import_names(dist_name: str) -> list[str]:
     """Return the top-level import names an installed distribution provides.
@@ -486,10 +492,19 @@ def _target_python() -> str:
 
 
 def install_deps(missing: list[_DepInfo]) -> bool:
-    """Prompt the user and install missing deps.  True if anything was installed."""
+    """Prompt the user and install missing deps.  True if anything was installed.
+
+    A requirement declined at a prompt is not asked for again by this process.
+    """
     import shutil
     import subprocess
 
+    # Only where a prompt would follow: with nobody to ask, the report below
+    # is the one place the install command is printed, declined or not.
+    if _can_prompt():
+        missing = [
+            d for d in missing if _parse_pkg_name(d.requirement) not in _declined
+        ]
     if not missing:
         return False
 
@@ -545,7 +560,11 @@ def install_deps(missing: list[_DepInfo]) -> bool:
         selected = _prompt_dep_selection(missing)
     except EOFError, KeyboardInterrupt:
         _tty_write("\n")
+        _declined.update(_parse_pkg_name(d.requirement) for d in missing)
         return False
+    _declined.update(
+        _parse_pkg_name(d.requirement) for d in missing if d not in selected
+    )
     if not selected:
         return False
 

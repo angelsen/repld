@@ -263,14 +263,18 @@ def _dep_install_tty_gate() -> None:
         raise AssertionError("install_deps shelled out without consent")
 
     class _FakeStdin:
-        def __init__(self, tty: bool) -> None:
+        def __init__(self, tty: bool, answer: str = "") -> None:
             self._tty = tty
+            # "" is what /dev/null gives you, and what a bare Enter gives.
+            self.answer = answer
+            self.reads = 0
 
         def isatty(self) -> bool:
             return self._tty
 
         def readline(self) -> str:
-            return ""  # what /dev/null gives you, and what a bare Enter gives
+            self.reads += 1
+            return self.answer
 
     try:
         subprocess.run = _spy
@@ -289,10 +293,25 @@ def _dep_install_tty_gate() -> None:
             needy,
             "tty + bare Enter → consent preserved",
         )
+
+        # RUNLOG break 33: a "no" at boot was asked again by each gist import.
+        sys.__stdin__ = refuser = _FakeStdin(tty=True, answer="n\n")
+        assert_eq(gist_deps.install_deps(needy), False, "a no installs nothing")
+        assert_eq(gist_deps.install_deps(needy), False, "…and neither does a rescan")
+        assert_eq(refuser.reads, 1, "a declined requirement is asked for once")
+        respelled = [gist_deps._DepInfo("repld_phantom_pkg_xyz>=1.0", ["other"])]
+        assert_eq(gist_deps.install_deps(respelled), False, "another spelling of it")
+        assert_eq(refuser.reads, 1, "…is the same package, not asked for again")
+        other = [gist_deps._DepInfo("repld_phantom_other_xyz", ["needy"])]
+        assert_eq(gist_deps.install_deps(needy + other), False, "a new one is declined")
+        assert_eq(refuser.reads, 2, "…after being asked about, alone")
+        assert_eq(calls, [], "no never reached the installer")
     finally:
         subprocess.run = orig_run
         sys.__stdin__ = orig_stdin
+        gist_deps._declined.clear()
     print("  ✓ headless kernel declines gist-dep install; a tty still consents")
+    print("  ✓ a gist dep declined at a prompt is not asked for again")
 
 
 def _parse_pkg_name_checks() -> None:

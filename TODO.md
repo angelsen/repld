@@ -195,10 +195,7 @@ infinite scroll.
   (RUNLOG, Session 4, "The live check, local", rows 1 to 10): calls, typed errors, cancel, `gather`,
   a stub and its drift check, a stopped peer and `start=True`. `voice-api` itself was not started,
   since its `repld_init.py` raises a tunnel and points the phone number at it.
-- [ ] A gist dependency declined at boot is asked again, once per gist that carries tools, and a peer
-  call to a kernel started in a pane waits behind the prompts (RUNLOG, break 33: 50 s). Three smaller
-  things from the same run: the API listing printed in the service pane after every peer call, the
-  stub docstring cut mid-word, and `gist stub --check` telling a stopped peer's stub to regenerate.
+- [ ] Three small things from the local peers live check (RUNLOG, Session 4), seen and not changed: the API listing printed in the service pane after every peer call, the stub docstring cut mid-word, and `gist stub --check` telling a stopped peer's stub to regenerate. The break from the same run, a declined gist dependency asked about again (break 33), is fixed. Left from its review, not run: a mistyped answer at the install prompt (`1-3`, `yse`) reads as a no and is remembered like one until the restart, and a yes whose install fails is asked and tried again by each gist import.
 - [ ] **Remote peers (`host:target`), leftovers from 0.23.0/0.23.1** (recap 66f074dd; live runs
   against the Mac, fredrik@192.168.3.92, macOS 27.2, 2026-11-13):
   - [x] (fixed 2026-11-13: `kernel._shutdown` runs `peers.close_forwards()`; a SIGKILLed kernel
