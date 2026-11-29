@@ -545,9 +545,10 @@ linkable (other projects — repld gist add &lt;name&gt;):
 
 			/* ---------- shell ---------- */
 			main {
+				--gutter: 24px;
 				max-width: var(--shell-w);
 				margin: 0 auto;
-				padding: 0 24px;
+				padding: 0 var(--gutter);
 			}
 			.display {
 				font-family: var(--font-display);
@@ -1006,6 +1007,18 @@ linkable (other projects — repld gist add &lt;name&gt;):
 				}
 			}
 			@media (max-width: 560px) {
+				/* `.sect` clips its overflow, so it spans the screen itself or it would cut the cards below. */
+				.sect {
+					margin-inline: calc(-1 * var(--gutter));
+					padding-inline: var(--gutter);
+				}
+				/* A phone gives a terminal the whole screen width: edge to edge, no side border. */
+				.session-card,
+				.pane.wide {
+					margin-inline: calc(-1 * var(--gutter));
+					border-inline: 0;
+					border-radius: 0;
+				}
 				.panes {
 					grid-template-columns: minmax(0, 1fr);
 				}
