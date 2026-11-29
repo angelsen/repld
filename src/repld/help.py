@@ -2383,14 +2383,21 @@ A gate with no dialog pushes awaiting_human while blocked.
 notify(content, *, session=None, exclude=None, **meta)
   One-shot push. With no session=, broadcasts to all MCP sessions.
   session=<claude_session_id> targets one Claude Code session by the id
-  claude_sessions() lists — returns True if delivered, False if that
-  session isn't connected. No
+  claude_sessions() lists — returns True if written to its inbox, False if
+  that session isn't connected. No
   fallback to broadcast and no queue: a miss is dropped. (A task's own
   completion push is different: it is owed to the asking session id for
   an hour and delivered when a connection carrying that id returns.)
   exclude=<claude_session_id> — only meaningful alongside the broadcast
   path (session left None; ignored otherwise) — skips that one session,
   e.g. a self-report whose caller already has the result synchronously.
+  True means written to the session's inbox, not read. Claude Code (read
+  from 2.1.332; the limits can change) drops a push identical to the
+  previous one inside 30 s, metadata included, and everything past 30
+  pushes in a burst (one more every 2 s), counted over every push kind a
+  kernel sends that session, task_done included. A changing meta value
+  (n=3) keeps two equal messages apart; send one summary, not a push per
+  item; a completion that never arrived is still in get_task(task_id).
 
 claude_sessions()
   Returns a list of (claude_session_id, project_dir, kind) tuples, one per
@@ -2693,7 +2700,9 @@ Injected into __main__:
                                session=<claude_session_id> targets one by the
                                id claude_sessions() lists — returns False if
                                it's not connected (no fallback to broadcast),
-                               True if delivered, None on a plain broadcast.
+                               True if written to its inbox (the client may
+                               still drop a repeat or a burst: `repld help
+                               gates`), None on a plain broadcast.
                                exclude=<claude_session_id> — only with session
                                left None — skips that one session from the
                                broadcast.

@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - **A push reads as a message from repld, not as your own prompt.** Each inbox message is wrapped in Claude Code's `cross-session-message` envelope, so the terminal shows one line, `Message from @repld-<kind>:` and the push's first line, with the rest behind ctrl+o. The metadata line `[repld push kind="..." ...]` moves from the top of the message to its end. What the model reads around the message is unchanged. Measured on Claude Code 2.1.332.
+- **`notify`'s help says what Claude Code does with repeats and bursts.** A push whose text equals the previous one inside 30 s is dropped by the client, and so is everything past 30 pushes in a burst; the write still succeeds, so `notify(session=...)` answers `True`. Read from Claude Code 2.1.332.
 
 ### Fixed
 

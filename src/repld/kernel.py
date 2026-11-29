@@ -271,7 +271,7 @@ def _notify(content, *, session=None, exclude=None, **meta) -> bool | None:
 
     session=None (default) broadcasts to every connected MCP session,
     returning None. session=<claude_session_id> targets one session by the
-    id claude_sessions() lists, returning True if delivered, False if that
+    id claude_sessions() lists, returning True if written to its inbox, False if that
     session isn't connected or the write failed (a `bg` session's inbox socket
     is gone). No fallback to broadcast on a miss: that would
     defeat the point of asking for one session specifically.

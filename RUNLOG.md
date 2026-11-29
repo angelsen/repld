@@ -1460,3 +1460,15 @@ suite pins it. Not run and not fixed: a meta value holding a newline or a quote
     succeeds either way, so `notify` answers `True` and an owed `task_done` is marked sent.
     A page logging 30 console errors can cost the next task its completion push. Not
     changed (`TODO.md:/Claude Code drops a push identical/`). ran: row K, 30 of 40.
+
+How near real use comes to breaks 31 and 32: the guard's two rules replayed over every
+`queue-operation` `enqueue` line that opens with a repld push, per transcript file, by
+`~/.claude/projects` scan on 2026-11-29. 57,449 pushes in 2,960 files, 2026-08-24 to
+2026-11-28 (more files than the baseline's 1,278: subagent and worktree copies were not
+set aside). 16 would have been dropped by the rate limit, in two sessions (15 in one
+`supervise` session: `controls` 8, `run_step` 6, `task_done` 1; one `console_error` in
+`klara`), and 194 as repeats inside 30 s. 11 sessions had a minute with more than 30
+pushes, all in `supervise`, which is deprecated. So pacing repld's writes is not built;
+`notify`'s help says what the guard does (`src/repld/help.py:/True means written to the session/`).
+ran: the replay; a transcript file stands in for a session's inbox, and the pushes then
+rode channels, which had no such guard.

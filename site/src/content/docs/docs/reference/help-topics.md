@@ -89,6 +89,8 @@ notify(content, *, session=None, exclude=None, **meta)
 
 Push a message to the agent. It arrives from `repld-<kind>`, ending in the line `[repld push kind="..." ...]` that carries the metadata.
 
+A push that was written is not always read. Claude Code (read from 2.1.332; the limits can change) drops a push identical to the previous one inside 30 s, metadata included, and everything past 30 pushes in a burst (one more every 2 s), counted over every push kind a kernel sends that session, `task_done` included. A changing meta value (`n=3`) keeps two equal messages apart; send one summary, not a push per item; a completion that never arrived is still in `get_task(task_id)`.
+
 `session=<claude_session_id>` targets one connected Claude Code session instead of broadcasting — returns `True` if delivered, `False` if that session isn't connected (no fallback to broadcast). `exclude=<claude_session_id>` — only meaningful with `session` left at its default — skips that one session from an otherwise-broadcast push, e.g. a self-report whose caller already has the result synchronously and doesn't need it echoed back.
 
 ```python
