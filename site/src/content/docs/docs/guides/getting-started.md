@@ -60,6 +60,34 @@ claude mcp add repld-scratch -- repld bridge --ephemeral
 
 It inverts both halves. The kernel starts the moment the bridge does, at a private socket under `$XDG_RUNTIME_DIR/repld/ephemeral/` that no other bridge can resolve, so nothing attaches to it and it attaches to nothing. When the bridge's stdin closes it sends the kernel SIGTERM (giving `@every` tickers and `defer()` tasks their usual shutdown drain), and removes the directory. If the bridge dies without closing stdin — a kill, a timeout — the kernel notices on its own and exits the same way. The kernel still runs in your cwd, so `./gists`, `repld_init.py`, `.env` and `.venv` binding all apply as usual. It can't be combined with `--socket` (and ignores `REPLD_SOCKET`): the flag's whole point is a path nothing else could already be using.
 
+## What a push looks like
+
+Background work reports back on its own. Say Claude starts a long job with `defer()`:
+
+```python
+defer(acme.scan(watchlist), "account scan")
+```
+
+When the task ends, Claude Code (2.1.332 here) prints one dim line in the conversation, and Claude reads the message behind it:
+
+```
+› Message from @repld-task_done: [repld] task a91f6c02d4e1 "account scan" done (ctrl+o to expand)
+```
+
+Press ctrl+o for the whole message:
+
+```
+@ repld-task_done❯
+  [repld] task a91f6c02d4e1 "account scan" done
+  {'rows': 142}
+  [full output: /run/user/1000/repld/88968-a91f6c02d4e1.out]
+  [repld push kind="task_done" task_id="a91f6c02d4e1" error="0" label="account scan"]
+```
+
+The first line is the summary, and the only one the collapsed view shows. Then come the task's value, the file holding its full output, and a last line with the push's kind and fields, which is how Claude tells one push from another.
+
+The sender's name carries the kind: `@repld-task_done` for a finished task, `@repld` for a bare `notify("...")`, `@repld-inbox` for `notify("...", kind="inbox")`. An error is not drawn differently; `error="1"` on the last line marks it.
+
 ## Watching the kernel
 
 You don't have to start a kernel by hand, but you can watch and control one from any terminal:

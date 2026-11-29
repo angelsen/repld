@@ -250,11 +250,15 @@ linkable (other projects — repld gist add &lt;name&gt;):
 						<div class="toast" id="toast">
 							<p class="cc-peer">@ repld❯</p>
 							<p>3 new: Re: term sheet</p>
+							<p class="meta">[repld push folder="inbox" unread="3"]</p>
 						</div>
 						<div class="toast toast-2" id="toast2">
 							<p class="cc-peer">@ repld-task_done❯</p>
 							<p>[repld] task a91f6c02d4e1 "account scan" done</p>
 							<p>{"{'rows': 142}"}</p>
+							<p class="meta">
+								[repld push kind="task_done" task_id="a91f6c02d4e1" error="0" label="account scan"]
+							</p>
 						</div>
 					</div>
 				</div>
@@ -851,6 +855,10 @@ linkable (other projects — repld gist add &lt;name&gt;):
 			}
 			.toast p:not(.cc-peer) {
 				padding-left: 2ch;
+			}
+			.toast .meta {
+				color: var(--color-cc-dim);
+				overflow-wrap: anywhere;
 			}
 
 			/* progression */
