@@ -189,10 +189,10 @@ console.debug("__controls__", JSON.stringify({
 }))
 ```
 
-repld intercepts this in the CDP event stream and pushes a channel notification:
+repld intercepts this in the CDP event stream and pushes it to the session, where Claude Code shows:
 
 ```
-⚡ channel · [controls] auth.login(email: "user@example.com") — state: "anonymous" → "user@example.com" (342ms)
+› Message from @repld-controls: [controls] auth.login(email: "user@example.com") — state: "anonymous" → "user@example.com" (342ms)
 ```
 
 ### Custom sink

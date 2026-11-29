@@ -3,7 +3,7 @@
 // then replayed as a typewriter timeline on the client. Line kinds:
 //   type   — typed at the prompt, char by char
 //   out    — kernel output, appears at once
-//   chan   — channel notification, slides in
+//   chan   — a push, as Claude Code's collapsed transcript prints it
 ---
 
 <div class="term" id="hero-term" aria-label="repld session demo">
@@ -27,11 +27,11 @@
 			>
 		</div>
 		<div class="tline" data-kind="out">
-			<span class="txt dim">⇢ task a91f · backgrounded — session stays free</span>
+			<span class="txt dim">⇢ task a91f6c02d4e1 · backgrounded — session stays free</span>
 		</div>
 		<div class="tline" data-kind="chan">
-			<span class="txt"
-				><span class="zap">⚡ channel</span> · task_done · account scan — 142 rows · 38s</span
+			<span class="txt cc-push"
+				>› Message from @repld-task_done<i>: [repld] task a91f6c02d4e1 "account scan" done</i></span
 			>
 		</div>
 		<div class="tline" data-kind="type" data-who="you">
@@ -153,17 +153,22 @@
 	.dim {
 		color: var(--color-muted);
 	}
-	.tline[data-kind='chan'] .txt {
-		display: inline-block;
-		border: 1px solid rgb(255 180 84 / 0.35);
-		background: rgb(255 180 84 / 0.07);
-		border-radius: 6px;
-		padding: 2px 10px;
-		margin: 4px 0;
+	.tline[data-kind='chan'] {
+		padding-left: 2ch;
+		text-indent: -2ch;
 	}
-	.zap {
-		color: var(--color-amber);
-		font-weight: 700;
+	.tline[data-kind='chan'] .txt {
+		border-radius: 4px;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.tline.shown[data-kind='chan'] .txt {
+			animation: arrive 1.1s ease-out;
+		}
+	}
+	@keyframes arrive {
+		0% {
+			background: rgb(255 180 84 / 0.28);
+		}
 	}
 
 	:global(.cursor) {

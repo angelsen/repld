@@ -10,6 +10,9 @@
 	--color-bright: #eef4fb;
 	--color-accent: #3ce882;
 	--color-amber: #ffb454;
+	/* Claude Code's own greys and peer teal (xterm 246 and 37), for lines shown as it prints them. */
+	--color-cc-dim: #949494;
+	--color-cc-peer: #00afaf;
 	--font-mono: var(--font-geist-mono), ui-monospace, 'SFMono-Regular', monospace;
 	--font-display: var(--font-bricolage), system-ui, sans-serif;
 }
@@ -381,4 +384,13 @@ code.c {
 	html.js [data-anim] .narrow {
 		visibility: hidden;
 	}
+}
+
+/* A push in Claude Code's transcript: collapsed, one dim line with the content in italics;
+   expanded, a teal `@ sender❯` header over the body. */
+.cc-push {
+	color: var(--color-cc-dim);
+}
+.cc-peer {
+	color: var(--color-cc-peer);
 }

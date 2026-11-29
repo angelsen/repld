@@ -266,15 +266,18 @@ linkable (other projects — repld gist add &lt;name&gt;):
 									>
 								</div>
 								<div class="sc-line sc-out">
-									⤷ task a91f · <span class="hl">running in the background</span>
+									⤷ task a91f6c02d4e1 · <span class="hl">running in the background</span>
 								</div>
 							</div>
 						</div>
 						<div class="toast" id="toast">
-							<span class="zap">⚡ channel</span> · every · watch_inbox — "3 new — Re: term sheet"
+							<p class="cc-peer">@ repld❯</p>
+							<p>3 new: Re: term sheet</p>
 						</div>
 						<div class="toast toast-2" id="toast2">
-							<span class="zap">⚡ channel</span> · task_done · account scan — 142 rows · 38s
+							<p class="cc-peer">@ repld-task_done❯</p>
+							<p>[repld] task a91f6c02d4e1 "account scan" done</p>
+							<p>{"{'rows': 142}"}</p>
 						</div>
 					</div>
 				</div>
@@ -883,9 +886,10 @@ linkable (other projects — repld gist add &lt;name&gt;):
 				color: var(--color-muted);
 			}
 			.toast {
-				position: absolute;
-				right: -14px;
-				bottom: -26px;
+				position: relative;
+				width: fit-content;
+				max-width: 100%;
+				margin: -12px 0 0 auto;
 				border: 1px solid rgb(255 180 84 / 0.4);
 				background: rgb(20 17 12 / 0.96);
 				border-radius: 8px;
@@ -894,17 +898,12 @@ linkable (other projects — repld gist add &lt;name&gt;):
 				box-shadow: 0 12px 40px rgb(0 0 0 / 0.5);
 			}
 			.toast-2 {
-				right: 22px;
-				bottom: 28px;
+				margin: 10px 28px 0 auto;
 				border-color: rgb(60 232 130 / 0.4);
 				background: rgb(12 20 15 / 0.96);
 			}
-			.toast-2 .zap {
-				color: var(--color-accent);
-			}
-			.zap {
-				color: var(--color-amber);
-				font-weight: 700;
+			.toast p:not(.cc-peer) {
+				padding-left: 2ch;
 			}
 
 			/* progression */
@@ -1016,13 +1015,8 @@ linkable (other projects — repld gist add &lt;name&gt;):
 					grid-template-columns: minmax(0, 1fr);
 					gap: 32px;
 				}
-				.toast {
-					right: 0;
-					bottom: -34px;
-				}
 				.toast-2 {
-					right: 10px;
-					bottom: 24px;
+					margin-right: 10px;
 				}
 			}
 			@media (max-width: 560px) {
