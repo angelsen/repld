@@ -297,6 +297,16 @@ code.c {
 		font-size: 12px;
 		padding: 16px;
 	}
+	/* The corner label sits over the first code line at this width, so the code starts below it. */
+	.code-card:has(.code-label) pre {
+		padding-top: 34px;
+	}
+	/* Edge to edge on a phone; `--gutter` is the editorial shell's side padding. */
+	.editorial .code-card {
+		margin-inline: calc(-1 * var(--gutter));
+		border-inline: 0;
+		border-radius: 0;
+	}
 }
 
 /* ---- back-links (editorial outros) ---- */
