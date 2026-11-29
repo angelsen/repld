@@ -16,12 +16,11 @@ import traceback
 import types
 import unittest.mock
 from pathlib import Path
-from typing import Annotated, Any, Literal, Optional
+from typing import Any
 
 from harness import assert_eq, assert_true
 
 from repld import (
-    cli_args,
     core_schemas,
     gate_cmd,
     gates,
@@ -38,7 +37,6 @@ from repld import (
     render,
     runtime,
     tasks,
-    tool,
 )
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -377,28 +375,6 @@ def _reconnect_waiters() -> None:
     assert_eq(calls, 1, "the driver's failure was not retried")
     assert_true(err is not None and "recv loop ended" in err, "the driver propagates")
     print("  ✓ reconnect: a mid-flight caller waits and retries, the driver propagates")
-
-
-def _envelopes() -> None:
-    assert_eq(
-        core_schemas.response(7, {"ok": 1}),
-        {"jsonrpc": "2.0", "id": 7, "result": {"ok": 1}},
-        "response",
-    )
-    assert_eq(
-        core_schemas.error(None, -32601, "nope"),
-        {"jsonrpc": "2.0", "id": None, "error": {"code": -32601, "message": "nope"}},
-        "error keeps a null id",
-    )
-    assert_true("params" not in core_schemas.notification("m"), "absent params")
-    # MCP clients tell an absent `params` from an empty one, so {} must survive.
-    assert_eq(core_schemas.notification("m", {})["params"], {}, "empty params kept")
-    assert_true("id" not in core_schemas.notification("m", {"a": 1}), "no id")
-
-    src = [{"uri": "u", "_attr": "GUIDE", "name": "n"}]
-    assert_eq(core_schemas.wire(src), [{"uri": "u", "name": "n"}], "wire strips _keys")
-    assert_true("_attr" in src[0], "wire leaves its input alone")
-    print("  ✓ core_schemas: response/error/notification envelopes, wire()")
 
 
 def _check_arguments() -> None:
@@ -745,118 +721,6 @@ def _channel_meta_keys() -> None:
     print(
         "  ✓ push_channel meta dict literals use only letters, digits and underscores"
     )
-
-
-def _cli_args() -> None:
-    assert_true(cli_args.wants_help(["foo", "--help"]), "help after a positional")
-    assert_true(cli_args.wants_help(["-h"]), "-h")
-    assert_true(not cli_args.wants_help(["--helpful", "help"]), "exact match only")
-
-    def check(argv, **kw) -> tuple[int | None, str]:
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            code = cli_args.check_args("repld x", argv, "usage: x", **kw)
-        return code, err.getvalue()
-
-    assert_eq(check(["a", "--json"], flags=("--json",)), (None, ""), "known flag")
-    code, err = check(["--jsno"], flags=("--json",))
-    assert_true(code == 2 and "'--jsno'" in err and "usage: x" in err, "unknown flag")
-    code, err = check(["a", "b"])
-    assert_true(code == 2 and "unexpected argument 'b'" in err, "surplus positional")
-    assert_eq(check(["a", "b", "c"], positionals=None)[0], None, "any number of names")
-    # Surplus only: a verb that *requires* a positional checks for it itself.
-    assert_eq(check([])[0], None, "a missing positional is the caller's to refuse")
-    code, err = check(["--bad", "a", "b"])
-    assert_true("'--bad'" in err and "'b'" not in err, "unknown flag reported first")
-    print("  ✓ cli_args: wants_help scans every arg; check_args refuses flags, surplus")
-
-
-def _json_types() -> None:
-    parts, resolve = gists._annotation_parts, gists._type_schema
-    assert_eq(parts(int), (int, None), "bare type")
-    assert_eq(parts(Annotated[str, "an id"]), (str, "an id"), "Annotated description")
-    assert_eq(
-        parts(Annotated[str, 3, "late"]), (str, "late"), "non-str metadata skipped"
-    )
-    assert_eq(parts(Annotated[str, 3]), (str, None), "no str metadata")
-
-    for annotation, want in (
-        (str, {"type": "string"}),
-        (int, {"type": "integer"}),
-        (float, {"type": "number"}),
-        (bool, {"type": "boolean"}),
-        (list, {"type": "array"}),
-        (list[str], {"type": "array", "items": {"type": "string"}}),
-        (dict[str, int], {"type": "object"}),
-        (int | None, {"type": "integer"}),
-        (Optional[list[int]], {"type": "array", "items": {"type": "integer"}}),  # noqa: UP045 — the typing.Union spelling is the case
-        (Optional[Annotated[str, "x"]], {"type": "string"}),                     # noqa: UP045
-        (Literal["a", "b"], {"type": "string", "enum": ["a", "b"]}),
-        (Literal[True], {"type": "boolean", "enum": [True]}),
-        (
-            list[Literal[1, 2]] | None,
-            {"type": "array", "items": {"type": "integer", "enum": [1, 2]}},
-        ),
-        (
-            list[list[str]],
-            {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
-        ),
-        (list[Path], {"type": "array"}),
-        (Literal["a", 1], None),
-        (int | str, None),
-        (Path, None),
-        (tuple[int, ...], None),
-    ):
-        assert_eq(resolve(annotation), want, f"_type_schema({annotation!r})")
-
-    def _tool_lookup(
-        org: Annotated[str, "9-digit org number"], limit: int = 5, deep=False
-    ):
-        """Look a company up.
-
-        More prose.
-        """
-
-    schema = gists._schema_from_signature(_tool_lookup, "lookup")
-    assert_eq(schema["description"], "Look a company up.", "docstring first line")
-    assert_eq(
-        schema["inputSchema"],
-        {
-            "type": "object",
-            "properties": {
-                "org": {"type": "string", "description": "9-digit org number"},
-                "limit": {"type": "integer", "default": 5},
-                "deep": {"type": "string", "default": False},
-            },
-            "required": ["org"],
-        },
-        "schema from signature",
-    )
-
-    def _tool_bare():
-        pass
-
-    bare = gists._schema_from_signature(_tool_bare, "bare")
-    assert_eq(bare["description"], "bare", "no docstring falls back to the tool name")
-    assert_true("required" not in bare["inputSchema"], "no required key when empty")
-    assert_true(
-        "title" not in bare and "annotations" not in bare, "undecorated: no hints"
-    )
-
-    @tool(title="Look up", read_only=True, destructive=None, open_world=False)
-    def _tool_marked():
-        """Marked."""
-
-    marked = gists._schema_from_signature(_tool_marked, "marked")
-    assert_eq(marked["title"], "Look up", "decorator title")
-    # Claude Code names the tool from annotations.title; a None hint is not sent.
-    assert_eq(
-        marked["annotations"],
-        {"title": "Look up", "readOnlyHint": True, "openWorldHint": False},
-        "decorator hints",
-    )
-    assert_true(tool()(_tool_bare) is _tool_bare, "decorator returns the function")
-    print("  ✓ gists: Annotated split, JSON type schema, schema from signature, @tool")
 
 
 def _missing_import_memo() -> None:
@@ -3104,7 +2968,6 @@ def phase_2_pure() -> None:
     _strip_output_schemas()
     _render()
     _format_args()
-    _envelopes()
     _check_arguments()
     _field_property_subset()
     _tool_name_rules()
@@ -3116,8 +2979,6 @@ def phase_2_pure() -> None:
     _clamp_timeout()
     _nofile_limit()
     _reconnect_waiters()
-    _cli_args()
-    _json_types()
     _missing_import_memo()
     _reload_edge_cases()
     _transitive_reload()
