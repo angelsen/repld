@@ -174,14 +174,40 @@ Existing variables still win, so a name captured while empty stays empty — `os
 
 ## Answering a prompt
 
-`ask()`, `confirm()` and `choose()` in a cell block until a human responds. On a kernel you started yourself, you answer in its pane; on a pinned browser tab, the pill UI. On the headless kernel the bridge spawned there is neither, so the notification carries the command:
+`ask()`, `confirm()`, `choose()` and `form()` in a cell block until a human responds. Where the question shows up depends on what asked it.
+
+**A cell Claude ran** gets a dialog in Claude Code itself (2.1.332 here), with no command to type:
+
+```
+  MCP server “repld” requests your input
+
+  Send the reply to Kari?
+
+  ❯ ✔ Confirm: ☒
+
+    Accept    Decline
+
+  Esc to answer later · ↑/↓ to navigate · Backspace to unset · Space to toggle
+```
+
+`confirm()` is a checkbox, `choose()` a list to pick from, `ask()` a text field. Accept hands the answer to the cell. Decline makes `confirm()` return `False` and the others raise `GateDeclined`. Esc answers nothing and leaves the gate open.
+
+**A `defer()` task or `repld_init.py`** has no call for Claude Code to hang a dialog on, so the question arrives as a push that carries the command:
+
+```
+› Message from @repld-awaiting_human: awaiting human: Deploy to prod? (ctrl+o to expand)
+```
 
 ```bash
 repld gate                          # list what's pending
 repld gate answer <id> yes
 ```
 
-Everything after `answer <id>` is the answer verbatim, so free text needs no quoting. Flags for the command itself go before `answer`.
+Everything after `answer <id>` is the answer verbatim, so free text needs no quoting. Flags for the command itself go before `answer`. `repld gate` lists a dialog's gate too, so the command answers either kind, from any terminal.
+
+A gate that has to be a dialog is asked in the cell, before the work is deferred: `ok = await confirm(...)`, then `defer()` what depended on it.
+
+Three more places answer any pending gate: the pane of a kernel you started yourself with `repld`, the pill on a pinned browser tab (`confirm` and `choose` only), and the [dashboard](/repld/docs/guides/dashboard/).
 
 ## What's next
 
