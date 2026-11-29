@@ -1513,3 +1513,40 @@ after a reconnect, cancel is a request of its own), and keepalive options in rep
 `ssh` argv.
 
 The Mac test, not run (`TODO.md:/The Mac test for peers over ssh/`).
+
+### The live check, local
+
+The same day, on master at `e1a6d3f0` (the `repld` on `PATH` runs this checkout). A project
+scaffolded for it, `peer-svc`: its own `.venv` with `humanize`, which this project lacks, and
+one gist, `svc`. Its kernel was started by hand in a pane, the caller was this project's
+kernel (pid 186590) through `exec`. `voice-api` was not used: its bootstrap raises a tunnel
+and points a phone number at it.
+
+| row | what ran | result | how |
+| --- | --- | --- | --- |
+| 1 | `peers.list()`, then `svc.size(123456789)` by name | both kernels listed; `'123.5 MB'`, formatted by a package the caller cannot import | ran: live |
+| 2 | 20 warm calls in a row | 1.0 ms each | ran: live |
+| 3 | `svc.whoami()` | the caller's cwd, pid, socket, host, session id and task id, `pid_verified: true`, a chain of one | ran: live |
+| 4 | a function that raises; an unknown name; too many arguments | `PeerCallError` with the far traceback; `PeerRefused` twice, naming the attribute and "too many positional arguments" | ran: live |
+| 5 | `asyncio.wait_for(svc.slow(4), 1)`, then 5 s | `TimeoutError` here; the marker file `slow` writes on finishing never appeared | ran: live |
+| 6 | `gather` of three `svc.slow(2)` | 2.0 s for the three | ran: live |
+| 7 | `repld gist stub peer-svc svc`, `import svc`, `--check` | four functions stubbed, calls and the typed error come through the stub, `ok` | ran: live |
+| 8 | a parameter added to `size` on the peer, `--check` | `stale: size: signature changed`, exit 1 | ran: live |
+| 9 | the peer stopped: a call by name, a call through the stub, `--check` | `PeerUnavailable` twice; `unchecked`, exit 1 | ran: live |
+| 10 | `peers.get(path, start=True)` on the stopped peer | answered in 0.3 s, headless, and the stub then worked again | ran: live |
+
+Left behind: nothing. The scratch project, its two kernels and the stub in `./gists` are gone.
+
+### Breaks
+
+33. **A kernel started in a pane held its first peer call for 50 s behind dependency
+    prompts.** Row 1: the hand-started `peer-svc` kernel asked "Install? [Y/n]" for `httpx`
+    (nine global gists want it, this project has none of them), and after "n" asked again
+    for `finn`, then for `msft_partners`, one prompt per gist that carries tools. The peer
+    call waited on the bootstrap the whole time. A headless start asks nothing (row 10).
+    Not changed (`TODO.md:/declined at boot is asked again/`). ran: row 1, once.
+
+Seen and not changed: the service pane prints the gist's API listing after every peer call
+(four calls, four listings); the stub's docstring cuts the peer's first line mid-word
+("the calle (peer stub for peer-svc)"); `--check` ends an `unchecked` stub with
+"regenerate with `repld gist stub ... --force`", which is not what a stopped peer needs.

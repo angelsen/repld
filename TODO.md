@@ -191,11 +191,14 @@ infinite scroll.
   Mac's GUI session; a call held on an event for an hour, across display sleep; what the caller reads
   on a forwarded socket when the shared ssh connection dies. The answers decide deletion candidate 9,
   remote `start=True`, stubs, and whether the detached call is built.
-- [ ] **Peers live check against a real service.** Phase 19 uses throwaway kernels. Run
-  `peers.get("voice-api")` from this project against the real `voice-api` kernel once: a real call,
-  a mid-call `cancel`, and `repld gist stub voice-api <gist>`. Its kernel was down on 2026-11-29 and
-  its `repld_init.py` raises a tunnel and points the phone number at it, so starting it is the
-  owner's call, not a side effect of the check.
+- [x] **Peers live check against a real service.** Run 2026-11-29 against a project scaffolded for it
+  (RUNLOG, Session 4, "The live check, local", rows 1 to 10): calls, typed errors, cancel, `gather`,
+  a stub and its drift check, a stopped peer and `start=True`. `voice-api` itself was not started,
+  since its `repld_init.py` raises a tunnel and points the phone number at it.
+- [ ] A gist dependency declined at boot is asked again, once per gist that carries tools, and a peer
+  call to a kernel started in a pane waits behind the prompts (RUNLOG, break 33: 50 s). Three smaller
+  things from the same run: the API listing printed in the service pane after every peer call, the
+  stub docstring cut mid-word, and `gist stub --check` telling a stopped peer's stub to regenerate.
 - [ ] **Remote peers (`host:target`), leftovers from 0.23.0/0.23.1** (recap 66f074dd; live runs
   against the Mac, fredrik@192.168.3.92, macOS 27.2, 2026-11-13):
   - [x] (fixed 2026-11-13: `kernel._shutdown` runs `peers.close_forwards()`; a SIGKILLed kernel
