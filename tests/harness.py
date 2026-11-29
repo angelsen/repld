@@ -515,13 +515,20 @@ class Kernel:
 def parse_inbox_frame(frame: dict) -> dict:
     """An inbox `type:user` line as the channel notification it stands for.
 
-    The kernel leads the text with `[repld push kind="..." key="..."]`, since
-    the frame has no meta of its own (`ipc.Session._write_inbox`).
+    The kernel wraps the text in a `cross-session-message` envelope and ends it
+    with `[repld push kind="..." key="..."]`, since the frame has no meta of
+    its own (`ipc.build_inbox_text`).
     """
     import re
 
-    head, _, content = frame["message"]["content"].partition("\n")
-    meta = dict(re.findall(r'(\w+)="(.*?)"(?= \w+="|\]$)', head))
+    opener, _, rest = frame["message"]["content"].partition("\n")
+    body, _, closer = rest.rpartition("\n")
+    assert opener.startswith("<cross-session-message from-name=") and (
+        closer == "</cross-session-message>"
+    ), f"inbox frame is not the envelope: {opener!r} ... {closer!r}"
+    content, _, tail = body.rpartition("\n")
+    content = content.replace("<\\/cross-session-message", "</cross-session-message")
+    meta = dict(re.findall(r'(\w+)="(.*?)"(?= \w+="|\]$)', tail))
     return {"method": CHANNEL_METHOD, "params": {"content": content, "meta": meta}}
 
 

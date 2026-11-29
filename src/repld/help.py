@@ -52,7 +52,7 @@ _EXEC_MODEL = (
     "Output is a head+tail preview; the full text is at [full output: /path], "
     "read it with Read/Grep. "
     "defer(coro, label) runs a background task and returns its id; the result "
-    'arrives later as a `[repld push kind="task_done" ...]` message, which a '
+    'arrives later as a message ending `[repld push kind="task_done" ...]`, which a '
     "session that has ended (`claude -p`) never sees, so poll get_task(task_id) "
     "before finishing if you need it. every(seconds, delay=0)(fn) runs fn "
     "periodically (fn.cancel(), every.list()). "
@@ -2019,7 +2019,7 @@ every.cancel_all()  → None  stop all tickers
 get_task(task_id)  → {done, text, spill_path, ...}
 cancel(task_id)    → {cancelled: bool}
 
-Push kinds (each arrives as a message headed [repld push kind="..." ...]):
+Push kinds (each arrives as a message from repld-<kind> ending [repld push kind="..." ...]):
   task_done             a defer() task finished (an exec cell sends none)
   every                 periodic tick result or error (kind=every, label=fn_name)
   awaiting_human        a gate with no dialog is pending (from defer() or the bootstrap; carries the answer command when headless)
@@ -2523,8 +2523,8 @@ pre-built awaitable, so the gather() call happens on the kernel's loop:
 
   defer(lambda: asyncio.gather(one("a"), one("b"), return_exceptions=True))
 
-This returns the task_id immediately. A `[repld push kind="task_done" ...]`
-message arrives when the coroutine completes (or fails).
+This returns the task_id immediately. A message ending
+`[repld push kind="task_done" ...]` arrives when the coroutine completes (or fails).
 
 === Dispatching a subprocess ===
 

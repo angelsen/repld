@@ -10,6 +10,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **A push reads as a message from repld, not as your own prompt.** Each inbox message is wrapped in Claude Code's `cross-session-message` envelope, so the terminal shows one line, `Message from @repld-<kind>:` and the push's first line, with the rest behind ctrl+o. The metadata line `[repld push kind="..." ...]` moves from the top of the message to its end. What the model reads around the message is unchanged. Measured on Claude Code 2.1.332.
+
 ### Fixed
 
 ### Removed

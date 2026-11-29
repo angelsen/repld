@@ -816,6 +816,7 @@ rather than an architectural one — the exact pattern already exists twice in t
   whether a wedge that stalls every session should still reach all of them.
 
 ## Infra
+- [ ] A push meta value holding a newline or a `"` breaks the closing `[repld push ...]` line: values are written raw (`src/repld/ipc.py:/def build_inbox_text/`), so the last line is no longer the meta. Not run; from the review of break 29's change. Run `notify("x", kind="k", note="a\nb")` against a live session before choosing an escape.
 - [ ] Code Mode may not need `CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1`: a bridge that holds a Code Mode session's `exec` inline (as it does for `claude -p`) instead of returning a task could hand the script its value with no client setting. Not run. One live row decides it: a Code Mode script's `exec` of 30 s and of 150 s with the variable unset, against Claude Code's 120 s auto-backgrounding and the 10-minute foreground script limit (RUNLOG, Session 2b part 2, Code Mode rows).
 - [x] The mymechanic-prod cairn called the removed `channel.set_meta_augmenter` from its `repld_init.py`; the cairn dropped supervise 1.x and that file in its cbbc97b, so a 0.25 kernel there boots clean.
 

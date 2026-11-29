@@ -1398,3 +1398,37 @@ failing run, before any change.
 Also from that review, all confirmed in source and none refuted: stale docstrings naming
 `initialize`, the nudge and the modal; a pure case for `_clamp_timeout`; the changelog's
 "holds no session state" (it keeps no handshake or task state); the `exec` topic's wrap.
+
+## Session 3: ambient pushes
+
+Claude Code 2.1.332, interactive sessions started with no channels flag after a reboot,
+kernel 0.25.0. The receiving pane was a second interactive session in this project
+(`repld-62`), read with termtap2 after each line.
+
+| row | what was sent to the inbox | what the model got | what the human saw | how |
+| --- | --- | --- | --- | --- |
+| A | bare `notify(kind="probe_s3")`, landing mid-turn | the text in a system reminder, "Another Claude session sent a message while you were working:", the peer warning and the reply hint | the two push lines as a `❯` prompt, no warning | ran: live |
+| B | a `defer()` completion, landing idle | a turn of its own: header, text, peer warning | the same, warning included, drawn as the user's own `❯` prompt | ran: live |
+| C | the text inside `<cross-session-message from-name="repld-task_done">` | as B, the envelope tags included; the transcript's origin gains `name` and `body` | one dim line, `› Message from @repld-task_done:` and the first body line, `(ctrl+o to expand)`; no warning | ran: live, idle and mid-turn |
+| D | as C with `from` only, with `from_plugin` on the line, with a kind outside `[A-Za-z0-9_.-]`, with a closing tag in the body | the same | `@repld` for `from` alone and for the odd kind; `from_plugin` changed nothing collapsed; the escaped closing tag stayed text | ran: live |
+| E | the file's `build_inbox_text`: content starting with a newline and holding `</Cross-Session-Message>`; empty content | the body starts at the text, the tag escaped; for empty content the meta line alone | `@repld-task_done:` and the text; `@repld-empty_probe:` and the meta line, never a blank summary | ran: live, after the review |
+
+Read in the 2.1.332 binary, not run: every `origin.kind == "peer"` message gets the same
+header and warning from one function, whoever sent it, and the cross-session renderer
+strips both for display only when the text holds the envelope's closing tag. `SendMessage`
+builds that envelope on the sending side. The format is written up in
+`~/supervise/docs/cross-session-messaging.md`.
+
+### Breaks
+
+29. **A push looked like the owner's own prompt.** Rows A and B: bare inbox text is drawn
+    as a `❯` user message, and an idle one carries the whole peer warning on screen. The
+    text is now the envelope of row C, the kind in `from-name`, the content first and the
+    `[repld push ...]` meta as the last line, so the collapsed line shows the summary
+    (`src/repld/ipc.py:/def build_inbox_text/`). ran: rows A to D above.
+
+A code review of the change gave eight candidates. Run and fixed (row E): leading blank
+lines left the one line the human sees empty, and the closing-tag escape was exact-case.
+The harness now refuses an inbox frame that is not the envelope, so every push in the
+suite pins it. Not run and not fixed: a meta value holding a newline or a quote
+(`TODO.md:/A push meta value holding a newline/`).

@@ -61,7 +61,7 @@ Return a value from a cell without the auto-display hook re-printing it — stil
 defer(coro, label=None) → task_id
 ```
 
-Fire-and-forget. The coroutine runs in the background; a `task_done` push arrives on completion, as a message headed `[repld push kind="task_done" ...]`. Visible to `get_task` and `cancel`.
+Fire-and-forget. The coroutine runs in the background; a `task_done` push arrives on completion, as a message ending `[repld push kind="task_done" ...]`. Visible to `get_task` and `cancel`.
 
 ## @every
 
@@ -87,7 +87,7 @@ every.cancel_all()  # stop all tickers
 notify(content, *, session=None, exclude=None, **meta)
 ```
 
-Push a message to the agent. It arrives headed `[repld push kind="..." ...]`, with the metadata in that head.
+Push a message to the agent. It arrives from `repld-<kind>`, ending in the line `[repld push kind="..." ...]` that carries the metadata.
 
 `session=<claude_session_id>` targets one connected Claude Code session instead of broadcasting — returns `True` if delivered, `False` if that session isn't connected (no fallback to broadcast). `exclude=<claude_session_id>` — only meaningful with `session` left at its default — skips that one session from an otherwise-broadcast push, e.g. a self-report whose caller already has the result synchronously and doesn't need it echoed back.
 
