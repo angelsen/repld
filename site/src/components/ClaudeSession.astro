@@ -3,7 +3,7 @@
 // Rows are server-rendered; with `hero` they replay on the client: a `user` row is typed in the
 // input box and sent up, the rest land in order.
 type Row =
-	| ['user' | 'say' | 'result' | 'more', string]
+	| ['user' | 'say' | 'result' | 'more' | 'gate', string]
 	| ['tool', string, string]
 	| ['push', string, string];
 
@@ -96,6 +96,17 @@ const figure = FIGURE.flatMap((row, y) =>
 						<span class="cc-push">
 							Message from @{a}: <i>{b}</i>
 						</span>
+					)}
+					{kind === 'gate' && (
+						<Fragment>
+							<b class="g-title">MCP server “repld” requests your input</b>
+							<span class="g-ask">{a}</span>
+							<span class="g-field">✔ Confirm: ☒</span>
+							<span class="g-act">
+								<b>❯ Accept</b> Decline
+							</span>
+							<span class="g-hint">Esc to answer later · ↑/↓ to navigate</span>
+						</Fragment>
 					)}
 				</p>
 			))
@@ -281,6 +292,39 @@ const figure = FIGURE.flatMap((row, y) =>
 	.push::before {
 		color: var(--color-cc-dim);
 		content: '› ';
+	}
+
+	/* The dialog a cell's own confirm() opens, with the focus drawn on Accept. */
+	.row.gate {
+		border-top: 1px solid var(--color-cc-ask);
+		color: var(--color-cc-dim);
+		margin-top: 1.1em;
+		padding: 0.7em 0 0 2ch;
+		text-indent: 0;
+	}
+	.gate::before {
+		content: none;
+	}
+	.gate > * {
+		display: block;
+	}
+	.g-title {
+		color: var(--color-cc-ask);
+	}
+	.g-ask {
+		margin-block: 0.75em;
+	}
+	.g-field {
+		color: var(--color-fg);
+	}
+	.g-act {
+		margin-block: 0.75em;
+		word-spacing: 1ch;
+	}
+	.g-act b {
+		color: var(--color-accent);
+		margin-left: -2ch;
+		word-spacing: 0;
 	}
 
 	.box {

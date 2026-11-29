@@ -264,9 +264,40 @@ linkable (other projects — repld gist add &lt;name&gt;):
 				</div>
 			</section>
 
-			<!-- ============================ 06 progression ============================ -->
+			<!-- ============================ 06 gates ============================ -->
 			<section class="sect" data-sect>
-				<p class="sect-label"><span class="node"></span>06 · the progression</p>
+				<p class="sect-label"><span class="node"></span>06 · gates</p>
+				<div class="sect-grid">
+					<div class="sect-copy">
+						<h2 class="display">It asks before<br />it acts.</h2>
+						<p>
+							Anything you would not want done unasked sits behind a gate. It is one line of code,
+							and Claude stops there. The question comes up as a dialog in your terminal, and
+							nothing is sent until you accept.
+						</p>
+					</div>
+					<div data-reveal>
+						<ClaudeSession
+							title="gate"
+							rows={[
+								['user', 'tell Kari the term sheet looks fine'],
+								['tool', 'repld', 'draft = await gmail.reply(thread, body)'],
+								['result', 'draft ready · <span class="hl">84 words</span>'],
+								[
+									'tool',
+									'repld',
+									'if await confirm("Send the reply to Kari?"): await draft.send()',
+								],
+								['gate', 'Send the reply to Kari?'],
+							]}
+						/>
+					</div>
+				</div>
+			</section>
+
+			<!-- ============================ 07 progression ============================ -->
+			<section class="sect" data-sect>
+				<p class="sect-label"><span class="node"></span>07 · the progression</p>
 				<div class="sect-grid">
 					<div class="sect-copy">
 						<h2 class="display">Every tool<br />starts as a<br />conversation.</h2>

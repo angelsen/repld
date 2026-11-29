@@ -10,9 +10,10 @@
 	--color-bright: #eef4fb;
 	--color-accent: #3ce882;
 	--color-amber: #ffb454;
-	/* Claude Code's own greys and peer teal (xterm 246 and 37), for lines shown as it prints them. */
+	/* Claude Code's own grey, peer teal and dialog blue (xterm 246, 37 and 153), for lines shown as it prints them. */
 	--color-cc-dim: #949494;
 	--color-cc-peer: #00afaf;
+	--color-cc-ask: #afd7ff;
 	--font-mono: var(--font-geist-mono), ui-monospace, 'SFMono-Regular', monospace;
 	--font-display: var(--font-bricolage), system-ui, sans-serif;
 }
