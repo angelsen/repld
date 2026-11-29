@@ -182,18 +182,20 @@ infinite scroll.
   `peer/*`, `repld gist stub`); `repld://docs/peers` is the spec and phase 19 the test. The `_tool_*`
   route in the original sketch was dropped: it advertised service internals as MCP tools and could
   not carry a caller or cancel a call.
-- [ ] **Cross-kernel event subscription (peers follow-up).** A peer cannot be told when something
-  happens in another kernel; today poll with `@every` or have the callee `notify()` its own sessions.
-  Context: `claude_code_research/docs/features/phone-channel.md` wants a sibling notified without a
-  Claude session. `kernel.events` is a per-project NDJSON log, not a bus, and nothing has checked
-  whether its records are structured enough to react to. Design a subscribe call on the same
-  per-call-connection model before building (a long-lived stream breaks the one-request-per-connection
-  assumption `peer/call` leans on). Until then the documented route is a callback peer call
-  (`PEERS_GUIDE` "Callbacks", phase 19 `_callback`). Its gap: the handler's `notify()` is a broadcast,
-  dropped with no session connected; only task results are owed.
+- [x] **Cross-kernel event subscription (peers follow-up).** Dropped as a mechanism (RUNLOG, Session 4,
+  decision 2): an event is a peer call that returns when it fires, under `defer()`. Not run; the
+  held-call row of the Mac test below is its first run.
+- [ ] **The Mac test for peers over ssh** (RUNLOG, Session 4). One small gist on the Mac that does
+  one native thing (a screenshot, one click in one app), called from this kernel as a `host:` peer.
+  Rows: does it work with a kernel started over ssh (`start=True`), or only with one started in the
+  Mac's GUI session; a call held on an event for an hour, across display sleep; what the caller reads
+  on a forwarded socket when the shared ssh connection dies. The answers decide deletion candidate 9,
+  remote `start=True`, stubs, and whether the detached call is built.
 - [ ] **Peers live check against a real service.** Phase 19 uses throwaway kernels. Run
   `peers.get("voice-api")` from this project against the real `voice-api` kernel once: a real call,
-  a mid-call `cancel`, and `repld gist stub voice-api <gist>`.
+  a mid-call `cancel`, and `repld gist stub voice-api <gist>`. Its kernel was down on 2026-11-29 and
+  its `repld_init.py` raises a tunnel and points the phone number at it, so starting it is the
+  owner's call, not a side effect of the check.
 - [ ] **Remote peers (`host:target`), leftovers from 0.23.0/0.23.1** (recap 66f074dd; live runs
   against the Mac, fredrik@192.168.3.92, macOS 27.2, 2026-11-13):
   - [x] (fixed 2026-11-13: `kernel._shutdown` runs `peers.close_forwards()`; a SIGKILLed kernel

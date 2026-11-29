@@ -1475,3 +1475,41 @@ pushes, all in `supervise`, which is deprecated. So pacing repld's writes is not
 `notify`'s help says what the guard does (`src/repld/help.py:/True means written to the session/`).
 ran: the replay; a transcript file stands in for a session's inbox, and the pushes then
 rode channels, which had no such guard.
+
+## Session 4: peers, the brainstorm
+
+2026-11-29, with the owner, before any change. Nothing was run against a peer and no code
+changed. The use numbers are the baseline's (`/### Inside .exec. code/`, the `peers.` row).
+
+What was read:
+
+- Of the 93 cells, 57 targeted `supervise`, which is deprecated since. One `host:` call,
+  three `start=True`.
+- No generated stub exists on this machine: no file holds `__repld_peer_stub__` under
+  `~/Projects`, `~/.repld`, `~/vault` or `~/supervise` (`rg --hidden --no-ignore`, ran).
+- `ssh` gets no keepalive option from repld (`src/repld/peer.py:/def build_ssh_argv/`): a
+  silent drop is noticed only where the caller's own `~/.ssh/config` sets
+  `ServerAliveInterval`, as this machine's does (15 s, count 3). source.
+- A hangup cancels the callee's task (`src/repld/protocol.py:/def _peer_call/`), so a held
+  call cannot tell a caller that gave up from a network that blinked. source.
+- `ControlPersist=600` does not end a held call: OpenSSH counts it only with no channel
+  open. mosh, Eternal Terminal and autossh restore a path, never a stream in flight.
+  docs: docduty notes `openssh-controlpersist-timer-only-runs-with-no-open-channels` and
+  `mosh-eternal-terminal-and-autossh-do-not-keep-a-non-interactive-ssh-stream-alive`.
+
+Decided by the owner:
+
+1. **Peers over ssh stay (deletion candidate 9 is not cut).** The use he names is driving
+   native software on a Mac from this machine, many small calls, which is what the socket
+   forward's 30 ms against 320 ms is for. It is a hypothesis until the Mac test below runs.
+2. **Cross-kernel event subscription is not a mechanism of its own.** An event is a call
+   that returns when it fires: `defer(peers.get(...).call("gist.wait_for_x"))`, and the
+   `task_done` push is the notification. Not run.
+3. **Stubs wait** on whether the Mac test leaves a gist that several projects call.
+
+Not built, and not to be built before a held call is seen to break: a detached call (the
+peer starts the task and answers with its id, the caller waits on the id and waits again
+after a reconnect, cancel is a request of its own), and keepalive options in repld's own
+`ssh` argv.
+
+The Mac test, not run (`TODO.md:/The Mac test for peers over ssh/`).
