@@ -266,6 +266,9 @@ tab = await browser.get("*directory.example.com*")
 		font-size: 13px;
 		line-height: 1.9;
 		color: var(--color-fg);
+		/* `.term` clips its overflow, so a line longer than the box wraps or its end is never seen. */
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
 	}
 
 	/* chat mock */
@@ -315,6 +318,8 @@ tab = await browser.get("*directory.example.com*")
 		font-size: 12.5px;
 		line-height: 1.8;
 		color: var(--color-fg);
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
 	}
 	.msg-code code {
 		color: var(--color-fg);
@@ -370,6 +375,16 @@ tab = await browser.get("*directory.example.com*")
 		}
 		.msg-code pre {
 			font-size: 11.5px;
+		}
+		.term-body {
+			font-size: 12px;
+			padding: 14px;
+		}
+		/* Edge to edge on a phone, like the landing page's terminals. */
+		.term {
+			margin-inline: calc(-1 * var(--gutter));
+			border-inline: 0;
+			border-radius: 0;
 		}
 	}
 </style>
