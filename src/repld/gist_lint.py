@@ -27,6 +27,20 @@ Checks:
 A package gist is linted file by file; its `__init__.py`'s `__repld_deps__`
 covers every submodule.
 
+A handwritten `SKILL.md` (a package gist's, or a skill directory with no
+code) is checked too, mostly for what an agent writes when the generated
+skill is too thin:
+  skill-name         A frontmatter `name` other than the directory's (the
+                     served name is always the directory's), or a directory
+                     whose name, or a same-named module beside it, keeps the
+                     skill from being served at all.
+  skill-description  No `description`, one that never says when to use the
+                     skill ("Use when ..."), or one past the served limit.
+  skill-tools        A body that lists the gist's tools with their signatures
+                     one per line, which the model already has from their
+                     schemas, or that calls a tool the gist does not define.
+These are not suppressible: `SKILL.md` has no comment a reader would not see.
+
 Suppress a finding with a `# gistlint: ignore=<rule>[,<rule>]` comment on
 the flagged line or the line above it.
 """
@@ -41,7 +55,7 @@ import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import gist_api, gist_deps, gist_links, gists
+from . import gist_api, gist_deps, gist_links, gists, skills
 
 _IGNORE_RE = re.compile(r"#\s*gistlint:\s*ignore=([\w,]+)")
 # `__main__` is not in `stdlib_module_names` but every process has one;
@@ -49,6 +63,11 @@ _IGNORE_RE = re.compile(r"#\s*gistlint:\s*ignore=([\w,]+)")
 # is never a pip dependency to declare.
 _STDLIB = set(sys.stdlib_module_names) | {"__future__", "__main__"}
 _SHAPE_HINTS = frozenset({"dict", "list", "any"})
+_USE_WHEN_RE = re.compile(r"\buse\s+(?:\w+\s+)?when(?:ever)?\b", re.IGNORECASE)
+_CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
+_IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+_LIST_ITEM_RE = re.compile(r"\s*(?:[-*+]|\d+[.)]|\|)\s")
+_RESTATED_MIN = 3
 
 
 # -- public API ---------------------------------------------------------------
@@ -69,11 +88,21 @@ class Finding:
 
 
 def lint_paths(paths: list[Path]) -> list[Finding]:
-    """Run every rule against each gist entry file's every source file and return the merged findings."""
+    """Run every rule against each gist entry file's every source file and its `SKILL.md`, and return the merged findings.
+
+    A path that is itself a `SKILL.md` is a skill with no code and gets the
+    skill rules alone.
+    """
     findings: list[Finding] = []
     for p in paths:
+        if p.name == skills.SKILL_FILE:
+            findings.extend(lint_skill(p, None))
+            continue
         for src in gists.gist_sources(p):
             findings.extend(lint_file(src))
+        skill_md = p.parent / skills.SKILL_FILE
+        if p.name == "__init__.py" and skill_md.is_file():
+            findings.extend(lint_skill(skill_md, p))
     return findings
 
 
@@ -101,6 +130,21 @@ def lint_file(path: Path) -> list[Finding]:
     findings.extend(_check_deps(path, tree, ignores))
     findings.extend(_check_legacy_tools(path, tree, ignores))
     findings.extend(_check_tool_names(path, tree, ignores))
+    return findings
+
+
+def lint_skill(skill_md: Path, entry: Path | None) -> list[Finding]:
+    """Lint a handwritten `SKILL.md`, *entry* the package gist it belongs to or None for a skill with no code."""
+    try:
+        text = skill_md.read_text("utf-8").replace("\r\n", "\n")
+    except (OSError, UnicodeDecodeError) as e:
+        return [Finding(skill_md, 1, "syntax", f"cannot read: {e}")]
+    fields, body = skills.parse_frontmatter(text)
+    findings = _check_skill_name(skill_md, text, fields, entry)
+    findings.extend(_check_skill_description(skill_md, text, fields, entry))
+    if entry is not None:
+        body_start = text[: len(text) - len(body)].count("\n") + 1
+        findings.extend(_check_skill_tools(skill_md, body, body_start, entry))
     return findings
 
 
@@ -440,3 +484,143 @@ def _check_tool_names(
         if problem and not _is_ignored(node.lineno, "tool-name", ignores):
             findings.append(Finding(path, node.lineno, "tool-name", problem))
     return findings
+
+
+# -- skill rules --------------------------------------------------------------
+
+
+def _check_skill_name(
+    skill_md: Path, text: str, fields: dict[str, skills.Scalar], entry: Path | None
+) -> list[Finding]:
+    """Flag a skill directory that is never served, or a frontmatter `name` the served skill does not carry."""
+    gist = skill_md.parent.name
+    served = skills.skill_name(gist)
+    if gist.startswith("_"):
+        msg = f"'{gist}' is private (leading _), so this skill is never served"
+        return [Finding(skill_md, 1, "skill-name", msg)]
+    if served is None:
+        # A package gist's directory must stay an importable name.
+        allowed = "single _" if entry is not None else "single _ or -"
+        msg = (
+            f"'{gist}' is not a valid skill name, so this skill is never served: "
+            f"rename the directory to lowercase letters, digits and {allowed}"
+        )
+        return [Finding(skill_md, 1, "skill-name", msg)]
+    module = skill_md.parent.with_suffix(".py")
+    if entry is None and module.is_file():
+        msg = f"{module.name} beside it is the gist '{gist}', so this skill is never served"
+        return [Finding(skill_md, 1, "skill-name", msg)]
+    name = fields.get("name")
+    if name is None or name == served:
+        return []
+    msg = (
+        f"frontmatter name {name!r} is replaced by {served!r}, the directory's: "
+        "delete the line, or rename the directory"
+    )
+    return [Finding(skill_md, _find_field_line(text, "name"), "skill-name", msg)]
+
+
+def _check_skill_description(
+    skill_md: Path, text: str, fields: dict[str, skills.Scalar], entry: Path | None
+) -> list[Finding]:
+    """Flag a missing description, one that never says when to use the skill, or one past the served limit."""
+    description = fields.get("description")
+    if not isinstance(description, str) or not description:
+        if entry is None:
+            msg = (
+                "no description, so this skill is never served: add `description:` "
+                'saying what it does, then "Use when ..." naming the requests it fits'
+            )
+        else:
+            msg = (
+                "no description, so the module docstring's summary is served, which "
+                "says what the gist is but not when to load it: add `description:` "
+                'ending in "Use when ..." naming the requests it fits'
+            )
+        return [Finding(skill_md, 1, "skill-description", msg)]
+    line = _find_field_line(text, "description")
+    findings: list[Finding] = []
+    if not _USE_WHEN_RE.search(description):
+        msg = (
+            "the description never says when to use the skill: end it with "
+            '"Use when ..." naming the requests it fits'
+        )
+        findings.append(Finding(skill_md, line, "skill-description", msg))
+    if len(description) > skills.DESCRIPTION_MAX:
+        msg = (
+            f"the description is {len(description)} characters and is cut "
+            f"to {skills.DESCRIPTION_MAX} when served"
+        )
+        findings.append(Finding(skill_md, line, "skill-description", msg))
+    return findings
+
+
+def _check_skill_tools(
+    skill_md: Path, body: str, body_start: int, entry: Path
+) -> list[Finding]:
+    """Flag a body that restates the gist's tool list, or names a tool the gist does not define."""
+    tree = gist_api.surface_tree(entry)
+    if tree is None:
+        return []
+    defined = {
+        node.name
+        for node in ast.iter_child_nodes(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    }
+    tools = {n.removeprefix("_tool_") for n in defined if n.startswith("_tool_")}
+    prefix = f"{skill_md.parent.name}_"
+    findings: list[Finding] = []
+    listed: dict[str, int] = {}
+    fence = ""
+    for lineno, line in enumerate(body.splitlines(), body_start):
+        marker = line.lstrip()[:3]
+        if marker in ("```", "~~~") and (not fence or marker == fence):
+            fence = "" if fence else marker
+            continue
+        if fence:
+            continue
+        spans = _CODE_SPAN_RE.findall(line)
+        for span in spans:
+            name = _parse_tool_ref(span, prefix)
+            if name is None or name in tools or name in defined:
+                continue
+            msg = f"names tool '{name}', which {entry.parent.name} does not define"
+            findings.append(Finding(skill_md, lineno, "skill-tools", msg))
+        signature = spans[0] if spans else ""
+        name = signature.split("(", 1)[0].strip()
+        if "(" in signature and name in tools and _LIST_ITEM_RE.match(line):
+            listed.setdefault(name, lineno)
+    if len(listed) >= min(_RESTATED_MIN, len(tools)) and len(listed) >= 2:
+        msg = (
+            f"lists {len(listed)} tools with their signatures one per line, which "
+            "the model already has from each tool's schema: keep only what a schema cannot "
+            "say (which tool for which job, what to check first, what to avoid)"
+        )
+        findings.append(Finding(skill_md, min(listed.values()), "skill-tools", msg))
+    return findings
+
+
+def _parse_tool_ref(span: str, prefix: str) -> str | None:
+    """The gist tool a code span calls, or None when it calls none.
+
+    `_tool_x` names tool `x`. Otherwise only a call (`x(...)`, or
+    `mcp__repld__x`) whose name carries the gist's own *prefix* counts: a bare
+    prefixed word may be a parameter or a key, and an unprefixed tool may be
+    the kernel's own or another gist's.
+    """
+    name = span.split("(", 1)[0].strip()
+    if not _IDENT_RE.fullmatch(name):
+        return None
+    if name.startswith("_tool_"):
+        return name.removeprefix("_tool_")
+    called = "(" in span or name.startswith("mcp__repld__")
+    name = name.removeprefix("mcp__repld__")
+    return name if called and name.startswith(prefix) else None
+
+
+def _find_field_line(text: str, key: str) -> int:
+    """The line a frontmatter field starts on, 1 if it has none."""
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if line.startswith(f"{key}:"):
+            return lineno
+    return 1

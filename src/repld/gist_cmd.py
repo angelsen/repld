@@ -687,36 +687,11 @@ def _gist_lint(argv: list[str]) -> int:
     _gists.install(paths.gist_dirs(), create=False)
 
     if argv:
-        targets = []
-        missing = []
-        nonlocal_hits = []
-        for name in argv:
-            # Under `--local`, look in ./gists directly. `_find_gist` walks
-            # the kernel's precedence (global before local) and has no
-            # local-only mode, so a name present in both dirs resolves to
-            # the global copy and is rejected as non-local.
-            local_hit = _gists.gist_in_dir(gists_dir, name)
-            p = local_hit if local_only and local_hit else _gists._find_gist(name)
-            if p is None:
-                missing.append(name)
-            elif local_only and _gists.gists_dir_of(p).resolve() != gists_dir.resolve():
-                nonlocal_hits.append((name, p))
-            else:
-                targets.append(p)
-        if missing or nonlocal_hits:
-            for name in missing:
-                print(f"error: '{name}' not found (local, global, or linked)")
-            for name, p in nonlocal_hits:
-                print(f"error: '{name}' is not a local gist (found at {p})")
+        targets = _resolve_lint_names(argv, local_only, gists_dir)
+        if targets is None:
             return 2
     else:
-        # include_private: privates aren't gists, but they are imported, so
-        # their deps/shape/legacy problems are real.
-        targets = sorted(
-            _gists.dir_gists(gists_dir)
-            if local_only
-            else _gists._iter_gist_files(include_private=True)
-        )
+        targets = _build_lint_scope(local_only, gists_dir)
         if not targets:
             print("no gists found")
             return 0
@@ -731,6 +706,72 @@ def _gist_lint(argv: list[str]) -> int:
         return 1
     print(f"clean: {len(targets)} gist(s) checked")
     return 0
+
+
+def _resolve_lint_names(
+    names: list[str], local_only: bool, gists_dir: Path
+) -> list[Path] | None:
+    """The entry file, or code-free skill's `SKILL.md`, each name lints; None after printing what failed to resolve."""
+    from . import gists
+
+    targets: list[Path] = []
+    errors: list[str] = []
+    for name in names:
+        # Under `--local`, look in ./gists directly. `_find_gist` walks
+        # the kernel's precedence (global before local) and has no
+        # local-only mode, so a name present in both dirs resolves to
+        # the global copy and is rejected as non-local.
+        p = None
+        if local_only:
+            p = gists.gist_in_dir(gists_dir, name)
+            p = p or _find_code_free_skill(name, [gists_dir])
+        p = (
+            p
+            or gists._find_gist(name)
+            or _find_code_free_skill(name, paths.gist_dirs())
+        )
+        if p is None:
+            errors.append(f"error: '{name}' not found (local, global, or linked)")
+        elif local_only and _find_gist_home(p).resolve() != gists_dir.resolve():
+            errors.append(f"error: '{name}' is not a local gist (found at {p})")
+        else:
+            targets.append(p)
+    for line in errors:
+        print(line)
+    return None if errors else targets
+
+
+def _find_code_free_skill(name: str, dirs: list[Path]) -> Path | None:
+    """The `SKILL.md` of the first skill directory *name* with no code in *dirs*, or None."""
+    from . import skills
+
+    for d in dirs:
+        if d / name in skills.find_code_free_skill_dirs(d):
+            return d / name / skills.SKILL_FILE
+    return None
+
+
+def _find_gist_home(p: Path) -> Path:
+    """The gist directory holding entry file *p*, or a code-free skill's `SKILL.md`."""
+    from . import gists, skills
+
+    return p.parent.parent if p.name == skills.SKILL_FILE else gists.gists_dir_of(p)
+
+
+def _build_lint_scope(local_only: bool, gists_dir: Path) -> list[Path]:
+    """Every entry file and code-free skill's `SKILL.md` lint checks when no name is given."""
+    from . import gists, skills
+
+    # include_private: privates aren't gists, but they are imported, so
+    # their deps/shape/legacy problems are real.
+    targets = sorted(
+        gists.dir_gists(gists_dir)
+        if local_only
+        else gists._iter_gist_files(include_private=True)
+    )
+    for d in [gists_dir] if local_only else paths.gist_dirs():
+        targets += [r / skills.SKILL_FILE for r in skills.find_code_free_skill_dirs(d)]
+    return targets
 
 
 def _gist_list(argv: list[str]) -> int:

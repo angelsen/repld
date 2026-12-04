@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A gist can be a package, `gists/<name>/__init__.py` with submodules. It is listed, linked (`gist add`), linted and resolved like a single-file gist; its API, signature and `_tool_*` tools are what `__init__.py` defines or re-exports with `from .sub import Name`; its `__init__.py`'s `__repld_deps__` covers every submodule; and editing any of its files reloads the whole package and the gists importing from it. `repld gist new --package <name>` scaffolds one.
 
+- `repld gist lint` checks a handwritten `SKILL.md`, a package gist's or a skill directory's with no code: `skill-name` (a frontmatter `name` other than the directory's, which is what is served, or a directory name that keeps the skill from being served), `skill-description` (none, one that never says "Use when ...", or one past 1,024 characters) and `skill-tools` (the gist's tools restated one per line, or a tool named that the gist does not define). A skill directory with no code is in lint's scope and can be named.
+
 ### Changed
 
 - A gist docstring's summary is now its first line continued to the end of that sentence, not the first line alone, so a summary wrapped to fit a line length reaches tool descriptions, the MCP instructions, `repld://gists/{name}` and `peer/list` whole. `gist lint`'s `shape` rule reads the same summary, so a `->` wrapped onto the second line passes. The 80-character listing description is cut at a word and ends in `...`.

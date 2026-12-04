@@ -2310,7 +2310,11 @@ Linting:
   legacy (a __repld_tools__ list, which is silently ignored -- nothing
   else reports one), tool-name (a _tool_* named like a built-in, or with a
   name outside what MCP and Claude Code accept).
-  Suppress one: # gistlint: ignore=<rule> on the flagged line.
+  A handwritten SKILL.md: skill-name (a name: other than the directory's, or
+  a directory name that is never served), skill-description (none, or no
+  "Use when ..."), skill-tools (the tools restated one per line, or a tool
+  the gist lacks named).
+  Suppress one: # gistlint: ignore=<rule> on the flagged line (not in SKILL.md).
 
 Getting a gist you didn't write:
   repld gist fetch <gist-url> [--global] [--name NAME] [--force]
@@ -2916,7 +2920,9 @@ methods returning dict/list document the shape in the docstring's summary
 (`-> {key, ...}`; the summary is the first line continued to the end of
 that sentence, the part tool listings and instructions show); every non-stdlib
 import is covered by `__repld_deps__`; no lingering `__repld_tools__` (an
-ignored tool-registration list). Suppress a specific finding with
+ignored tool-registration list); a handwritten `SKILL.md` carries no
+`name:` of its own, a description saying "Use when ...", and no restated
+tool list or tool the gist lacks. Suppress a specific finding with
 `# gistlint: ignore=<rule>` on the flagged line (or the line above).
 
 === Writing portable gists ===

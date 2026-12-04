@@ -35,6 +35,7 @@ def phase_12_gist_links(kernel: Kernel) -> None:
     _lint_shape_rule()
     _lint_legacy_rule()
     _lint_unreadable_file()
+    _lint_skill_rules()
     _first_sight_dep_scan()
     _lint_scope()
     _registry_summary_already_here_check()
@@ -724,6 +725,99 @@ def _lint_unreadable_file() -> None:
         print("  ✓ gist lint: an unreadable file is a finding, not a traceback")
 
 
+def _lint_skill_rules() -> None:
+    """The `skill-*` rules on a handwritten `SKILL.md`, which an agent writes when the generated skill is too thin."""
+
+    def rules(found: list[gist_lint.Finding]) -> list[tuple[str, int]]:
+        return sorted((f.rule, f.line) for f in found if f.rule.startswith("skill"))
+
+    with _scratch_gists("repld-link-skill-") as src:
+        pkg = src / "weather"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text(
+            '"""Weather lookups."""\n'
+            "def weather_helper() -> None: ...\n"
+            "def _tool_weather_now() -> str: ...\n"
+            "def _tool_weather_week() -> str: ...\n"
+            "def _tool_weather_alerts() -> str: ...\n"
+        )
+        (pkg / "SKILL.md").write_text(
+            "---\n"
+            "name: forecast\n"
+            "description: Weather lookups.\n"
+            "---\n"
+            "\n"
+            "- `weather_now()`: now.\n"
+            "- `weather_week(days)`: the week.\n"
+            "- `weather_alerts(region)`: alerts.\n"
+            "\n"
+            "Try `weather_radar()` or `mcp__repld__weather_gone`; `weather_helper()`,\n"
+            "`weather_days`, `mcp__repld__browser_click` and `_tool_weather_now` are fine.\n"
+            "~~~\n"
+            "- `weather_fake()` in a fence is code, not prose\n"
+            "~~~\n"
+        )
+        found = gist_lint.lint_paths([pkg / "__init__.py"])
+        assert_eq(
+            rules(found),
+            [
+                ("skill-description", 3),
+                ("skill-name", 2),
+                ("skill-tools", 6),
+                ("skill-tools", 10),
+                ("skill-tools", 10),
+            ],
+            f"name, use-when, restated list, two unknown tools {found}",
+        )
+        unknown = sorted(f.message for f in found if f.line == 10)
+        assert_true(
+            "weather_gone" in unknown[0] and "weather_radar" in unknown[1],
+            f"each unknown tool named {unknown}",
+        )
+
+        (pkg / "SKILL.md").write_text(
+            "---\n"
+            "description: Weather lookups. Use when the user asks about rain.\n"
+            "---\n"
+            "\n"
+            "- `weather_now`: only for today, never for planning.\n"
+            "- `weather_week`: past tomorrow.\n"
+            "- `weather_alerts`: before any outdoor plan.\n"
+        )
+        assert_eq(rules(gist_lint.lint_paths([pkg / "__init__.py"])), [], "clean")
+
+        (pkg / "SKILL.md").write_text("# Weather\n")
+        no_desc = gist_lint.lint_paths([pkg / "__init__.py"])
+        assert_true("docstring" in no_desc[0].message, f"falls back, says so {no_desc}")
+
+        scaffold = src / "scaffolded"
+        scaffold.mkdir()
+        (scaffold / "SKILL.md").write_text(
+            gist_cmd._SKILL_TEMPLATE.format(name="scaffolded")
+        )
+        assert_eq(
+            rules(gist_lint.lint_paths([scaffold / "SKILL.md"])),
+            [],
+            "`gist new --skill`'s own SKILL.md passes",
+        )
+
+        (src / "shadowed.py").write_text('"""Shadowed."""\n')
+        for bad in ("_private", "Bad.Name", "shadowed"):
+            (src / bad).mkdir()
+            (src / bad / "SKILL.md").write_text(
+                "---\ndescription: X. Use when y.\n---\n"
+            )
+            found = gist_lint.lint_paths([src / bad / "SKILL.md"])
+            assert_true(
+                rules(found) == [("skill-name", 1)]
+                and "never served" in found[0].message,
+                f"{bad}: never served {found}",
+            )
+        print(
+            "  ✓ gist lint: skill-name, skill-description and skill-tools on a SKILL.md"
+        )
+
+
 def _first_sight_dep_scan() -> None:
     """A gist created after boot gets __repld_deps__ checked the moment it's
     first imported, not just on a later edit."""
@@ -842,6 +936,25 @@ def _lint_scope() -> None:
         assert_eq(rc_all, 1, "default run still fails on the dirty global gist")
         assert_eq(rc_reject, 2, "--local rejects a name resolving outside ./gists")
         print("  ✓ gist lint --local scopes to ./gists, rejects outside names")
+
+        # --- a skill directory with no code is in scope and found by name ---
+        (sd / "notes").mkdir()
+        (sd / "notes" / "SKILL.md").write_text("# Notes\n\nNo frontmatter.\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc_scope = gist_cmd._gist_lint(["--local"])
+            rc_named = gist_cmd._gist_lint(["--local", "notes"])
+        out = buf.getvalue()
+        assert_eq((rc_scope, rc_named), (1, 1), f"code-free skill linted\n{out}")
+        assert_eq(out.count("[skill-description]"), 2, f"by scope and by name\n{out}")
+        shutil.rmtree(sd / "notes")
+        (sd / "bad").mkdir()
+        (sd / "bad" / "SKILL.md").write_text("# Bad\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc_shadow = gist_cmd._gist_lint(["--local", "bad"])
+        assert_eq(rc_shadow, 1, "--local finds ./gists/bad/SKILL.md over global bad.py")
+        shutil.rmtree(sd / "bad")
+        print("  ✓ gist lint: a skill directory with no code is in scope and by name")
     finally:
         os.chdir(orig_cwd)
         if orig_home is None:

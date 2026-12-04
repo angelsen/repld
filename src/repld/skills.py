@@ -31,7 +31,7 @@ SCHEME = "skill://"
 # The Agent Skills naming rule: lowercase alphanumerics and single hyphens, 1-64 chars.
 _NAME_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 _NAME_MAX = 64
-_DESCRIPTION_MAX = 1024
+DESCRIPTION_MAX = 1024
 # Claude Code's own per-file limit for an MCP skill; a larger file is not served.
 _FILE_MAX = 100_000
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?", re.DOTALL)
@@ -70,8 +70,8 @@ def build_skills(dirs: list[Path], linked: dict[str, Path]) -> dict[str, Skill]:
             sources.setdefault(
                 gists.gist_name(entry), (entry, _resolve_package_root(entry))
             )
-        for skill_md in sorted(d.glob(f"*/{SKILL_FILE}")):
-            sources.setdefault(skill_md.parent.name, (None, skill_md.parent))
+        for root in find_code_free_skill_dirs(d):
+            sources.setdefault(root.name, (None, root))
     for name, entry in sorted(linked.items()):
         if entry.is_file():
             sources.setdefault(name, (entry, _resolve_package_root(entry)))
@@ -127,6 +127,15 @@ def build_entry(skill: Skill) -> dict:
         for rel, data in sorted(skill.files.items())
     ]
     return {"uri": skill.uri, "frontmatter": skill.frontmatter, "resources": resources}
+
+
+def find_code_free_skill_dirs(d: Path) -> list[Path]:
+    """Every directory directly in *d* that is a skill with no code (a `SKILL.md`, no `__init__.py`), name-sorted."""
+    return [
+        p.parent
+        for p in sorted(d.glob(f"*/{SKILL_FILE}"))
+        if not (p.parent / "__init__.py").is_file()
+    ]
 
 
 def skill_name(gist: str) -> str | None:
@@ -226,8 +235,8 @@ def _build_skill(gist: str, entry: Path | None, root: Path | None) -> Skill | No
     description = fields.get("description")
     if not isinstance(description, str) or not description:
         description = _build_description(entry)
-    if len(description) > _DESCRIPTION_MAX:
-        description = description[: _DESCRIPTION_MAX - 3].rsplit(" ", 1)[0] + "..."
+    if len(description) > DESCRIPTION_MAX:
+        description = description[: DESCRIPTION_MAX - 3].rsplit(" ", 1)[0] + "..."
     if not description:
         return None
     rest = {k: v for k, v in fields.items() if k not in ("name", "description")}
@@ -252,7 +261,7 @@ def _build_description(entry: Path | None) -> str:
         return ""
     tree = gist_api._parse(entry)
     doc = ast.get_docstring(tree) if tree is not None else None
-    return gist_api._parse_summary(doc, limit=_DESCRIPTION_MAX)
+    return gist_api._parse_summary(doc, limit=DESCRIPTION_MAX)
 
 
 def _append_api(body: str, entry: Path, gist: str) -> str:
