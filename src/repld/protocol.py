@@ -1648,9 +1648,12 @@ def tool_listing_state() -> tuple:
     for p in gists._iter_gist_files():
         if gists._declared_tools(p):
             try:
-                tool_files.append((str(p), p.stat().st_mtime_ns))
+                stamp = tuple(
+                    (str(f), f.stat().st_mtime_ns) for f in gists.gist_sources(p)
+                )
             except OSError:
                 continue
+            tool_files.append(stamp)
     return (_has_browser(), tuple(tool_files))
 
 

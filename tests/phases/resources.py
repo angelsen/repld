@@ -19,6 +19,7 @@ actually accumulated, and two of its three rules describe code that raises.
 import ast
 import pathlib
 import re
+import shutil
 
 from harness import Bridge, Kernel, assert_eq, assert_true
 
@@ -453,6 +454,41 @@ def phase_8_gist_resources(kernel: Kernel) -> None:
             f"property listed once, setter not duplicated (got {text!r})",
         )
         print(f"  ✓ resources/read repld://gists/test_api:\n{text}")
+
+        # A package gist lists under its directory name and reads with what its
+        # `__init__.py` re-exports from a submodule.
+        pkg = gists_dir / "test_pkg"
+        pkg.mkdir()
+        try:
+            (pkg / "__init__.py").write_text(
+                '"""Test package gist."""\n\nfrom .impl import Gadget as Thing, make\n'
+            )
+            (pkg / "impl.py").write_text(
+                "class Gadget:\n"
+                "    def __init__(self, size: int) -> None:\n"
+                "        self.size = size\n\n\n"
+                "def make(size: int) -> Gadget:\n"
+                '    """Build one."""\n'
+                "    return Gadget(size)\n"
+            )
+            listed = {
+                r["uri"]: r for r in b.call("resources/list")["result"]["resources"]
+            }
+            entry = listed.get("repld://gists/test_pkg")
+            assert_true(
+                entry is not None, f"package gist listed (got {list(listed)!r})"
+            )
+            assert entry is not None
+            assert_eq(entry["description"], "Test package gist.", "package description")
+            resp = b.call("resources/read", {"uri": "repld://gists/test_pkg"})
+            text = resp["result"]["contents"][0]["text"]
+            for want in ("from test_pkg import Thing", "Thing(size: int)", "make(size"):
+                assert_true(
+                    want in text, f"package surface has {want!r} (got {text!r})"
+                )
+            print("  ✓ package gist listed and read with its re-exported surface")
+        finally:
+            shutil.rmtree(pkg, ignore_errors=True)
 
         # Unknown gist → MCP error
         resp = b.call(

@@ -230,7 +230,7 @@ def _read_project_name(pyproject: Path) -> str | None:
 
 def _resolve_dot_dep(gist_path: Path) -> _DepInfo | None:
     """Resolve a `"."` dep to the source project's editable install path."""
-    project_root = gist_path.parent.parent
+    project_root = gists.gists_dir_of(gist_path).parent
     pyproject = project_root / "pyproject.toml"
     if not pyproject.is_file():
         print(
@@ -244,7 +244,7 @@ def _resolve_dot_dep(gist_path: Path) -> _DepInfo | None:
         return None
     return _DepInfo(
         requirement=str(project_root),
-        gists=[gist_path.stem],
+        gists=[gists.gist_name(gist_path)],
         editable=True,
     )
 
@@ -259,7 +259,7 @@ def resolve_path_target(rel_path: str, gist_path: Path) -> Path:
     """
     p = Path(rel_path.strip().rstrip("/"))
     if not p.is_absolute():
-        p = gist_path.parent.parent / p
+        p = gists.gists_dir_of(gist_path).parent / p
     return p.resolve()
 
 
@@ -353,14 +353,22 @@ def scan_deps(paths: list[Path] | None = None) -> list[_DepInfo]:
     """AST-scan gist files for `__repld_deps__`, returning missing deps with sources.
 
     Scans *paths* when given (used by `gist add` for just-linked files), else
-    all local + linked gist files, private ones included.
+    every source file of the local + linked gists, private ones included.
     """
     deps: dict[str, _DepInfo] = {}
     # include_private: a private helper is imported by its siblings at runtime,
     # so its __repld_deps__ is a real declaration.  Skipping it meant the deps
     # never installed and the importing sibling died on a bare
     # ModuleNotFoundError, with nothing pointing at the file that needed them.
-    files = paths if paths is not None else gists._iter_gist_files(include_private=True)
+    files = (
+        paths
+        if paths is not None
+        else [
+            src
+            for entry in gists._iter_gist_files(include_private=True)
+            for src in gists.gist_sources(entry)
+        ]
+    )
     for p in files:
         tree = gists._parse(p)
         if tree is None:
@@ -382,7 +390,7 @@ def _scan_dot_dep(deps: dict[str, _DepInfo], gist_path: Path) -> None:
         return
     key = info.requirement
     if key in deps:
-        deps[key].gists.append(gist_path.stem)
+        deps[key].gists.append(gists.gist_name(gist_path))
     else:
         deps[key] = info
 
@@ -391,9 +399,9 @@ def _scan_pkg_dep(deps: dict[str, _DepInfo], req: str, gist_path: Path) -> None:
     """Accumulate a missing PEP 508 dep into *deps*, merging by package name."""
     pkg = _parse_pkg_name(req)
     if pkg in deps:
-        deps[pkg].gists.append(gist_path.stem)
+        deps[pkg].gists.append(gists.gist_name(gist_path))
     else:
-        deps[pkg] = _DepInfo(req, [gist_path.stem])
+        deps[pkg] = _DepInfo(req, [gists.gist_name(gist_path)])
 
 
 def _tty_write(msg: str) -> None:

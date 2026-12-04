@@ -24,6 +24,9 @@ Checks:
              accept. `scan_tools` skips it with a warning at boot; this
              says so before then.
 
+A package gist is linted file by file; its `__init__.py`'s `__repld_deps__`
+covers every submodule.
+
 Suppress a finding with a `# gistlint: ignore=<rule>[,<rule>]` comment on
 the flagged line or the line above it.
 """
@@ -66,10 +69,11 @@ class Finding:
 
 
 def lint_paths(paths: list[Path]) -> list[Finding]:
-    """Run every rule against each path and return the merged findings."""
+    """Run every rule against each gist entry file's every source file and return the merged findings."""
     findings: list[Finding] = []
     for p in paths:
-        findings.extend(lint_file(p))
+        for src in gists.gist_sources(p):
+            findings.extend(lint_file(src))
     return findings
 
 
@@ -204,7 +208,7 @@ def _check_deps(
     path: Path, tree: ast.Module, ignores: dict[int, set[str]]
 ) -> list[Finding]:
     """Flag imports not covered by `__repld_deps__` or the sibling gist set."""
-    declared = _declared_deps(tree, path)
+    declared = _declared_deps(tree, path) | _resolve_package_deps(path)
     siblings = _sibling_gist_names(path)
     guarded = _guarded_imports(tree)
     seen: set[str] = set()
@@ -241,6 +245,15 @@ def _check_deps(
     return findings
 
 
+def _resolve_package_deps(path: Path) -> set[str]:
+    """Import roots the package `__init__.py` around submodule *path* declares, else none."""
+    entry = gists.gist_in_dir(gists.gists_dir_of(path), gists.gist_name(path))
+    if entry is None or entry == path:
+        return set()
+    tree = gists._parse(entry)
+    return _declared_deps(tree, entry) if tree is not None else set()
+
+
 def _declared_deps(tree: ast.Module, gist_path: Path) -> set[str]:
     """Resolve `__repld_deps__` to the set of import roots it covers."""
     # Forms come from `gist_deps.classify_deps` so the linter can't recognise a
@@ -270,7 +283,7 @@ def _resolve_dot_dep_imports(gist_path: Path) -> set[str]:
     Shares its blind spot too: a project whose package name differs from its
     distribution name will not match either way.
     """
-    project_root = gist_path.parent.parent
+    project_root = gists.gists_dir_of(gist_path).parent
     pyproject = project_root / "pyproject.toml"
     name = gist_deps._read_project_name(pyproject) if pyproject.is_file() else None
     return _import_names(name or project_root.name)
@@ -316,7 +329,7 @@ def _importable_stems(directory: Path) -> set[str]:
 def _sibling_gist_names(path: Path) -> set[str]:
     """Return module names importable from the gist's own project.
 
-    Includes same-dir files plus anything in its `./gists/.links` manifest.
+    Includes the gist dir's modules and packages plus anything in its `./gists/.links` manifest.
     Same-dir names are deliberately *not* filtered through
     `gists.is_public_gist_file()`: that predicate decides what gets listed and
     exposed as a gist, not what resolves at import time (the directory is on
@@ -334,9 +347,10 @@ def _sibling_gist_names(path: Path) -> set[str]:
     under-reporting one file's siblings is a smaller cost than an unrelated
     lint run crashing on it.
     """
-    names = {p.stem for p in path.parent.glob("*.py")}
+    gists_dir = gists.gists_dir_of(path)
+    names = {gists.gist_name(p) for p in gists.dir_gists(gists_dir)}
     try:
-        names.update(gist_links.read_links(path.parent))
+        names.update(gist_links.read_links(gists_dir))
     except ValueError:
         pass
     return names

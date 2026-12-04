@@ -174,7 +174,7 @@ def describe_surface() -> dict:
     signatures, and callables defined in `__main__`."""
     gist_rows = [
         {
-            "name": p.stem,
+            "name": gists.gist_name(p),
             "doc": gist_api._extract_doc(p),
             "path": str(p),
             "functions": gist_api.functions_for_path(p),

@@ -1909,7 +1909,7 @@ Commands:
   repld tasks [--json]     In-flight defer() tasks and @every tickers
   repld tasks wait|cancel ID  Block on one task's result, or cancel it
   repld bridge             Stdio MCP bridge (Claude Code spawns this)
-  repld gist new NAME      Scaffold a tool gist in ./gists/NAME.py
+  repld gist new NAME      Scaffold a tool gist in ./gists/NAME.py (--package: NAME/__init__.py)
   repld gist fetch URL     Download a GitHub gist into ./gists (--global)
   repld gist add NAME      Link a gist registered in another project
   repld gist rm NAME       Unlink a gist (--stale drops dead links + registry entries)
@@ -2782,6 +2782,12 @@ that sentence, so a wrapped summary counts) so the agent knows the dict structur
 without trial and error:
   async def search(self, query: str) -> list[dict]:
       \"""Search things. -> [{id, name, status, created_at, ...}]\"""
+
+A gist can be a package, ./gists/NAME/__init__.py with submodules beside it.
+Its surface is what __init__.py defines plus what it re-exports with
+`from .sub import Name` (or `*`); a _tool_* re-exported that way is a tool.
+__repld_deps__ in __init__.py covers every submodule, and editing any
+submodule reloads the whole package.
 
 Introspection is AST-based on the gist file alone — inherited methods and an
 inherited __init__ are INVISIBLE in repld://gists/{name}. When subclassing a

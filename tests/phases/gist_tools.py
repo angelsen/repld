@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+import shutil
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -35,6 +36,7 @@ def phase_9_gist_tools(kernel: Kernel) -> None:
         _list_changed(b, gists_dir)
         _imported_on_loop(b, gists_dir)
         _sync_handler_defers(b, gists_dir)
+        _package_gist(b, gists_dir)
     finally:
         b.close()
 
@@ -624,3 +626,73 @@ def _cache_lists(
             return True
         time.sleep(0.2)
     return False
+
+
+def _package_gist(b: Bridge, gists_dir: Path) -> None:
+    """A package gist `gists/<name>/__init__.py` is a gist like a module one: its
+    re-exported `_tool_*` is listed and dispatched, an edited submodule reloads the
+    package and the gists importing from it, and an underscore package stays out."""
+    pkg = gists_dir / "smoke_pkg"
+    priv = gists_dir / "_smoke_pkgpriv"
+    user = gists_dir / "smoke_pkguser.py"
+    pkg.mkdir()
+    priv.mkdir()
+    try:
+        _write(
+            pkg / "__init__.py",
+            '"""Smoketest package gist."""\n\n'
+            "from .tools import _tool_smoke_pkg_ping, helper\n",
+        )
+        tools = (
+            "def helper() -> str:\n"
+            '    return "v1"\n\n\n'
+            "def _tool_smoke_pkg_ping() -> str:\n"
+            '    """Ping from a submodule."""\n'
+            "    return helper()\n"
+        )
+        _write(pkg / "tools.py", tools)
+        _write(
+            priv / "__init__.py",
+            "def _tool_smoke_pkgpriv() -> str:\n"
+            '    """Never listed."""\n'
+            '    return "x"\n',
+        )
+        _write(
+            user,
+            '"""Imports from the package."""\n\n'
+            "from smoke_pkg import helper\n\n\n"
+            "def val() -> str:\n"
+            "    return helper()\n",
+        )
+        names = _tool_names(b)
+        assert_true(
+            "smoke_pkg_ping" in names, f"re-exported tool listed (got {names!r})"
+        )
+        assert_true("smoke_pkgpriv" not in names, "underscore package not listed")
+        assert_eq(
+            _tool(b, "smoke_pkg_ping")["description"],
+            "Ping from a submodule.",
+            "description from the submodule's docstring",
+        )
+        assert_eq(
+            content_text(_call(b, "smoke_pkg_ping", {})), "v1", "package tool call"
+        )
+        first = content_text(b.exec("import smoke_pkguser\nsmoke_pkguser.val()"))
+        assert_true("v1" in first, f"importer sees v1 (got {first!r})")
+
+        _write(pkg / "tools.py", tools.replace('"v1"', '"v2"'))
+        assert_eq(
+            content_text(_call(b, "smoke_pkg_ping", {})),
+            "v2",
+            "an edited submodule reloads the package tool",
+        )
+        second = content_text(b.exec("import smoke_pkguser\nsmoke_pkguser.val()"))
+        assert_true("v2" in second, f"importer re-imported (got {second!r})")
+        print(
+            "  ✓ package gist: re-exported tool listed and called, a submodule edit "
+            "reloads it and its importer, an underscore package stays out"
+        )
+    finally:
+        shutil.rmtree(pkg, ignore_errors=True)
+        shutil.rmtree(priv, ignore_errors=True)
+        user.unlink(missing_ok=True)

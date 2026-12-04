@@ -2,7 +2,7 @@
 
 `repld gist add <name>` resolves a registered gist (plus its same-dir sibling
 imports) to absolute paths and records them in a committed `./gists/.links`
-manifest, no copying. At kernel boot, `_load_links` populates the live
+manifest, no copying. A package gist is recorded by its `__init__.py`. At kernel boot, `_load_links` populates the live
 `_linked` overlay consulted by `gists.py`'s finder and iterators *after* local
 dirs, so local gists always shadow linked ones.
 
@@ -132,26 +132,30 @@ def _load_links(gists_dir: Path) -> None:
 
 
 def _sibling_imports(path: Path) -> set[str]:
-    """Return top-level names imported by `path` that exist as `<name>.py` beside it.
+    """Return top-level names the gist at `path` imports that are gists beside it.
 
     Same-directory match means sibling gist; everything else is stdlib or
-    third-party.
+    third-party. A package gist's every source file is read.
     """
+    own = gists.gist_name(path)
+    src_dir = gists.gists_dir_of(path)
     siblings: set[str] = set()
-    tree = gists._parse(path)
-    if tree is None:
-        return siblings
-    src_dir = path.parent
-    for node in ast.walk(tree):
-        names: list[str] = []
-        if isinstance(node, ast.Import):
-            names = [a.name.split(".")[0] for a in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            names = [node.module.split(".")[0]]
-        for n in names:
-            if n != path.stem and (src_dir / f"{n}.py").is_file():
+    for tree in filter(None, map(gists._parse, gists.gist_sources(path))):
+        for n in _find_import_roots(tree):
+            if n != own and gists.gist_in_dir(src_dir, n) is not None:
                 siblings.add(n)
     return siblings
+
+
+def _find_import_roots(tree: ast.Module) -> set[str]:
+    """Top-level module names of every absolute import anywhere in `tree`."""
+    roots: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            roots.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            roots.add(node.module.split(".")[0])
+    return roots
 
 
 def link_targets(name: str) -> list[tuple[str, Path]]:
@@ -180,8 +184,11 @@ def link_targets(name: str) -> list[tuple[str, Path]]:
         if entry is not None:
             p = Path(entry["path"])
         else:
-            candidates = (rp.parent / f"{cur}.py" for rp in resolved.values())
-            p = next((c for c in candidates if c.is_file()), Path())
+            candidates = (
+                gists.gist_in_dir(gists.gists_dir_of(rp), cur)
+                for rp in resolved.values()
+            )
+            p = next((c for c in candidates if c is not None), Path())
         if not p.is_file():
             if cur == name:
                 raise LookupError(
@@ -201,7 +208,7 @@ def link_targets(name: str) -> list[tuple[str, Path]]:
 
 
 def _has_module_level_repld_import(path: Path) -> bool:
-    """Whether `path` imports `repld` at module top level (not inside a function).
+    """Whether any source file of the gist at `path` imports `repld` at module top level.
 
     `import repld` in wiring is expected and harmless as long as it stays
     inside the function that needs it; a module-level one makes the whole
@@ -211,14 +218,14 @@ def _has_module_level_repld_import(path: Path) -> bool:
     who did not put it there. Only `tree.body` (not `ast.walk`), so a guarded
     or function-local import is correctly ignored.
     """
-    tree = gists._parse(path)
-    if tree is None:
-        return False
-    for node in tree.body:
-        if isinstance(node, ast.Import) and any(a.name == "repld" for a in node.names):
-            return True
-        if isinstance(node, ast.ImportFrom) and node.module == "repld":
-            return True
+    for tree in filter(None, map(gists._parse, gists.gist_sources(path))):
+        for node in tree.body:
+            if isinstance(node, ast.Import) and any(
+                a.name == "repld" for a in node.names
+            ):
+                return True
+            if isinstance(node, ast.ImportFrom) and node.module == "repld":
+                return True
     return False
 
 
@@ -258,12 +265,11 @@ def _check_collisions(
 ) -> None:
     """Refuse to link any target that collides with a local, global or existing entry."""
     for tname, tpath in targets:
-        if (gists_dir / f"{tname}.py").is_file():
-            raise FileExistsError(
-                f"'{tname}' already exists locally: {gists_dir / f'{tname}.py'}"
-            )
-        global_gist = paths.global_gists_dir() / f"{tname}.py"
-        if global_gist.is_file():
+        local_gist = gists.gist_in_dir(gists_dir, tname)
+        if local_gist is not None:
+            raise FileExistsError(f"'{tname}' already exists locally: {local_gist}")
+        global_gist = gists.gist_in_dir(paths.global_gists_dir(), tname)
+        if global_gist is not None:
             raise FileExistsError(f"'{tname}' already exists globally: {global_gist}")
         if project_root in tpath.resolve().parents:
             raise FileExistsError(f"'{tname}' already lives in this project: {tpath}")

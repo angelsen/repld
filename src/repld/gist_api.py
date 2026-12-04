@@ -9,16 +9,18 @@ contract).
 
 Consumers: `repld://gists/{name}`, the MCP `instructions`, `repld gist list`,
 `peer/list` (via `functions_for_path`), `repld gist stub` (via `_parse` and
-`_dunder_value`).
+`_dunder_value`). A package gist's surface is read through `surface_tree`.
 """
 
 from __future__ import annotations
 
 import ast
+import copy
 import re
 from pathlib import Path
 
 _parse_cache: dict[str, tuple[float, ast.Module | None]] = {}
+_surface_cache: dict[str, tuple[tuple[float | None, ...], ast.Module]] = {}
 _SENTENCE_END = re.compile(r"[.!?:](?=\s|$)")
 
 
@@ -42,6 +44,81 @@ def _parse(path: Path) -> ast.Module | None:
         tree = None
     _parse_cache[key] = (mtime, tree)
     return tree
+
+
+def surface_tree(path: Path) -> ast.Module | None:
+    """The tree a gist's public surface is read from, or None if *path* won't parse.
+
+    A module's own tree. For a package's `__init__.py`, a copy in which each
+    top-level `from .sub import A` (or `A as B`, or `*` for the public names)
+    is replaced by the class and function definitions it names in `sub`, one
+    level deep, so a package that keeps its code in submodules still shows
+    its API and declares its `_tool_*` functions. Never mutates `_parse`'s tree.
+    """
+    tree = _parse(path)
+    if tree is None or path.name != "__init__.py":
+        return tree
+    subs: dict[ast.ImportFrom, Path] = {
+        node: sub
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module
+        if (sub := _resolve_submodule(path.parent, node.module)) is not None
+    }
+    stamp = tuple(_read_mtime(p) for p in [path, *subs.values()])
+    hit = _surface_cache.get(str(path))
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    body: list[ast.stmt] = []
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node in subs:
+            body.extend(_build_reexports(node, subs[node]))
+        else:
+            body.append(node)
+    surface = ast.Module(body=body, type_ignores=[])
+    _surface_cache[str(path)] = (stamp, surface)
+    return surface
+
+
+def _resolve_submodule(package_dir: Path, dotted: str) -> Path | None:
+    """The source file submodule *dotted* under *package_dir* imports from, the package first."""
+    base = package_dir.joinpath(*dotted.split("."))
+    for candidate in (base / "__init__.py", base.with_suffix(".py")):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _read_mtime(path: Path) -> float | None:
+    """*path*'s mtime, or None once it is gone."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _build_reexports(node: ast.ImportFrom, sub: Path) -> list[ast.stmt]:
+    """The definitions in *sub* that the re-export *node* names, renamed on `as`."""
+    tree = _parse(sub)
+    if tree is None:
+        return []
+    defs = {
+        n.name: n
+        for n in tree.body
+        if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    out: list[ast.stmt] = []
+    for alias in node.names:
+        if alias.name == "*":
+            out.extend(d for name, d in defs.items() if not name.startswith("_"))
+            continue
+        found = defs.get(alias.name)
+        if found is None:
+            continue
+        if alias.asname and alias.asname != alias.name:
+            found = copy.copy(found)
+            found.name = alias.asname
+        out.append(found)
+    return out
 
 
 def _dunder_value(tree: ast.Module, name: str) -> ast.expr | None:
@@ -247,7 +324,7 @@ def functions_for_path(path: Path) -> list[dict]:
     text, this keeps parameter kinds and default source apart so a stub can
     forward them faithfully. AST only, so nothing is imported.
     """
-    tree = _parse(path)
+    tree = surface_tree(path)
     if tree is None:
         return []
     out: list[dict] = []
@@ -293,7 +370,7 @@ def signature_for_path(path: Path) -> str:
     Returns `ClassName(init_args)` with an ` [async]` suffix when the class
     has async methods, or `""` when no qualifying class is found.
     """
-    tree = _parse(path)
+    tree = surface_tree(path)
     if tree is None:
         return ""
     for node in ast.iter_child_nodes(tree):

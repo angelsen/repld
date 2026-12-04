@@ -8,11 +8,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A gist can be a package, `gists/<name>/__init__.py` with submodules. It is listed, linked (`gist add`), linted and resolved like a single-file gist; its API, signature and `_tool_*` tools are what `__init__.py` defines or re-exports with `from .sub import Name`; its `__init__.py`'s `__repld_deps__` covers every submodule; and editing any of its files reloads the whole package and the gists importing from it. `repld gist new --package <name>` scaffolds one.
+
 ### Changed
 
 - A gist docstring's summary is now its first line continued to the end of that sentence, not the first line alone, so a summary wrapped to fit a line length reaches tool descriptions, the MCP instructions, `repld://gists/{name}` and `peer/list` whole. `gist lint`'s `shape` rule reads the same summary, so a `->` wrapped onto the second line passes. The 80-character listing description is cut at a word and ends in `...`.
 
 ### Fixed
+
+- A gist edit that kept the file's size within the same second of its last write now reloads. Python trusted the stale `.pyc` on that whole-second mtime and size, so the edit was ignored.
 
 ### Removed
 

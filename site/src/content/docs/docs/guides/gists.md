@@ -42,6 +42,22 @@ app = await MyApp.connect()
 await app.accounts()
 ```
 
+### A gist as a package
+
+A gist that outgrows one file becomes a directory: `repld gist new --package myapp` scaffolds `./gists/myapp/__init__.py`, and submodules sit beside it. Its API, the class shown in the MCP instructions, and its tools are what `__init__.py` defines plus what it re-exports from a submodule:
+
+```python
+# gists/myapp/__init__.py
+"""MyApp — accounts, transactions, reports."""
+
+__repld_deps__ = ["httpx>=0.27"]  # covers every submodule
+
+from .client import MyApp
+from .tools import _tool_myapp_accounts
+```
+
+Editing any file in the package reloads the whole package, and every gist that imports from it, on the next import.
+
 ## Auto-reload
 
 Re-importing a gist reloads it:

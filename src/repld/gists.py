@@ -1,8 +1,14 @@
-"""Auto-reloading import finder for ~/.repld/gists/ and ./gists/."""
+"""Auto-reloading import finder for ~/.repld/gists/ and ./gists/.
+
+A gist is `<dir>/<name>.py` or a package `<dir>/<name>/__init__.py`; in one
+dir the package wins, as it does for the import system. `gist_name`,
+`gist_in_dir` and `gist_sources` state that rule for every other module.
+"""
 
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib
 import importlib.abc
 import importlib.machinery
@@ -36,15 +42,21 @@ from .gist_api import (
     _extract_doc,
     _format_class,
     _format_function,
-    _parse,
+    _parse,  # noqa: F401  (re-exported: gist_deps/gist_links/gist_lint call gists._parse)
     _parse_summary,
     _usage_value,
     signature_for_path,
+    surface_tree,
 )
 from .state import atomic_write_json
 
 __all__ = [
     "add_search_dir",
+    "dir_gists",
+    "gist_in_dir",
+    "gist_name",
+    "gist_sources",
+    "gists_dir_of",
     "hint_for_name",
     "install",
     "introspect",
@@ -215,7 +227,7 @@ def registry_summary() -> str:
     reg = registry()
     if not reg:
         return "(gist registry empty, import a gist in any project to populate it)"
-    here = {p.stem for p in _iter_gist_files(include_private=True)}
+    here = {gist_name(p) for p in _iter_gist_files(include_private=True)}
     by_project: dict[str, list[tuple[str, dict]]] = {}
     for name, entry in reg.items():
         by_project.setdefault(entry.get("project", "?"), []).append((name, entry))
@@ -241,15 +253,67 @@ def registry_summary() -> str:
     return "\n".join(lines).rstrip()
 
 
+def gist_name(p: Path) -> str:
+    """The import name of the gist that source file *p* belongs to."""
+    top = p.relative_to(gists_dir_of(p)).parts[0]
+    return top.removesuffix(".py")
+
+
+def gists_dir_of(p: Path) -> Path:
+    """The gist directory holding source file *p*: a known gist dir, else the first ancestor that is no package."""
+    roots = {*_installed_dirs, *map(_linked_root, gist_links._linked.values())}
+    d = p.parent
+    while d not in roots and (d / "__init__.py").is_file():
+        d = d.parent
+    return d
+
+
+def _linked_root(entry: Path) -> Path:
+    """The gist dir a linked entry file sits in."""
+    return entry.parent.parent if entry.name == "__init__.py" else entry.parent
+
+
+def gist_in_dir(d: Path, name: str) -> Path | None:
+    """Entry file of gist *name* directly in *d*, the package first, or None."""
+    for p in (d / name / "__init__.py", d / f"{name}.py"):
+        if p.is_file():
+            return p
+    return None
+
+
+def gist_sources(p: Path) -> list[Path]:
+    """Every source file of the gist whose entry file is *p*, *p* first.
+
+    A package's files are those of it and its subpackages; a directory with no
+    `__init__.py` (tests, a venv) is not imported as part of it.
+    """
+    if p.name != "__init__.py":
+        return [p]
+    files: list[Path] = []
+    todo = [p.parent]
+    while todo:
+        d = todo.pop()
+        files.extend(f for f in d.glob("*.py") if f != p)
+        todo.extend(sub.parent for sub in d.glob("*/__init__.py"))
+    return [p, *sorted(files)]
+
+
 def is_public_gist_file(p: Path) -> bool:
-    """True unless the file's name starts with an underscore."""
-    return not p.name.startswith("_")
+    """True unless the gist's name starts with an underscore."""
+    return not gist_name(p).startswith("_")
+
+
+def dir_gists(d: Path) -> list[Path]:
+    """Entry files of every gist directly in *d*, name-sorted, a package shadowing a module."""
+    entries = {p.stem: p for p in d.glob("*.py") if p.name != "__init__.py"}
+    entries.update({p.parent.name: p for p in d.glob("*/__init__.py")})
+    return [entries[n] for n in sorted(entries)]
 
 
 def _iter_gist_files(*, include_private: bool = False):
-    """Yield .py gist paths: installed dirs first, then linked.
+    """Yield gist entry files: installed dirs first, then linked.
 
-    Deduped by stem so a local gist shadows a linked one of the same name, and
+    Deduped by name so a local gist shadows a linked one of the same name, and
     stale linked paths are skipped.
 
     Private (underscore-prefixed) files are excluded by default: they are
@@ -263,10 +327,11 @@ def _iter_gist_files(*, include_private: bool = False):
     for d in _installed_dirs:
         if not d.is_dir():
             continue
-        for p in sorted(d.glob("*.py")):
-            if (not include_private and not is_public_gist_file(p)) or p.stem in seen:
+        for p in dir_gists(d):
+            name = gist_name(p)
+            if (not include_private and not is_public_gist_file(p)) or name in seen:
                 continue
-            seen.add(p.stem)
+            seen.add(name)
             yield p
     for name, p in gist_links.linked_items():
         # link_targets() co-links siblings without a public/private check, so a
@@ -294,20 +359,25 @@ def _forget(fullname: str) -> None:
     _managed.pop(fullname, None)
     _mtimes.pop(fullname, None)
     _path_dep_modules.discard(fullname)
-    _cascade_evict(fullname)
+    _evict(fullname)
 
 
-def _cascade_evict(changed: str) -> None:
-    """Evict, transitively, the managed gists that imported *changed*.
+def _evict(fullname: str) -> None:
+    """Drop *fullname*'s whole package from `sys.modules`, then, transitively, every gist that imported it.
 
-    Their own files are unchanged, so `_claim_change` never sees them, but a
-    `from changed import f` bound the old `f`; only a re-import rebinds it.
-    The edges are rebuilt by the hook as the importers load again.
+    A package reloads as one: `from . import sub` in a re-run `__init__` passes
+    the hook as the package, so a cached `top.sub` would survive it stale.
+    The importers' own files are unchanged, so `_claim_change` never sees them,
+    but a `from changed import f` bound the old `f`; only a re-import rebinds
+    it. The edges are rebuilt by the hook as the importers load again.
     """
-    for name in tuple(_importers.pop(changed, ())):
-        if name in _managed:
+    top = fullname.partition(".")[0]
+    for name in list(sys.modules):
+        if name == top or name.startswith(top + "."):
             sys.modules.pop(name, None)
-            _cascade_evict(name)
+    for name in tuple(_importers.pop(top, ())):
+        if name in _managed:
+            _evict(name)
 
 
 def _is_shadowed(fullname: str, src: Path) -> bool:
@@ -332,8 +402,11 @@ def _claim_change(fullname: str, src: Path) -> bool:
         if prev is None or key == prev:
             return False
         _mtimes[fullname] = key
-        sys.modules.pop(fullname, None)
-        _cascade_evict(fullname)
+        # A `.pyc` is trusted on the source's whole-second mtime and size, so a
+        # same-size edit within that second would load the old bytecode.
+        with contextlib.suppress(OSError):
+            Path(importlib.util.cache_from_source(str(src))).unlink(missing_ok=True)
+        _evict(fullname)
         return True
 
 
@@ -342,6 +415,7 @@ def _check_reload(fullname: str) -> None:
 
     Importing `a` after only `b.py` changed must still reload `a` when `a`
     did `from b import f`; `_check_one` evicts the importers of what changed.
+    A package's loaded submodules are checked with it.
     """
     seen: set[str] = set()
     todo = [fullname]
@@ -351,6 +425,7 @@ def _check_reload(fullname: str) -> None:
             continue
         seen.add(name)
         todo.extend(d for d, users in list(_importers.items()) if name in users)
+        todo.extend(m for m in list(_managed) if m.startswith(name + "."))
         _check_one(name)
 
 
@@ -458,8 +533,12 @@ class _GistFinder(importlib.abc.MetaPathFinder):
             return self._track(fullname, hit[0], hit[1])
         # Cross-project linked gist (exact name only; local dirs win above,
         # same precedence rule as _find_gist and _iter_gist_files).
-        linked = gist_links.linked_path(fullname)
-        if linked is not None:
+        linked = gist_links.linked_path(parts[0])
+        if linked is not None and linked.name == "__init__.py":
+            hit = self._find_in([linked.parent.parent], parts)
+            if hit is not None:
+                return self._track(fullname, hit[0], hit[1])
+        elif linked is not None and len(parts) == 1:
             return self._track(fullname, linked, None)
         # 'path:' dep directories (vendored code prepended to sys.path).
         # Same mtime tracking as above, flagged in _path_dep_modules so the
@@ -611,10 +690,14 @@ class _GistImportHook:
         else:
             base = name
 
-        # Check if this module (or its top-level) is a managed gist.
         top = base.split(".")[0]
-        for candidate in {base, top}:
-            _check_reload(candidate)
+        caller = globals.get("__name__") if globals else None
+        # An import from inside the package runs while its `__init__` may still
+        # be executing: a reload check there could evict the package under it.
+        internal = caller is not None and caller.partition(".")[0] == top
+        if not internal:
+            for candidate in {base, top}:
+                _check_reload(candidate)
 
         if level == 0 and name in _missing:
             # Checked before the import machinery runs: a remembered failure
@@ -637,10 +720,9 @@ class _GistImportHook:
         # Skipped for path: dep modules. They are vendored third-party code,
         # not gists, so gist-authoring conventions (docstring-as-description,
         # registry entries) don't apply.
-        if top in _managed and top not in _path_dep_modules:
-            caller = globals.get("__name__") if globals else None
-            if caller in _managed and caller != top:
-                _importers.setdefault(top, set()).add(caller)
+        if top in _managed and top not in _path_dep_modules and not internal:
+            if caller in _managed:
+                _importers.setdefault(top, set()).add(caller.partition(".")[0])
             _register(top)
             try:
                 summary = introspect(top)
@@ -658,7 +740,7 @@ class _GistImportHook:
 def hint_for_name(name: str) -> str | None:
     """If *name* matches a gist variable or class name, return a usage hint."""
     for p in _iter_gist_files():
-        tree = _parse(p)
+        tree = surface_tree(p)
         if tree is None:
             continue
         usage = _usage_value(tree)
@@ -671,10 +753,10 @@ def hint_for_name(name: str) -> str | None:
         if usage:
             lhs = usage.split("=")[0].strip()
             if lhs == name:
-                return f"from gist {p.stem}: {usage}"
+                return f"from gist {gist_name(p)}: {usage}"
         # Check class names (e.g. "IG" from instagram.py)
         if name in classes:
-            hint = f"from {p.stem} import {name}"
+            hint = f"from {gist_name(p)} import {name}"
             if usage:
                 hint += f"; then: {usage}"
             return hint
@@ -682,10 +764,10 @@ def hint_for_name(name: str) -> str | None:
 
 
 def scan() -> list[tuple[str, str]]:
-    """Scan gist files (local + linked) for .py modules. Return [(name, doc), ...]."""
+    """Scan gists (local + linked). Return [(name, doc), ...]."""
     results: list[tuple[str, str]] = []
     for p in _iter_gist_files():
-        name = p.stem
+        name = gist_name(p)
         # Check loaded module for __repld_help__ override
         mod = sys.modules.get(name)
         if mod and hasattr(mod, "__repld_help__"):
@@ -707,9 +789,9 @@ def introspect(name: str) -> str:
             msg += f"; linked: {', '.join(sorted(gist_links.linked_names()))}"
         raise FileNotFoundError(msg)
 
-    tree = _parse(path)
+    tree = surface_tree(path)
     if tree is None:
-        # _parse swallows errors for the scan paths; re-parse to surface why.
+        # surface_tree swallows errors for the scan paths; re-parse to surface why.
         try:
             tree = ast.parse(path.read_text("utf-8"))
         except SyntaxError as e:
@@ -738,14 +820,14 @@ def introspect(name: str) -> str:
 
 
 def _find_gist(name: str) -> Path | None:
-    """Resolve gist name to a single .py file for AST introspection.
+    """Resolve gist name to its entry file for AST introspection.
 
     Precedence rule (shared with `_GistFinder.find_spec` and `_iter_gist_files`):
     installed dirs in order, then `_linked`. Local always shadows linked.
     """
     for d in _installed_dirs:
-        p = d / f"{name}.py"
-        if p.is_file():
+        p = gist_in_dir(d, name)
+        if p is not None:
             return p
     return gist_links.linked_path(name)
 
@@ -770,7 +852,7 @@ def usage_for(name: str) -> str | None:
     path = _find_gist(name)
     if path is None:
         return None
-    tree = _parse(path)
+    tree = surface_tree(path)
     if tree is None:
         return None
     return _usage_value(tree)
@@ -806,9 +888,9 @@ def _declared_tools(p: Path) -> list[str] | None:
 
     Names come from ``_tool_*`` function definitions with the prefix stripped.
     Kept AST-only so ``tools/list`` can be answered without importing every
-    gist in the project.
+    gist in the project. A package's re-exported `_tool_*` functions count.
     """
-    tree = _parse(p)
+    tree = surface_tree(p)
     if tree is None:
         return None
     return [
@@ -982,7 +1064,7 @@ def _import_gist(p: Path) -> types.ModuleType:
     thus `_GistImportHook`). Tool-only gists are never ``import``ed by user
     code, so this is the only chokepoint where they would otherwise be missed.
     """
-    mod_name = p.stem
+    mod_name = gist_name(p)
     _check_reload(mod_name)
     mod = importlib.import_module(mod_name)
     _register(mod_name)
@@ -1054,7 +1136,7 @@ def resolve_tool(name: str) -> Callable | None:
         handler = getattr(mod, f"_tool_{name}", None)
         if handler is None:
             raise AttributeError(
-                f"gist '{p.stem}' declares tool '{name}' "
+                f"gist '{gist_name(p)}' declares tool '{name}' "
                 f"but has no _tool_{name}() handler"
             )
         return handler

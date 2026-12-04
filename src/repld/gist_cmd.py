@@ -77,16 +77,21 @@ def _print_gist_usage() -> None:
 
 
 def _gist_new(argv: list[str]) -> int:
-    """Scaffold a new gist file at `./gists/<name>.py`."""
+    """Scaffold a new gist at `./gists/<name>.py`, or `./gists/<name>/__init__.py` with `--package`."""
     from . import gist_links
+    from . import gists as _gists
 
     usage = _usage("new")
     if cli_args.wants_help(argv):
         print(usage)
         return 0
-    bad = cli_args.check_args("repld gist new", argv, usage, positionals=1)
+    bad = cli_args.check_args(
+        "repld gist new", argv, usage, flags=("--package",), positionals=1
+    )
     if bad is not None:
         return bad
+    package = "--package" in argv
+    argv = [a for a in argv if a != "--package"]
     if not argv:
         print(usage)
         return 2
@@ -96,9 +101,10 @@ def _gist_new(argv: list[str]) -> int:
         return 2
     cwd = Path.cwd()
     gists_dir = paths.local_gists_dir(cwd)
-    path = gists_dir / f"{name}.py"
-    if path.exists():
-        print(f"error: {path} already exists")
+    path = gists_dir / name / "__init__.py" if package else gists_dir / f"{name}.py"
+    existing = _gists.gist_in_dir(gists_dir, name)
+    if existing is not None:
+        print(f"error: {existing} already exists")
         return 1
     try:
         links = gist_links.read_links(gists_dir)
@@ -115,7 +121,7 @@ def _gist_new(argv: list[str]) -> int:
     if conflict:
         print(f"error: {conflict}")
         return 1
-    gists_dir.mkdir(exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(_GIST_TEMPLATE.format(name=name))
     print(f"created: {path}")
     print()
@@ -146,14 +152,16 @@ def _shadow_conflict(
 
     A name that resolves in two places silently shadows one of them at import
     time (`_GistFinder` consults local dirs before the linked overlay), so
-    every command that writes a fresh `.py` into a gists dir enforces this,
+    every command that writes a fresh gist into a gists dir enforces this,
     `new` and `fetch` alike, for the reason `add_link` already did. The
     destination dir's own collision is left to the caller, because the two
     disagree there: `fetch` overwrites under `--force`, `new` never does.
     """
-    other = (local_dir if to_global else global_dir) / f"{stem}.py"
-    if other.is_file():
-        scope = "locally" if other.parent == local_dir else "globally"
+    from . import gists as _gists
+
+    other = _gists.gist_in_dir(local_dir if to_global else global_dir, stem)
+    if other is not None:
+        scope = "locally" if to_global else "globally"
         return f"'{stem}' already exists {scope}: {other}"
     if stem in links:
         return f"'{stem}' is already linked from {links[stem]}"
@@ -330,6 +338,9 @@ def _fetch_collision(
         target = dest_dir / fname
         if target.exists() and not force:
             return f"{target} already exists (use --force to overwrite)"
+        package = dest_dir / stem / "__init__.py"
+        if package.is_file():
+            return f"{package} already exists and would shadow {target}"
         conflict = _shadow_conflict(
             stem,
             to_global=to_global,
@@ -434,6 +445,10 @@ def _gist_stub(argv: list[str]) -> int:
     global_dir = paths.global_gists_dir()
     dest_dir = global_dir if to_global else local_dir
     target = dest_dir / f"{name}.py"
+    package = dest_dir / name / "__init__.py"
+    if package.is_file():
+        print(f"error: {package} already exists and would shadow {target}")
+        return 1
     if target.exists():
         if not force:
             print(f"error: {target} already exists (use --force to overwrite)")
@@ -538,6 +553,7 @@ def _live_surface(peer_ref: str) -> tuple[str, dict]:
 def _gist_add(argv: list[str]) -> int:
     """Link a gist registered in another project into this one."""
     from . import gist_deps, gist_links
+    from . import gists as _gists
 
     usage = _usage("add")
     if cli_args.wants_help(argv):
@@ -564,7 +580,9 @@ def _gist_add(argv: list[str]) -> int:
         print(f"  + siblings: {', '.join(others)}")
 
     # Resolve deps for just the newly linked files (interactive prompt).
-    missing = gist_deps.scan_deps(paths=[p for _, p in linked])
+    missing = gist_deps.scan_deps(
+        paths=[src for _, p in linked for src in _gists.gist_sources(p)]
+    )
     if missing:
         gist_deps.install_deps(missing)
 
@@ -652,15 +670,11 @@ def _gist_lint(argv: list[str]) -> int:
             # the kernel's precedence (global before local) and has no
             # local-only mode, so a name present in both dirs resolves to
             # the global copy and is rejected as non-local.
-            local_hit = gists_dir / f"{name}.py"
-            p = (
-                local_hit
-                if local_only and local_hit.is_file()
-                else _gists._find_gist(name)
-            )
+            local_hit = _gists.gist_in_dir(gists_dir, name)
+            p = local_hit if local_only and local_hit else _gists._find_gist(name)
             if p is None:
                 missing.append(name)
-            elif local_only and p.parent.resolve() != gists_dir.resolve():
+            elif local_only and _gists.gists_dir_of(p).resolve() != gists_dir.resolve():
                 nonlocal_hits.append((name, p))
             else:
                 targets.append(p)
@@ -674,7 +688,7 @@ def _gist_lint(argv: list[str]) -> int:
         # include_private: privates aren't gists, but they are imported, so
         # their deps/shape/legacy problems are real.
         targets = sorted(
-            gists_dir.glob("*.py")
+            _gists.dir_gists(gists_dir)
             if local_only
             else _gists._iter_gist_files(include_private=True)
         )
@@ -742,15 +756,12 @@ def _print_local_section(gists_dir: Path) -> list[str]:
     from . import gists as _gists
     from . import peer_stub
 
-    # Local gists (./gists), excluding privates.
-    local = sorted(
-        p.stem for p in gists_dir.glob("*.py") if _gists.is_public_gist_file(p)
-    )
+    entries = [p for p in _gists.dir_gists(gists_dir) if _gists.is_public_gist_file(p)]
+    local = [_gists.gist_name(p) for p in entries]
     if not local:
         return local
     print("local (./gists):")
-    for name in local:
-        gist_path = gists_dir / f"{name}.py"
+    for name, gist_path in zip(local, entries, strict=True):
         stub = peer_stub.read_stub(gist_path)
         if stub is not None:
             peer_name = peer_stub.peer_label(stub["peer"])
@@ -806,7 +817,12 @@ def _linkable_by_project(here: set[str]) -> dict[str, list[tuple[str, str]]]:
 # every entry to the longest one, so a flag list belongs in the detail
 # lines, not here.
 _GIST_COMMANDS = {
-    "new": (_gist_new, "new <name>", "scaffold ./gists/<name>.py", ""),
+    "new": (
+        _gist_new,
+        "new [--package] <name>",
+        "scaffold ./gists/<name>.py",
+        "--package scaffolds ./gists/<name>/__init__.py instead.",
+    ),
     "fetch": (
         _gist_fetch,
         "fetch <gist-url>",

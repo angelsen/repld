@@ -40,6 +40,7 @@ def phase_12_gist_links(kernel: Kernel) -> None:
     _registry_summary_already_here_check()
     _linked_sibling_deps_check()
     _add_link_repld_import_warning_check()
+    _package_gists()
 
 
 @contextlib.contextmanager
@@ -1090,3 +1091,113 @@ def _registry_summary_already_here_check() -> None:
         gists._installed_dirs = orig_dirs
         gists.registry = orig_registry
         shutil.rmtree(scope, ignore_errors=True)
+
+
+def _package_gists() -> None:
+    """A package gist (`<name>/__init__.py`) links, collides, imports with its
+    submodules from another project, reloads there, lints with its `__init__`'s
+    deps covering a submodule, and is what `gist new --package` scaffolds."""
+    with (
+        _scratch("repld-pkg-src-") as other,
+        _scratch("repld-pkg-proj-") as proj,
+        _scratch("repld-pkg-clash-") as clash,
+    ):
+        src = other / "gists"
+        (src / "kit").mkdir(parents=True)
+        (src / "sib.py").write_text('"""Sibling gist."""\nVALUE = 1\n')
+        (src / "kit" / "__init__.py").write_text(
+            '"""Kit package."""\nfrom .core import val\n'
+        )
+        (src / "kit" / "core.py").write_text(
+            "import sib\n\n\ndef val():\n    return 9\n"
+        )
+        (src / "kit" / "extra.py").write_text('NAME = "extra"\n')
+        reg = {
+            "kit": {"path": str(src / "kit" / "__init__.py"), "project": str(other)},
+            **_entries(src, "sib"),
+        }
+        with _registry(reg):
+            targets = dict(g.link_targets("kit"))
+            assert_eq(sorted(targets), ["kit", "sib"], "a submodule's sibling co-links")
+            (clash / "gists" / "kit").mkdir(parents=True)
+            (clash / "gists" / "kit" / "__init__.py").write_text("")
+            raised = ""
+            try:
+                g.add_link("kit", clash / "gists")
+            except FileExistsError as exc:
+                raised = str(exc)
+            assert_true(
+                "already exists locally" in raised,
+                f"a local package of the same name refuses the link (got {raised!r})",
+            )
+            g.add_link("kit", proj / "gists")
+        print(
+            "  ✓ package gist: links by __init__.py, co-links a submodule's sibling, collides with a local package"
+        )
+
+        sub = Kernel(proj)
+        b = Bridge(proj)
+        try:
+            b.handshake()
+            code = "import kit, kit.extra\nprint('VAL=', kit.val(), kit.extra.NAME)"
+            text = content_text(b.exec(code))
+            assert_true(
+                "VAL= 9 extra" in text, f"linked package + submodule (got {text!r})"
+            )
+            (src / "kit" / "core.py").write_text(
+                "import sib\n\n\ndef val():\n    return 8\n"
+            )
+            text = content_text(b.exec(code))
+            assert_true(
+                "VAL= 8 extra" in text, f"linked submodule edit reloads (got {text!r})"
+            )
+        finally:
+            b.close()
+            sub.stop()
+        print(
+            "  ✓ package gist: linked package and its submodule import, a submodule edit reloads"
+        )
+
+    with _scratch_gists("repld-pkg-lint-") as gd:
+        (gd / "lp").mkdir()
+        (gd / "lp" / "__init__.py").write_text(
+            '"""Lint package."""\n__repld_deps__ = ["phantomdist_xyz"]\n'
+        )
+        (gd / "lp" / "sub.py").write_text(
+            "import phantomdist_xyz\nimport otherphantom_xyz\nfrom lp import sub\n"
+        )
+        findings = [
+            f
+            for f in gist_lint.lint_paths([gd / "lp" / "__init__.py"])
+            if f.rule == "deps"
+        ]
+        assert_eq(
+            [(f.path.name, f.message.split("'")[1]) for f in findings],
+            [("sub.py", "otherphantom_xyz")],
+            "a submodule is linted, covered by __init__'s deps and its own package name",
+        )
+        print(
+            "  ✓ package gist: lint reads every submodule, __init__'s __repld_deps__ covers them"
+        )
+
+    with _scratch("repld-pkg-new-") as proj:
+        cwd = Path.cwd()
+        os.chdir(proj)
+        try:
+            assert_eq(
+                _quiet(gist_cmd._gist_new, ["--package", "fresh"]), 0, "new --package"
+            )
+            assert_true(
+                (proj / "gists" / "fresh" / "__init__.py").is_file(),
+                "package scaffolded",
+            )
+            assert_eq(
+                _quiet(gist_cmd._gist_new, ["fresh"]),
+                1,
+                "a module beside the package is refused",
+            )
+        finally:
+            os.chdir(cwd)
+        print(
+            "  ✓ gist new --package scaffolds gists/<name>/__init__.py; a same-named module is refused"
+        )
