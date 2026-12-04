@@ -232,7 +232,7 @@ repld gist lint --local  # just ./gists — usable as a per-project CI gate
 repld gist lint weather
 ```
 
-Checks documented return shapes, undeclared `__repld_deps__`, the removed `__repld_tools__` API, and a handwritten `SKILL.md`: a `name:` other than its directory's, a description that never says "Use when ...", and a body that restates the tool list or names a tool the gist lacks. Suppress a Python rule inline with `# gistlint: ignore=<rule>`.
+Checks documented return shapes, undeclared `__repld_deps__`, the removed `__repld_tools__` API, and a handwritten `SKILL.md`: a `name:` other than its directory's, a description that never says "Use when ..." (in `description` or `when_to_use`), and a body that restates the tool list or names a tool the gist lacks. Suppress a Python rule inline with `# gistlint: ignore=<rule>`.
 
 ## Conventions
 

@@ -786,6 +786,18 @@ def _lint_skill_rules() -> None:
         )
         assert_eq(rules(gist_lint.lint_paths([pkg / "__init__.py"])), [], "clean")
 
+        (pkg / "SKILL.md").write_text(
+            "---\n"
+            "description: Weather lookups.\n"
+            "when_to_use: Use when the user asks about rain.\n"
+            "---\n"
+        )
+        assert_eq(
+            rules(gist_lint.lint_paths([pkg / "__init__.py"])),
+            [],
+            "a Use when in when_to_use counts",
+        )
+
         (pkg / "SKILL.md").write_text("# Weather\n")
         no_desc = gist_lint.lint_paths([pkg / "__init__.py"])
         assert_true("docstring" in no_desc[0].message, f"falls back, says so {no_desc}")

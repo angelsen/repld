@@ -35,7 +35,8 @@ skill is too thin:
                      whose name, or a same-named module beside it, keeps the
                      skill from being served at all.
   skill-description  No `description`, one that never says when to use the
-                     skill ("Use when ..."), or one past the served limit.
+                     skill ("Use when ...", here or in `when_to_use`), or one
+                     past the served limit.
   skill-tools        A body that lists the gist's tools with their signatures
                      one per line, which the model already has from their
                      schemas, or that calls a tool the gist does not define.
@@ -523,7 +524,11 @@ def _check_skill_name(
 def _check_skill_description(
     skill_md: Path, text: str, fields: dict[str, skills.Scalar], entry: Path | None
 ) -> list[Finding]:
-    """Flag a missing description, one that never says when to use the skill, or one past the served limit."""
+    """Flag a missing description, one that never says when to use the skill, or one past the served limit.
+
+    Claude Code appends `when_to_use` to the description in its listing, so a
+    "Use when" there counts.
+    """
     description = fields.get("description")
     if not isinstance(description, str) or not description:
         if entry is None:
@@ -540,10 +545,14 @@ def _check_skill_description(
         return [Finding(skill_md, 1, "skill-description", msg)]
     line = _find_field_line(text, "description")
     findings: list[Finding] = []
-    if not _USE_WHEN_RE.search(description):
+    when_to_use = fields.get("when_to_use")
+    listed = (
+        f"{description} {when_to_use}" if isinstance(when_to_use, str) else description
+    )
+    if not _USE_WHEN_RE.search(listed):
         msg = (
             "the description never says when to use the skill: end it with "
-            '"Use when ..." naming the requests it fits'
+            '"Use when ..." naming the requests it fits, or put that in `when_to_use`'
         )
         findings.append(Finding(skill_md, line, "skill-description", msg))
     if len(description) > skills.DESCRIPTION_MAX:
