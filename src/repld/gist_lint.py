@@ -1,14 +1,9 @@
 """Minimal best-practices linter for gist files, AST-based, no dependencies.
 
 Checks:
-  firstline  Module docstring's first line must stand alone as a complete
-             sentence: it is what gets auto-extracted into tool listings,
-             resource descriptions, and MCP instructions (`gists.scan()` /
-             `gists.introspect()` both take `doc.split("\\n")[0]`). Skipped
-             for private (underscore-prefixed) files, whose docstring is
-             never extracted; the other three rules still apply to them.
   shape      Public functions/methods returning dict/list/Any should say
-             what comes back on the docstring's first line, marked with an
+             what comes back in the docstring's summary (`gist_api._parse_summary`:
+             the first line, continued to a sentence end), marked with an
              `->` (the convention in `repld://docs/guide` is
              `-> {key, ...}` or `-> [{key, ...}]`, but the check only
              requires the arrow; prose like `-> the new record's id` is
@@ -30,8 +25,7 @@ Checks:
              says so before then.
 
 Suppress a finding with a `# gistlint: ignore=<rule>[,<rule>]` comment on
-the flagged line or the line above it. For `firstline` (a whole-file check)
-the comment may appear anywhere in the file.
+the flagged line or the line above it.
 """
 
 from __future__ import annotations
@@ -44,7 +38,7 @@ import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import gist_deps, gist_links, gists
+from . import gist_api, gist_deps, gist_links, gists
 
 _IGNORE_RE = re.compile(r"#\s*gistlint:\s*ignore=([\w,]+)")
 # `__main__` is not in `stdlib_module_names` but every process has one;
@@ -99,12 +93,6 @@ def lint_file(path: Path) -> list[Finding]:
 
     ignores = _parse_ignores(source)
     findings: list[Finding] = []
-    # firstline only matters for files whose docstring actually gets extracted.
-    # `gists.scan()` skips privates, so a private helper's first line is never
-    # surfaced anywhere and the rule has nothing to protect. The other three
-    # rules apply regardless: a private file is imported for real.
-    if gists.is_public_gist_file(path):
-        findings.extend(_check_firstline(path, tree, ignores))
     findings.extend(_check_shape(path, tree, ignores))
     findings.extend(_check_deps(path, tree, ignores))
     findings.extend(_check_legacy_tools(path, tree, ignores))
@@ -140,36 +128,6 @@ def _is_ignored(line: int, rule: str, ignores: dict[int, set[str]]) -> bool:
     return False
 
 
-# -- firstline rule -----------------------------------------------------------
-
-
-def _check_firstline(
-    path: Path, tree: ast.Module, ignores: dict[int, set[str]]
-) -> list[Finding]:
-    """Flag a module docstring whose first line is not sentence-terminated."""
-    if any("firstline" in rules or "all" in rules for rules in ignores.values()):
-        return []
-    doc = ast.get_docstring(tree, clean=False)
-    if not doc or "\n" not in doc:
-        return []
-    first, rest = doc.split("\n", 1)
-    first = first.strip()
-    if not rest.strip():
-        return []  # single-line docstring, nothing to truncate
-    if first.endswith((".", "!", "?", ":")):
-        return []
-    return [
-        Finding(
-            path,
-            tree.body[0].lineno,
-            "firstline",
-            "module docstring's first line doesn't end in sentence-terminal "
-            "punctuation and continues on the next line -- it gets truncated "
-            f"to just {first!r} in tool listings and instructions",
-        )
-    ]
-
-
 # -- shape rule ---------------------------------------------------------------
 
 
@@ -201,18 +159,17 @@ def _check_shape(
             continue
         if _is_ignored(node.lineno, "shape", ignores):
             continue
-        doc = ast.get_docstring(node)
-        first_line = doc.split("\n", 1)[0] if doc else ""
-        if "->" not in first_line:
+        if "->" not in gist_api._parse_summary(ast.get_docstring(node)):
             ret = ast.unparse(node.returns) if node.returns else "?"
             findings.append(
                 Finding(
                     path,
                     node.lineno,
                     "shape",
-                    f"{node.name}() returns {ret} but its docstring's first "
-                    "line has no '->' saying what comes back -- e.g. "
-                    "'-> {id, name, price}'",
+                    f"{node.name}() returns {ret} but its docstring's summary "
+                    "has no '->' saying what comes back, e.g. "
+                    "'-> {id, name, price}' (an arrow after a blank line or a "
+                    "finished sentence is in the description, not the summary)",
                 )
             )
     return findings

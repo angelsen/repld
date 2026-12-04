@@ -35,7 +35,7 @@ find before changing it, and don't commit.
    --init from whatever launched the kernel. If it's something else, say so.
 7. Rewrite any gist declaring __repld_tools__ as typed `_tool_<name>` functions
    — it's ignored now, so the file has silently lost its tools. Put the tool
-   description on the docstring's first line and per-parameter descriptions in
+   description in the docstring's summary and per-parameter descriptions in
    Annotated[T, "..."]. Then run `repld gist lint --local`.
 
 Leave ./gists, ./gists/.links and ./.env alone — those are mine. When you're

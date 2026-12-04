@@ -769,12 +769,7 @@ def _lint_scope() -> None:
         sd = scope / "gists"
         sd.mkdir()
         (sd / "pub.py").write_text('"""Public gist."""\nVALUE = 1\n')
-        # Wrapped first line *and* an undeclared import: firstline should
-        # fire on one of these files and not the other, deps on both.
-        privtext = (
-            '"""Private helper\n\nwrapped onto a second line.\n"""\n'
-            "import repld_phantom_pkg_xyz\n"
-        )
+        privtext = '"""Private helper."""\nimport repld_phantom_pkg_xyz\n'
         (sd / "_priv.py").write_text(privtext)
         gists._installed_dirs = [sd]
         g._linked.clear()
@@ -790,15 +785,10 @@ def _lint_scope() -> None:
             "include_private=True yields them",
         )
 
-        # --- the private is linted, but firstline is skipped on it: its
-        # docstring is never extracted, so there's nothing to truncate ---
+        # --- a private is linted like a public gist: it is imported for real ---
         priv_rules = sorted(f.rule for f in gist_lint.lint_file(sd / "_priv.py"))
-        assert_eq(priv_rules, ["deps"], f"private: deps but no firstline {priv_rules}")
-        (sd / "pubwrap.py").write_text(privtext)
-        pub_rules = sorted(f.rule for f in gist_lint.lint_file(sd / "pubwrap.py"))
-        assert_eq(pub_rules, ["deps", "firstline"], f"same content, public {pub_rules}")
-        (sd / "pubwrap.py").unlink()
-        print("  ✓ gist lint: privates checked, firstline skipped on them")
+        assert_eq(priv_rules, ["deps"], f"private: deps {priv_rules}")
+        print("  ✓ gist lint: privates checked")
 
         # --- a private helper's __repld_deps__ is a real declaration: it's
         # imported by its siblings, so scan_deps has to see it ---

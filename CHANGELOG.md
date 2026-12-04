@@ -10,9 +10,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- A gist docstring's summary is now its first line continued to the end of that sentence, not the first line alone, so a summary wrapped to fit a line length reaches tool descriptions, the MCP instructions, `repld://gists/{name}` and `peer/list` whole. `gist lint`'s `shape` rule reads the same summary, so a `->` wrapped onto the second line passes. The 80-character listing description is cut at a word and ends in `...`.
+
 ### Fixed
 
 ### Removed
+
+- The `gist lint` rule `firstline`. It warned that a wrapped first line was truncated in listings, which no longer happens. A `# gistlint: ignore=firstline` comment is now inert.
 
 ## [0.25.1] - 2026-11-29
 
@@ -52,6 +56,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A session id taken over by a second connection (a resume of the same conversation in another pane) went unmapped when that connection closed, so targeted pushes to the still-live first one returned False; the id now returns to the newest live connection carrying it, and the outbox is drained to it.
 
 ### Removed
+
+- The `gist lint` rule `firstline`. It warned that a wrapped first line was truncated in listings, which no longer happens. A `# gistlint: ignore=firstline` comment is now inert.
 
 - **`repld rebind`, and everything that re-keyed a connection**: `ipc.rebind_claude_session`, `park_pushes`, `unpark_pushes`, `list_claude_connections`, the `SUPERVISE_SEAT_PID` claim, the `sessions/rebind` method. A session is identified by what its bridge registers, and the inbox socket outlives `/clear` and a resume. Remove any SessionStart hook that runs `repld rebind`. **supervise 1.x calls these and stays on the last 0.24 release.**
 - `repld.channel.set_meta_augmenter`, the hook supervise 1.x used to merge its roster into every push's meta, and the special case that kept a `roster` key out of a push's text. A `repld_init.py` that calls it, as a supervise 1.x cairn's does, fails at boot with `init_error` and the kernel stays up; keep such a cairn on 0.24.
@@ -180,6 +186,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The uv-project dependency hint no longer says to restart the kernel after `uv add`: a newly installed package is importable on the next import. The guide names the Python 3.14 venv floor, `start_new_session=True` for a child the cell will signal, and where gist state that must outlive a reload belongs.
 
 ### Removed
+
+- The `gist lint` rule `firstline`. It warned that a wrapped first line was truncated in listings, which no longer happens. A `# gistlint: ignore=firstline` comment is now inert.
 
 - The `migration` help topic (`repld help migration`), which explained the 0.1.x to 0.2 layout change. The upgrading guide on the docs site still covers it.
 - The `claude/channel/permission` capability: nothing handled a permission request, so Claude Code could relay approval prompts to a channel nobody was reading.
@@ -1184,6 +1192,8 @@ Three more, if they apply to you:
 - Documentation corrections: the settle loop was still documented as a DuckDB query; `repld help gists` said dependencies install into the venv (they go to a shared, interpreter-versioned dir, and deliberately never the venv); the channel-kinds table listed a `user` kind nothing emits while omitting `venv`.
 
 ### Removed
+
+- The `gist lint` rule `firstline`. It warned that a wrapped first line was truncated in listings, which no longer happens. A `# gistlint: ignore=firstline` comment is now inert.
 
 - **`repld init` is gone, and repld no longer writes anything into a project.** Both files it wrote were snapshots of advice frozen at the moment it ran, and the `.mcp.json` proved the point by drifting when `bind.rebind_exec` moved binding inside repld — leaving every earlier project on `uv run repld bridge`, paying a per-session `uv sync` to reach the same interpreter. The CLAUDE.md block was redundant besides: every claim in it is already in the MCP `initialize` instructions, which are always loaded and always current. See Upgrading above.
 - **`repld --init FILE` is gone, replaced by an auto-detected `repld_init.py`.** The flag only ever fired for a human starting the kernel by hand *and* winning the flock, and `spawn._kernel_argv` records no init path — so a project whose kernel *hosts* something lost its entire bootstrap, silently, the moment a lazy spawn or restart replaced it. Both failure modes are gone rather than fixed, there being no per-invocation flag left to drop.

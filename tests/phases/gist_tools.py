@@ -118,7 +118,7 @@ def _typed_tool_discovery_and_dispatch(b: Bridge, gists_dir: Path) -> None:
 
 def _annotated_params(b: Bridge, gists_dir: Path) -> None:
     """Annotated[T, "..."] is the only way to describe a *parameter* — the
-    docstring's first line is spent on the tool description."""
+    docstring's summary is spent on the tool description."""
     source = (
         '"""Smoketest gist with annotated params."""\n\n'
         "from typing import Annotated, Literal\n\n"

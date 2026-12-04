@@ -77,7 +77,7 @@ _GISTS_MODEL = (
     "Gists: ~/.repld/gists/ and ./gists/ are on sys.path and reload on "
     "re-import. Read repld://gists/{name} for a gist's API before using it. "
     "Typed _tool_* functions in a gist become MCP tools (schema from the type "
-    "hints and the docstring's first line). A gist declares dependencies with "
+    "hints and the docstring's summary). A gist declares dependencies with "
     '__repld_deps__ = ["httpx>=0.27"] ("." is the gist\'s own project, '
     '"path:vendor/lib" a local directory); missing ones are offered for '
     "install at boot. repld://gists/_registry lists gists from other "
@@ -313,7 +313,8 @@ replaced by the target framework's decorator.
         except RuntimeError:
             return await lookup(company_id)
 
-  Schema is inferred from the type hints and the docstring's first line.
+  Schema is inferred from the type hints and the docstring's summary
+  (its first line, continued to the end of that sentence).
   Per-parameter descriptions go in Annotated[T, "..."].
 
 == Secrets and .env ==
@@ -2222,7 +2223,7 @@ schema, at boot and again within a couple of seconds of an edit, so module-level
 last scan; a `tools/call` imports a changed gist on the loop too.
 
 Discovery:
-  Module docstring first line → shown in MCP instructions automatically.
+  Module docstring summary -> shown in MCP instructions automatically.
   Override: set __repld_help__ = "..." in module for custom description.
 
 Workflow:
@@ -2303,9 +2304,8 @@ Testing (outside a kernel):
 
 Linting:
   repld gist lint [name...]   Check gist(s) for common authoring gaps
-  Rules: firstline (module docstring's first line must stand alone),
-  shape (dict/list-returning public methods need -> {shape} in their
-  docstring's first line), deps (non-stdlib imports need __repld_deps__),
+  Rules: shape (dict/list-returning public methods need -> {shape} in their
+  docstring's summary), deps (non-stdlib imports need __repld_deps__),
   legacy (a __repld_tools__ list, which is silently ignored -- nothing
   else reports one), tool-name (a _tool_* named like a built-in, or with a
   name outside what MCP and Claude Code accept).
@@ -2773,11 +2773,12 @@ tool registration, dependencies, cross-project links).
 Gists wrap anything into a callable API — web apps via the browser, databases,
 graph stores, embedding indexes, internal services.
 
-Module docstring first line → auto-shown in MCP instructions.
+Module docstring summary -> auto-shown in MCP instructions.
 __repld_usage__ = "app = await App.connect()" → custom listing line.
 Type hints + one-line docstrings on public methods → auto-introspected.
-Document return shapes in the docstring FIRST line with -> {key, key, ...}
-(only the first line is surfaced) so the agent knows the dict structure
+Document return shapes in the docstring's SUMMARY with -> {key, key, ...}
+(only the summary is surfaced: the first line, continued to the end of
+that sentence, so a wrapped summary counts) so the agent knows the dict structure
 without trial and error:
   async def search(self, query: str) -> list[dict]:
       \"""Search things. -> [{id, name, status, created_at, ...}]\"""
@@ -2893,10 +2894,10 @@ must outlive an edit (an open connection, a login) lives in __main__:
   STATE = __main__.__dict__.setdefault("_<gist>_state", {})
 and anything that must outlive a kernel restart is set up in repld_init.py.
 
-Lint before calling it done. `repld gist lint [name...]` checks: the module
-docstring's first line stands alone (it's what gets truncated into tool
-listings and instructions); public methods returning dict/list document the
-shape on the docstring's first line (`-> {key, ...}`); every non-stdlib
+Lint before calling it done. `repld gist lint [name...]` checks: public
+methods returning dict/list document the shape in the docstring's summary
+(`-> {key, ...}`; the summary is the first line continued to the end of
+that sentence, the part tool listings and instructions show); every non-stdlib
 import is covered by `__repld_deps__`; no lingering `__repld_tools__` (an
 ignored tool-registration list). Suppress a specific finding with
 `# gistlint: ignore=<rule>` on the flagged line (or the line above).

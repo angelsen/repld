@@ -15,9 +15,11 @@ Consumers: `repld://gists/{name}`, the MCP `instructions`, `repld gist list`,
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 _parse_cache: dict[str, tuple[float, ast.Module | None]] = {}
+_SENTENCE_END = re.compile(r"[.!?:](?=\s|$)")
 
 
 def _parse(path: Path) -> ast.Module | None:
@@ -58,16 +60,33 @@ def _usage_value(tree: ast.Module) -> str | None:
     return str(node.value) if isinstance(node, ast.Constant) else None
 
 
-def _first_line(doc: str | None, limit: int | None = None) -> str:
-    """First line of *doc*, stripped and optionally clamped to *limit* chars."""
-    return doc.split("\n")[0].strip()[:limit] if doc else ""
+def _parse_summary(doc: str | None, limit: int | None = None) -> str:
+    """The summary of *doc* on one line, cut at a word and marked `...` past *limit* chars.
+
+    The summary is the whole first line, continued to the first sentence end
+    after it, never past a blank line: a summary wrapped to fit a line length
+    reads whole, and a one-line summary followed by prose is that line.
+    """
+    first, *rest = (doc or "").strip().split("\n")
+    lines = [first.strip()]
+    for line in rest:
+        if not line.strip():
+            break
+        lines.append(line.strip())
+    text = " ".join(lines)
+    end = _SENTENCE_END.search(text, len(lines[0]) - 1)
+    if end:
+        text = text[: end.end()]
+    if limit is None or len(text) <= limit:
+        return text
+    return text[: limit - 3].rsplit(" ", 1)[0] + "..."
 
 
 def _extract_doc(path: Path) -> str:
-    """First line of the module docstring at *path*, without importing."""
+    """Summary of the module docstring at *path*, without importing."""
     tree = _parse(path)
     doc = ast.get_docstring(tree) if tree else None
-    return _first_line(doc, limit=80)
+    return _parse_summary(doc, limit=80)
 
 
 def _init_args(node: ast.ClassDef) -> str:
@@ -84,7 +103,7 @@ def _format_class(node: ast.ClassDef, lines: list[str]) -> None:
 
     cls_doc = ast.get_docstring(node)
     if cls_doc:
-        lines.append(f"  {_first_line(cls_doc)}")
+        lines.append(f"  {_parse_summary(cls_doc)}")
         lines.append("")
 
     for item in node.body:
@@ -137,7 +156,7 @@ def _format_function(
 
     doc = ast.get_docstring(node)
     if doc:
-        sig += f"  # {_first_line(doc)}"
+        sig += f"  # {_parse_summary(doc)}"
 
     lines.append(sig)
 
@@ -246,7 +265,7 @@ def functions_for_path(path: Path) -> list[dict]:
                 "signature": sig,
                 "params": _param_records(node.args),
                 "returns": returns,
-                "doc": _first_line(ast.get_docstring(node)),
+                "doc": _parse_summary(ast.get_docstring(node)),
             }
         )
     return out

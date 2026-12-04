@@ -981,24 +981,42 @@ def _lint_helpers() -> None:
         "unterminated source keeps what it saw",
     )
 
-    def firstline(doc: str, ignores: dict | None = None) -> int:
-        tree = ast.parse(f'"""{doc}"""\n')
-        return len(gist_lint._check_firstline(Path("g.py"), tree, ignores or {}))
+    summary = gist_api._parse_summary
+    assert_eq(
+        summary("Wraps the thing\nand more."), "Wraps the thing and more.", "wrapped"
+    )
+    assert_eq(
+        summary("Wraps the thing.\nMore."), "Wraps the thing.", "sentence ends it"
+    )
+    assert_eq(summary("Wraps the thing:\n- a"), "Wraps the thing:", "colon ends it")
+    assert_eq(
+        summary("Wraps the thing\n\nMore"), "Wraps the thing", "blank line ends it"
+    )
+    assert_eq(summary(None), "", "no docstring")
+    assert_eq(
+        summary("Look up company records\nfrom Brreg.", limit=20),
+        "Look up company...",
+        "clamped at a word after joining",
+    )
+    assert_eq(
+        summary("Wraps the thing. More on\nthis line. Then more."),
+        "Wraps the thing. More on this line.",
+        "the first line is never cut, only continued to a sentence end",
+    )
 
+    def shape(doc: str) -> int:
+        tree = ast.parse(f'def f() -> list[dict]:\n    """{doc}"""\n')
+        return len(gist_lint._check_shape(Path("g.py"), tree, {}))
+
+    assert_eq(shape("Rows -> [{id, name}]."), 0, "arrow on the one line")
     assert_eq(
-        firstline("Wraps the thing\nand more."), 1, "unterminated first line continues"
-    )
-    assert_eq(firstline("Wraps the thing.\nMore."), 0, "terminated")
-    assert_eq(firstline("Wraps the thing:\n- a"), 0, "colon terminates")
-    assert_eq(firstline("Wraps the thing"), 0, "single line")
-    assert_eq(firstline("Wraps the thing\n\n"), 0, "nothing after it to truncate")
-    assert_eq(
-        firstline("Wraps\nmore", {40: {"firstline"}}), 0, "ignore applies file-wide"
+        shape("Search the listings that match\n-> [{id, name}]."), 0, "wrapped arrow"
     )
     assert_eq(
-        len(gist_lint._check_firstline(Path("g.py"), ast.parse("x = 1"), {})),
-        0,
-        "no docstring",
+        shape("Search the listings.\n-> [{id, name}]."), 1, "arrow after a sentence"
+    )
+    assert_eq(
+        shape("Search the listings\n\n-> [{id, name}]."), 1, "arrow after a blank line"
     )
 
     def needs(sig: str) -> bool:
@@ -1019,7 +1037,7 @@ def _lint_helpers() -> None:
         ("def f() -> List[Company]", True),
     ):
         assert_eq(needs(sig), want, f"_needs_shape_doc({sig})")
-    print("  ✓ gist_lint: ignore directives, firstline rule, shape-doc trigger")
+    print("  ✓ gist_lint: ignore directives, docstring summary, shape rule and trigger")
 
 
 def _sibling_counts_concurrency() -> None:
@@ -2255,7 +2273,7 @@ def _peer_describe() -> None:
     a, b = fns
     assert_eq((a["async"], b["async"]), (False, True), "async flag")
     assert_eq(
-        (a["returns"], a["doc"]), ("dict", "First line."), "returns and doc first line"
+        (a["returns"], a["doc"]), ("dict", "First line."), "returns and doc summary"
     )
     assert_true(
         a["signature"].startswith("(x, /, y: int=3"),

@@ -34,10 +34,10 @@ from .channel import push_kind
 from .gist_api import (
     _dunder_value,  # noqa: F401  (re-exported: gist_deps/gist_lint call gists._dunder_value)
     _extract_doc,
-    _first_line,
     _format_class,
     _format_function,
     _parse,
+    _parse_summary,
     _usage_value,
     signature_for_path,
 )
@@ -720,7 +720,7 @@ def introspect(name: str) -> str:
 
     mod_doc = ast.get_docstring(tree)
     if mod_doc:
-        lines.append(_first_line(mod_doc))
+        lines.append(_parse_summary(mod_doc))
         lines.append("")
 
     lines.append(import_hint(name))
@@ -857,7 +857,7 @@ def _annotation_parts(annotation: object) -> tuple[object, str | None]:
     another consumer still resolves its type here.
 
     This is the only way a gist can describe a parameter: the docstring's
-    first line becomes the tool description and there is nowhere else to say
+    summary becomes the tool description and there is nowhere else to say
     what a date format or an id refers to.
     """
     if typing.get_origin(annotation) is not typing.Annotated:
@@ -918,7 +918,7 @@ def _schema_from_signature(func: Callable, tool_name: str) -> dict:
     """Build an MCP tool schema dict from a function's signature + docstring."""
     sig = inspect.signature(func)
     doc = inspect.getdoc(func)
-    description = _first_line(doc) or tool_name
+    description = _parse_summary(doc) or tool_name
 
     # Resolved hints, not the raw signature: under `from __future__ import
     # annotations` (PEP 563) every annotation is a *string*, so `int` stops
@@ -1001,7 +1001,7 @@ def _try_import_gist(p: Path) -> types.ModuleType | None:
 def scan_tools() -> list[dict]:
     """Discover ``_tool_*`` functions in gist files and return inferred tool schemas.
 
-    Schemas come from ``inspect.signature`` plus the docstring's first line, so
+    Schemas come from ``inspect.signature`` plus the docstring's summary, so
     the owning gist has to be imported. A gist that fails to import or whose
     signature can't be inspected is skipped with a warning rather than crashing
     the scan (and with it, ``tools/list`` / ``discover``).

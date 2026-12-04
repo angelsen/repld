@@ -672,8 +672,7 @@ def _gist_lint(argv: list[str]) -> int:
             return 2
     else:
         # include_private: privates aren't gists, but they are imported, so
-        # their deps/shape/legacy problems are real. lint_file() skips the
-        # firstline rule on them, which is the only one that doesn't apply.
+        # their deps/shape/legacy problems are real.
         targets = sorted(
             gists_dir.glob("*.py")
             if local_only

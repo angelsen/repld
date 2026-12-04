@@ -228,7 +228,7 @@ def _build_main_entry(name: str, obj: Callable) -> dict:
         "name": name,
         "signature": signature,
         "async": inspect.iscoroutinefunction(obj),
-        "doc": gist_api._first_line(inspect.getdoc(obj)),
+        "doc": gist_api._parse_summary(inspect.getdoc(obj)),
     }
 
 
@@ -256,7 +256,7 @@ def inspect_target(target: str) -> dict:
         "kind": kind,
         "signature": signature,
         "async": inspect.iscoroutinefunction(obj),
-        "doc": gist_api._first_line(inspect.getdoc(obj)),
+        "doc": gist_api._parse_summary(inspect.getdoc(obj)),
         "module": getattr(obj, "__module__", None),
         "file": file,
     }

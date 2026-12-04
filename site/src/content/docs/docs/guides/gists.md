@@ -144,7 +144,7 @@ async def _tool_lookup_company(org_number: str) -> dict: ...
 ```
 
 :::caution[Removed in 0.2]
-The pre-0.1.0 `__repld_tools__ = [...]` list plus `_tool_*(args: dict)` convention is gone. It is now **ignored**, not warned about, so a gist still declaring one quietly loses its tools. Give each argument its own typed parameter, move the tool description to the docstring's first line, and put per-parameter descriptions in `Annotated`. `repld gist lint` is the only thing that will tell you.
+The pre-0.1.0 `__repld_tools__ = [...]` list plus `_tool_*(args: dict)` convention is gone. It is now **ignored**, not warned about, so a gist still declaring one quietly loses its tools. Give each argument its own typed parameter, move the tool description to the docstring's summary, and put per-parameter descriptions in `Annotated`. `repld gist lint` is the only thing that will tell you.
 :::
 
 ## Cross-project linking
@@ -189,12 +189,12 @@ repld gist lint --local  # just ./gists — usable as a per-project CI gate
 repld gist lint weather
 ```
 
-Checks the docstring first line, documented return shapes, undeclared `__repld_deps__`, and the removed `__repld_tools__` API. Suppress a rule inline with `# gistlint: ignore=<rule>`.
+Checks documented return shapes, undeclared `__repld_deps__`, and the removed `__repld_tools__` API. Suppress a rule inline with `# gistlint: ignore=<rule>`.
 
 ## Conventions
 
-- **Module docstring first line** becomes the gist's description in MCP instructions
+- **Module docstring summary** (its first line, continued to the end of that sentence) becomes the gist's description in MCP instructions
 - **`__repld_usage__`** overrides the auto-generated import hint
-- **`__repld_help__`** overrides the first-line description
+- **`__repld_help__`** overrides the summary description
 - **Async classes** should have a `connect()` classmethod that resolves browser tabs
 - **Return dicts/lists**, not custom objects — the agent works with JSON-serializable data
