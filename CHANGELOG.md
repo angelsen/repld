@@ -8,6 +8,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Removed
+
+## [0.26.0] - 2026-12-04
+
+### Added
+
 - Every public gist is a skill, `repld:<name>`, served over the MCP Skills extension (`io.modelcontextprotocol/skills`): `skills/list`, `skills/get` and `skill://` reads, answered by the bridge from disk without starting a kernel. A package gist's handwritten `SKILL.md` gives the frontmatter and body and its other files are served beside it; the gist's API is appended. Every skill is `/`-menu only (`disable-model-invocation: true`) unless its `SKILL.md` sets that to false. A directory with a `SKILL.md` and no code is a skill too. `repld gist new --skill <name>` scaffolds one. Needs Claude Code v2.1.331 or later; `claude -p` and cloud sessions get no MCP skills.
 
 - A gist can be a package, `gists/<name>/__init__.py` with submodules. It is listed, linked (`gist add`), linted and resolved like a single-file gist; its API, signature and `_tool_*` tools are what `__init__.py` defines or re-exports with `from .sub import Name`; its `__init__.py`'s `__repld_deps__` covers every submodule; and editing any of its files reloads the whole package and the gists importing from it. `repld gist new --package <name>` scaffolds one.
