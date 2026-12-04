@@ -101,6 +101,111 @@ def _autospawn_and_heal() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _skills_served_cold() -> None:
+    """Gists are served as skills by a bridge with no kernel, and none is spawned:
+    a module gist's derived skill, a package's handwritten one with a supporting
+    file (its code left out), a skill-only directory; digests that match the
+    bytes read, and `-32602` for a skill or file nobody serves."""
+    import hashlib
+
+    tmp = Path(tempfile.mkdtemp(prefix="repld-skills-"))
+    gd = tmp / "gists"
+    (gd / "smk_pkg" / "refs").mkdir(parents=True)
+    (gd / "smk_only").mkdir()
+    (gd / "smk_mod.py").write_text(
+        '"""Smoketest module gist, wrapped over\ntwo lines."""\n\n\ndef hello(who: str) -> str:\n    return who\n'
+    )
+    (gd / "smk_pkg" / "__init__.py").write_text(
+        '"""Smoketest package gist."""\n\nfrom .impl import Widget\n'
+    )
+    (gd / "smk_pkg" / "impl.py").write_text(
+        "class Widget:\n    def __init__(self, size: int) -> None: ...\n"
+    )
+    (gd / "smk_pkg" / "SKILL.md").write_text(
+        "---\nname: wrong-name\ndescription: >\n  Use when testing\n  package skills.\n"
+        "disable-model-invocation: false\n---\n\n# Judgment\n\nRead refs/notes.md first.\n"
+    )
+    (gd / "smk_pkg" / "refs" / "notes.md").write_text("notes\n")
+    (gd / "smk_only" / "SKILL.md").write_text(
+        "---\nname: smk-only\ndescription: A skill with no code.\n---\n\nBody.\n"
+    )
+    (gd / "_smk_priv.py").write_text('"""Private."""\n')
+    b = Bridge(tmp)
+    try:
+        caps = _handshake(b)["result"]["capabilities"]
+        assert_true(
+            core_schemas.SKILLS_EXTENSION in caps["extensions"],
+            "server/discover declares the skills extension",
+        )
+        listed = b.call("skills/list", {}, timeout=10)["result"]
+        assert_true(
+            "ttlMs" in listed and "cacheScope" in listed, "the listing is cacheable"
+        )
+        by_name = {
+            s["frontmatter"]["name"]: s
+            for s in listed["skills"]
+            if s["frontmatter"]["name"].startswith("smk-")
+        }
+        assert_eq(sorted(by_name), ["smk-mod", "smk-only", "smk-pkg"], "skills listed")
+        mod, pkg = by_name["smk-mod"], by_name["smk-pkg"]
+        assert_eq(
+            mod["frontmatter"],
+            {
+                "name": "smk-mod",
+                "description": "Smoketest module gist, wrapped over two lines.",
+                "disable-model-invocation": True,
+            },
+            "a derived skill: the docstring summary, menu only",
+        )
+        assert_eq(
+            pkg["frontmatter"],
+            {
+                "name": "smk-pkg",
+                "description": "Use when testing package skills.",
+                "disable-model-invocation": False,
+            },
+            "a handwritten frontmatter is kept and may opt in, its name set from the directory",
+        )
+        assert_eq(
+            sorted(r["uri"] for r in pkg["resources"]),
+            ["skill://smk-pkg/SKILL.md", "skill://smk-pkg/refs/notes.md"],
+            "a package serves SKILL.md and supporting files, never its code",
+        )
+        for res in pkg["resources"]:
+            content = b.call("resources/read", {"uri": res["uri"]}, timeout=10)
+            data = content["result"]["contents"][0]["text"].encode()
+            assert_eq(
+                ("sha256:" + hashlib.sha256(data).hexdigest(), len(data)),
+                (res["digest"], res["size"]),
+                f"{res['uri']} matches its digest and size",
+            )
+        text = b.call("resources/read", {"uri": pkg["uri"]}, timeout=10)["result"][
+            "contents"
+        ][0]["text"]
+        assert_true(
+            "# Judgment" in text and "Widget(size: int)" in text,
+            f"the served SKILL.md is the body plus the generated API (got {text!r})",
+        )
+        got = b.call("skills/get", {"uri": "skill://smk-mod/SKILL.md"}, timeout=10)
+        assert_eq(got["result"]["skill"], mod, "skills/get answers the listed entry")
+        for method, params in (
+            ("skills/get", {"uri": "skill://nope/SKILL.md"}),
+            ("resources/read", {"uri": "skill://smk-pkg/impl.py"}),
+        ):
+            err = b.call(method, params, timeout=10)["error"]
+            assert_eq(err["code"], -32602, f"{method} on {params['uri']} is -32602")
+        assert_true(
+            not lock_path_for(tmp).exists(), "serving skills did not spawn a kernel"
+        )
+        print(
+            "  ✓ skills: listed, got and read from gist files with no kernel; "
+            "digests match, code and privates stay out"
+        )
+    finally:
+        b.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _bridge_served_tools(tmp: Path) -> None:
     """repld_restart is advertised by the kernel but answered by the bridge.
 
@@ -1126,6 +1231,7 @@ def phase_15_headless(_kernel: Kernel) -> None:
     tmp = Path(tempfile.mkdtemp(prefix="repld-headless-"))
     try:
         _autospawn_and_heal()
+        _skills_served_cold()
         _bridge_served_tools(tmp)
         _lazy_discovery_from_cache(tmp)
         _cold_jsonrpc_edges(tmp)

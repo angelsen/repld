@@ -1909,7 +1909,8 @@ Commands:
   repld tasks [--json]     In-flight defer() tasks and @every tickers
   repld tasks wait|cancel ID  Block on one task's result, or cancel it
   repld bridge             Stdio MCP bridge (Claude Code spawns this)
-  repld gist new NAME      Scaffold a tool gist in ./gists/NAME.py (--package: NAME/__init__.py)
+  repld gist new NAME      Scaffold a tool gist in ./gists/NAME.py (--package: NAME/__init__.py,
+                           --skill: that plus a SKILL.md)
   repld gist fetch URL     Download a GitHub gist into ./gists (--global)
   repld gist add NAME      Link a gist registered in another project
   repld gist rm NAME       Unlink a gist (--stale drops dead links + registry entries)
@@ -2788,6 +2789,16 @@ Its surface is what __init__.py defines plus what it re-exports with
 `from .sub import Name` (or `*`); a _tool_* re-exported that way is a tool.
 __repld_deps__ in __init__.py covers every submodule, and editing any
 submodule reloads the whole package.
+
+Every public gist is also a skill, repld:NAME (`_` read as `-`), served over
+the MCP Skills extension. Its SKILL.md is the frontmatter, the body of a
+handwritten gists/NAME/SKILL.md if the package has one, then the gist's API.
+The description is that file's, else the docstring summary: write it to say
+when to use the gist. Every skill is /-menu only by default
+(`disable-model-invocation: true`); a SKILL.md that sets it to false lets the
+model load it too, and `user-invocable: false` hides it from the menu. Other files in the package dir
+are served beside it (never *.py); a dir with a SKILL.md and no
+__init__.py is a skill with no code. `repld gist new --skill NAME` scaffolds one.
 
 Introspection is AST-based on the gist file alone — inherited methods and an
 inherited __init__ are INVISIBLE in repld://gists/{name}. When subclassing a

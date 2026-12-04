@@ -1,0 +1,298 @@
+"""Gists served as Agent Skills over the MCP Skills extension (`io.modelcontextprotocol/skills`).
+
+Every public gist is a skill named after it (`_` becomes `-`); a package gist
+may carry a handwritten `SKILL.md` and supporting files, and a directory with
+a `SKILL.md` and no `__init__.py` is a skill with no code. Every skill is
+served menu-only (`disable-model-invocation: true`) unless its handwritten
+frontmatter sets that to false. The served
+`SKILL.md` is the frontmatter, the handwritten body, then the gist's API as
+`repld://gists/{name}` shows it. Skills are files, so the bridge answers
+`skills/list`, `skills/get` and `skill://` reads from disk with no kernel.
+
+`build_skills` composes the set; `list_entries`, `get_entry` and `read` shape
+it for the three requests.
+"""
+
+from __future__ import annotations
+
+import ast
+import base64
+import hashlib
+import json
+import mimetypes
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import gist_api, gists
+
+SKILL_FILE = "SKILL.md"
+SCHEME = "skill://"
+# The Agent Skills naming rule: lowercase alphanumerics and single hyphens, 1-64 chars.
+_NAME_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+_NAME_MAX = 64
+_DESCRIPTION_MAX = 1024
+# Claude Code's own per-file limit for an MCP skill; a larger file is not served.
+_FILE_MAX = 100_000
+_FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?", re.DOTALL)
+_KEY_RE = re.compile(r"([A-Za-z_][\w-]*):(.*)")
+
+type Scalar = str | bool | int
+
+
+@dataclass
+class Skill:
+    """One served skill: its name, frontmatter and every file's bytes by relative path."""
+
+    name: str
+    frontmatter: dict[str, Scalar]
+    files: dict[str, bytes] = field(default_factory=dict)
+
+    @property
+    def uri(self) -> str:
+        """The URI of the skill's `SKILL.md`."""
+        return f"{SCHEME}{self.name}/{SKILL_FILE}"
+
+
+def build_skills(dirs: list[Path], linked: dict[str, Path]) -> dict[str, Skill]:
+    """Every skill the gist dirs and links serve, keyed by name, the first source of a name winning.
+
+    *dirs* in import precedence, then *linked* (name to entry file), the same
+    order a gist resolves in, so a project shadows a skill as it shadows code.
+    A gist or directory whose skill would be invalid (no description, a name
+    outside the naming rule) or whose `SKILL.md` cannot be read is left out.
+    """
+    sources: dict[str, tuple[Path | None, Path | None]] = {}
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        for entry in gists.dir_gists(d):
+            sources.setdefault(
+                gists.gist_name(entry), (entry, _resolve_package_root(entry))
+            )
+        for skill_md in sorted(d.glob(f"*/{SKILL_FILE}")):
+            sources.setdefault(skill_md.parent.name, (None, skill_md.parent))
+    for name, entry in sorted(linked.items()):
+        if entry.is_file():
+            sources.setdefault(name, (entry, _resolve_package_root(entry)))
+
+    skills: dict[str, Skill] = {}
+    for gist, (entry, root) in sources.items():
+        if gist.startswith("_"):
+            continue
+        try:
+            skill = _build_skill(gist, entry, root)
+        except OSError, UnicodeDecodeError:
+            continue
+        if skill is not None:
+            skills.setdefault(skill.name, skill)
+    return skills
+
+
+def list_entries(skills: dict[str, Skill]) -> list[dict]:
+    """The `skills/list` entries, name-sorted."""
+    return [build_entry(skills[name]) for name in sorted(skills)]
+
+
+def get_entry(skills: dict[str, Skill], uri: str) -> dict | None:
+    """The `skills/get` entry for the skill whose `SKILL.md` is *uri*, or None."""
+    skill = skills.get(_resolve_skill_name(uri))
+    return build_entry(skill) if skill is not None and skill.uri == uri else None
+
+
+def read(skills: dict[str, Skill], uri: str) -> dict | None:
+    """The `resources/read` content block for one skill file, or None if no skill serves *uri*."""
+    name = _resolve_skill_name(uri)
+    skill = skills.get(name)
+    if skill is None:
+        return None
+    data = skill.files.get(uri.removeprefix(f"{SCHEME}{name}/"))
+    if data is None:
+        return None
+    mime = _resolve_mime_type(uri)
+    try:
+        return {"uri": uri, "mimeType": mime, "text": data.decode("utf-8")}
+    except UnicodeDecodeError:
+        return {"uri": uri, "mimeType": mime, "blob": base64.b64encode(data).decode()}
+
+
+def build_entry(skill: Skill) -> dict:
+    """A skill's entry: its URI, frontmatter and the digest and size of every file."""
+    resources = [
+        {
+            "uri": f"{SCHEME}{skill.name}/{rel}",
+            "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+            "size": len(data),
+        }
+        for rel, data in sorted(skill.files.items())
+    ]
+    return {"uri": skill.uri, "frontmatter": skill.frontmatter, "resources": resources}
+
+
+def skill_name(gist: str) -> str | None:
+    """The skill name for gist or directory *gist*, or None when it breaks the naming rule."""
+    name = gist.replace("_", "-")
+    return name if len(name) <= _NAME_MAX and _NAME_RE.fullmatch(name) else None
+
+
+def parse_frontmatter(text: str) -> tuple[dict[str, Scalar], str]:
+    """Split a `SKILL.md` into its scalar frontmatter fields and its body.
+
+    Reads `key: value` with plain, quoted, continued and `>`/`|` block
+    values. A field holding a list or a mapping is dropped: the served
+    frontmatter is re-rendered from these strings, so the host's field-by-field
+    check against the listing sees exactly what was parsed.
+    """
+    text = text.replace("\r\n", "\n")
+    m = _FRONTMATTER_RE.match(text)
+    if m is None:
+        return {}, text
+    fields: dict[str, Scalar] = {}
+    key: str | None = None
+    style = ""
+    lines: list[str] = []
+    for line in m.group(1).splitlines():
+        in_block = style and line[:1].isspace()
+        if not in_block and line.lstrip().startswith("#"):
+            continue
+        km = _KEY_RE.fullmatch(line)
+        if km is None or line[:1].isspace():
+            lines.append(line)
+            continue
+        _store_field(fields, key, style, lines)
+        key, value = km.group(1), km.group(2).strip()
+        style = value if value[:1] in (">", "|") else ""
+        lines = [] if style else [value]
+    _store_field(fields, key, style, lines)
+    return fields, text[m.end() :]
+
+
+def render_skill_md(frontmatter: dict[str, Scalar], body: str) -> str:
+    """A `SKILL.md` with *frontmatter* as JSON-quoted scalars, which YAML reads back unchanged."""
+    head = "".join(f"{k}: {json.dumps(v)}\n" for k, v in frontmatter.items())
+    return f"---\n{head}---\n\n{body.strip()}\n"
+
+
+def _store_field(
+    fields: dict[str, Scalar], key: str | None, style: str, lines: list[str]
+) -> None:
+    """Record the field gathered so far, unless it is a list or mapping."""
+    if key is None:
+        return
+    if style:
+        stripped = [ln.strip() for ln in lines]
+        joined = "\n".join(stripped) if style.startswith("|") else " ".join(stripped)
+        fields[key] = joined.strip()
+        return
+    first, rest = lines[0], [ln.strip() for ln in lines[1:]]
+    if not first and rest and (rest[0].startswith("-") or _KEY_RE.fullmatch(rest[0])):
+        return
+    value = _parse_scalar(" ".join([first, *rest]).strip())
+    if value is not None:
+        fields[key] = value
+
+
+def _parse_scalar(value: str) -> Scalar | None:
+    """A YAML scalar's value, None for a null or a flow collection, which are not kept."""
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value[1:-1]
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    value = re.sub(r"\s+#.*$", "", value)
+    if value[:1] in ("[", "{") or value in ("null", "~"):
+        return None
+    if value in ("true", "false"):
+        return value == "true"
+    return int(value) if re.fullmatch(r"-?\d+", value) else value
+
+
+def _resolve_package_root(entry: Path) -> Path | None:
+    """The package directory a gist entry file heads, or None for a module."""
+    return entry.parent if entry.name == "__init__.py" else None
+
+
+def _build_skill(gist: str, entry: Path | None, root: Path | None) -> Skill | None:
+    """The skill for one gist (*entry*) or skill directory (*root*), or None if it would be invalid."""
+    name = skill_name(gist)
+    if name is None:
+        return None
+    handwritten = root / SKILL_FILE if root is not None else None
+    fields, body = ({}, "")
+    if handwritten is not None and handwritten.is_file():
+        fields, body = parse_frontmatter(handwritten.read_text("utf-8"))
+    description = fields.get("description")
+    if not isinstance(description, str) or not description:
+        description = _build_description(entry)
+    if len(description) > _DESCRIPTION_MAX:
+        description = description[: _DESCRIPTION_MAX - 3].rsplit(" ", 1)[0] + "..."
+    if not description:
+        return None
+    rest = {k: v for k, v in fields.items() if k not in ("name", "description")}
+    # Menu-only unless the author opts in: every listed skill spends the model's context.
+    frontmatter = {
+        "name": name,
+        "description": description,
+        "disable-model-invocation": True,
+        **rest,
+    }
+    if entry is not None:
+        body = _append_api(body, entry, gist)
+    files = {SKILL_FILE: render_skill_md(frontmatter, body).encode()}
+    if root is not None:
+        files |= _collect_supporting_files(root)
+    return Skill(name, frontmatter, files)
+
+
+def _build_description(entry: Path | None) -> str:
+    """The gist's docstring summary, the description a skill falls back to."""
+    if entry is None:
+        return ""
+    tree = gist_api._parse(entry)
+    doc = ast.get_docstring(tree) if tree is not None else None
+    return gist_api._parse_summary(doc, limit=_DESCRIPTION_MAX)
+
+
+def _append_api(body: str, entry: Path, gist: str) -> str:
+    """*body* followed by the gist's API section; a gist that won't parse gets none."""
+    try:
+        api = gist_api.format_api(entry, gist)
+    except ValueError, OSError:
+        return body
+    section = f"## API (generated from `{gist}`)\n\n```\n{api}\n```"
+    return f"{body.strip()}\n\n{section}" if body.strip() else section
+
+
+def _collect_supporting_files(root: Path) -> dict[str, bytes]:
+    """Every file under *root* a skill serves beside `SKILL.md`: no code, caches, dotfiles, or file past `_FILE_MAX` or unreadable."""
+    files: dict[str, bytes] = {}
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root)
+        if not p.is_file() or rel.as_posix() == SKILL_FILE:
+            continue
+        if p.suffix in (".py", ".pyc") or any(
+            part.startswith(".") or part == "__pycache__" for part in rel.parts
+        ):
+            continue
+        try:
+            if p.stat().st_size <= _FILE_MAX:
+                files[rel.as_posix()] = p.read_bytes()
+        except OSError:
+            continue
+    return files
+
+
+def _resolve_skill_name(uri: str) -> str:
+    """The skill name a `skill://` URI addresses, or "" for any other URI."""
+    if not uri.startswith(SCHEME):
+        return ""
+    return uri.removeprefix(SCHEME).partition("/")[0]
+
+
+def _resolve_mime_type(uri: str) -> str:
+    """The MIME type a skill file is served as."""
+    if uri.endswith(".md"):
+        return "text/markdown"
+    return mimetypes.guess_type(uri)[0] or "text/plain"

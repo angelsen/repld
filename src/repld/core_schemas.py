@@ -26,6 +26,7 @@ VERSION = "2026-07-28"
 # `serverInfo`, `subscriptionId`).
 META = "io.modelcontextprotocol/"
 TASKS_EXTENSION = META + "tasks"
+SKILLS_EXTENSION = META + "skills"
 
 
 CHANNEL_METHOD = "notifications/claude/channel"
@@ -55,11 +56,12 @@ PEER_ERR_REFUSED = -32011
 # -- Capabilities ------------------------------------------------------------
 
 # What `server/discover` declares at 2026-07-28: no channel (it cannot ride
-# that revision), and the tasks extension `exec` answers with.
+# that revision), the tasks extension `exec` answers with, and the skills
+# extension the bridge serves gists through.
 SERVER_CAPABILITIES: dict = {
     "tools": {"listChanged": True},
     "resources": {"listChanged": True},
-    "extensions": {TASKS_EXTENSION: {}},
+    "extensions": {TASKS_EXTENSION: {}, SKILLS_EXTENSION: {}},
 }
 
 

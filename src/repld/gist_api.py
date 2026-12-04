@@ -387,3 +387,51 @@ def signature_for_path(path: Path) -> str:
                 sig += " [async]"
             return sig
     return ""
+
+
+def import_hint_for_path(path: Path, name: str) -> str:
+    """The shortest correct import line for gist *name* at *path*.
+
+    Examples: 'from gigahost import Gigahost; gh = Gigahost.from_env()' or
+    'import gigahost' when there is no public class/usage to show. Shared by
+    the instructions, `repld://gists/{name}` and a gist's skill, so none of
+    them can show different import advice for the same gist.
+    """
+    sig = signature_for_path(path)
+    tree = surface_tree(path)
+    usage = _usage_value(tree) if tree is not None else None
+    if usage and sig:
+        return f"from {name} import {sig.split('(')[0]}; {usage}"
+    if usage:
+        return f"import {name}; {usage}"
+    if sig:
+        return f"from {name} import {sig}"
+    return f"import {name}"
+
+
+def format_api(path: Path, name: str) -> str:
+    """The API summary of gist *name* at *path*: docstring summary, import line, public signatures.
+
+    Raises `ValueError` naming the line when the file does not parse.
+    """
+    tree = surface_tree(path)
+    if tree is None:
+        try:
+            tree = ast.parse(path.read_text("utf-8"))
+        except SyntaxError as e:
+            raise ValueError(
+                f"gist '{name}': syntax error at line {e.lineno}: {e.msg}"
+            ) from e
+    lines: list[str] = []
+    mod_doc = ast.get_docstring(tree)
+    if mod_doc:
+        lines += [_parse_summary(mod_doc), ""]
+    lines += [import_hint_for_path(path, name), ""]
+    for node in ast.iter_child_nodes(tree):
+        if isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
+            _format_class(node, lines)
+        elif isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef)
+        ) and not node.name.startswith("_"):
+            _format_function(node, lines, indent="")
+    return "\n".join(lines)

@@ -77,6 +77,9 @@ PROGRESS_EVERY_S = 10.0
 INLINE_MAX_S = 110.0
 # How long `get_task` can still report on a finished task (`tasks._EVICT_AGE`).
 TASK_TTL_MS = 3_600_000
+# The freshness hint on skill answers: nothing announces an edited gist's new
+# skill, so a host re-asks within a minute.
+SKILLS_CACHE = {"ttlMs": 60_000, "cacheScope": "public"}
 
 # Docs whose reader is about to use tools the static list omits: reading one
 # starts the kernel, whose `list_changed` then delivers them.
@@ -295,6 +298,8 @@ class Bridge:
             return self._discover()
         if method in ("tools/list", "resources/list", "resources/templates/list"):
             return self._list(method)
+        if method in ("skills/list", "skills/get"):
+            return self._skills(method, params)
         if method == "resources/read":
             return self._read_resource(params)
         if method == "subscriptions/listen":
@@ -413,9 +418,26 @@ class Bridge:
             return self._complete({"resources": resources})
         return self._complete({"resourceTemplates": core_schemas.RESOURCE_TEMPLATES})
 
+    def _skills(self, method: str, params: dict) -> dict:
+        """`skills/list` or `skills/get`, answered from the gist files on disk with no kernel."""
+        from . import skills
+
+        found = _load_skills()
+        if method == "skills/list":
+            return self._complete(
+                {"skills": skills.list_entries(found), **SKILLS_CACHE}
+            )
+        uri = str(params.get("uri"))
+        entry = skills.get_entry(found, uri)
+        if entry is None:
+            raise _RpcError(-32602, f"no skill at {uri}", {"uri": uri})
+        return self._complete({"skill": entry, **SKILLS_CACHE})
+
     def _read_resource(self, params: dict) -> dict:
-        """`resources/read`: a static doc with no kernel, anything else from a kernel, started if need be."""
+        """`resources/read`: a skill file or static doc with no kernel, anything else from a kernel, started if need be."""
         uri = params.get("uri")
+        if isinstance(uri, str) and uri.startswith("skill://"):
+            return self._read_skill(uri)
         try:
             return self._complete(self._kernel("resources/read", {"uri": uri}))
         except _KernelGone:
@@ -427,6 +449,15 @@ class Bridge:
         mime = {r["uri"]: r["mimeType"] for r in core_schemas.STATIC_RESOURCES}
         contents = [{"uri": uri, "mimeType": mime.get(uri, "text/plain"), "text": text}]
         return self._complete({"contents": contents})
+
+    def _read_skill(self, uri: str) -> dict:
+        """One skill file's content, read from disk."""
+        from . import skills
+
+        content = skills.read(_load_skills(), uri)
+        if content is None:
+            raise _RpcError(-32602, f"no skill file at {uri}", {"uri": uri})
+        return self._complete({"contents": [content], **SKILLS_CACHE})
 
     def _listen(self, rid: object, params: dict) -> None:
         """Open the session's subscription: acknowledge the kinds granted and keep it."""
@@ -1010,6 +1041,22 @@ def _static_instructions() -> str:
     from .help import static_instructions
 
     return static_instructions()
+
+
+def _load_skills() -> dict:
+    """The skills this project's gist dirs and links serve, by name.
+
+    A dir a kernel's `repld_init.py` adds (`gists.add_search_dir`) serves none:
+    only the kernel knows it, and skills never wait on one.
+    """
+    from . import gist_links, skills
+
+    try:
+        links = gist_links.read_links(paths.local_gists_dir())
+    except ValueError:
+        links = {}
+    linked = {name: Path(p) for name, p in links.items()}
+    return skills.build_skills(paths.gist_dirs(), linked)
 
 
 _static_docs_cache: dict[str, str] | None = None

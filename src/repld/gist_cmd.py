@@ -39,6 +39,18 @@ async def _tool_{name}_example(
 
 _GIST_HOSTS = ("gist.github.com", "gist.githubusercontent.com")
 
+_SKILL_TEMPLATE = """\
+---
+description: TODO what {name} does, then "Use when ..." naming the requests it fits.
+# disable-model-invocation: false  # let the model load it too, not only the / menu
+---
+
+# {name}
+
+TODO the judgment the tool schemas can't carry: which tool for which job, what
+to check first, what to avoid. The API section is appended when this is served.
+"""
+
 _FETCH_HEADER = (
     "# source: {url}\n"
     "# fetched: {date} by `repld gist fetch` (a snapshot, not a link).\n"
@@ -77,8 +89,8 @@ def _print_gist_usage() -> None:
 
 
 def _gist_new(argv: list[str]) -> int:
-    """Scaffold a new gist at `./gists/<name>.py`, or `./gists/<name>/__init__.py` with `--package`."""
-    from . import gist_links
+    """Scaffold a new gist at `./gists/<name>.py`, or `./gists/<name>/__init__.py` with `--package` (plus a `SKILL.md` with `--skill`)."""
+    from . import gist_links, skills
     from . import gists as _gists
 
     usage = _usage("new")
@@ -86,12 +98,13 @@ def _gist_new(argv: list[str]) -> int:
         print(usage)
         return 0
     bad = cli_args.check_args(
-        "repld gist new", argv, usage, flags=("--package",), positionals=1
+        "repld gist new", argv, usage, flags=("--package", "--skill"), positionals=1
     )
     if bad is not None:
         return bad
-    package = "--package" in argv
-    argv = [a for a in argv if a != "--package"]
+    skill = "--skill" in argv
+    package = skill or "--package" in argv
+    argv = [a for a in argv if a not in ("--package", "--skill")]
     if not argv:
         print(usage)
         return 2
@@ -99,10 +112,18 @@ def _gist_new(argv: list[str]) -> int:
     if not name.isidentifier():
         print(f"error: '{name}' is not a valid Python identifier")
         return 2
+    if skill and (name.startswith("_") or skills.skill_name(name) is None):
+        print(
+            f"error: '{name}' cannot be a skill name: lowercase letters, digits "
+            "and single underscores, not leading"
+        )
+        return 2
     cwd = Path.cwd()
     gists_dir = paths.local_gists_dir(cwd)
     path = gists_dir / name / "__init__.py" if package else gists_dir / f"{name}.py"
     existing = _gists.gist_in_dir(gists_dir, name)
+    if skill and existing is None and (gists_dir / name / "SKILL.md").exists():
+        existing = gists_dir / name / "SKILL.md"
     if existing is not None:
         print(f"error: {existing} already exists")
         return 1
@@ -124,6 +145,10 @@ def _gist_new(argv: list[str]) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(_GIST_TEMPLATE.format(name=name))
     print(f"created: {path}")
+    if skill:
+        skill_md = path.parent / "SKILL.md"
+        skill_md.write_text(_SKILL_TEMPLATE.format(name=name))
+        print(f"created: {skill_md}")
     print()
     print("Next steps:")
     print(f"  1. Edit {path}: rename the example tool, add your logic")
@@ -819,9 +844,12 @@ def _linkable_by_project(here: set[str]) -> dict[str, list[tuple[str, str]]]:
 _GIST_COMMANDS = {
     "new": (
         _gist_new,
-        "new [--package] <name>",
+        "new [--package|--skill] <name>",
         "scaffold ./gists/<name>.py",
-        "--package scaffolds ./gists/<name>/__init__.py instead.",
+        (
+            "--package scaffolds ./gists/<name>/__init__.py instead; --skill adds\n"
+            "a SKILL.md beside it, served as the skill repld:<name> (`_` read as `-`)."
+        ),
     ),
     "fetch": (
         _gist_fetch,

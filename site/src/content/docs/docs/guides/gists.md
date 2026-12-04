@@ -58,6 +58,33 @@ from .tools import _tool_myapp_accounts
 
 Editing any file in the package reloads the whole package, and every gist that imports from it, on the next import.
 
+### A gist as a skill
+
+Every public gist is also a [skill](https://code.claude.com/docs/en/skills), served over the MCP Skills extension as `repld:<name>` (an `_` in the name reads as `-`). Claude Code lists it in the `/` menu and loads it when a request matches its description. Its `SKILL.md` is composed when it is served:
+
+- the frontmatter: a handwritten `gists/<name>/SKILL.md`'s, or else a description from the module docstring's summary;
+- that file's body, the judgment the tool schemas can't carry;
+- the gist's API, as `repld://gists/<name>` shows it.
+
+```bash
+repld gist new --skill myapp   # gists/myapp/__init__.py + gists/myapp/SKILL.md
+```
+
+```markdown
+---
+description: Look up MyApp accounts and orders. Use when the user mentions MyApp or pastes a myapp.com link.
+disable-model-invocation: false
+---
+
+# MyApp
+
+Read `references/limits.md` before placing an order.
+```
+
+The description decides when Claude loads the skill, so say when to use the gist, not only what it is. Every skill is served as a `/`-menu skill only (`disable-model-invocation: true`), since each one Claude is shown spends its context, and Claude already sees every gist's API in the server instructions and `repld://gists/<name>`. Set `disable-model-invocation: false` in a `SKILL.md` to let Claude load that skill on its own; `user-invocable: false` hides it from the menu. Every other file in the package directory is served beside `SKILL.md` (never `*.py`), so `references/limits.md` above reads as `skill://myapp/references/limits.md`. A directory holding a `SKILL.md` and no `__init__.py` is a skill with no code. Skills follow gist precedence, so a project's gist shadows a global one's skill too. They are read from disk by the bridge, so listing them never starts a kernel; a directory added by `repld_init.py` with `add_search_dir` serves none.
+
+MCP skills need Claude Code v2.1.331 or later and don't reach `claude -p` or cloud sessions, which keep the gist lines in the server instructions.
+
 ## Auto-reload
 
 Re-importing a gist reloads it:

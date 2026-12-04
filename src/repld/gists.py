@@ -40,11 +40,11 @@ from .channel import push_kind
 from .gist_api import (
     _dunder_value,  # noqa: F401  (re-exported: gist_deps/gist_lint call gists._dunder_value)
     _extract_doc,
-    _format_class,
-    _format_function,
     _parse,  # noqa: F401  (re-exported: gist_deps/gist_links/gist_lint call gists._parse)
     _parse_summary,
     _usage_value,
+    format_api,
+    import_hint_for_path,
     signature_for_path,
     surface_tree,
 )
@@ -788,35 +788,7 @@ def introspect(name: str) -> str:
         if gist_links.linked_names():
             msg += f"; linked: {', '.join(sorted(gist_links.linked_names()))}"
         raise FileNotFoundError(msg)
-
-    tree = surface_tree(path)
-    if tree is None:
-        # surface_tree swallows errors for the scan paths; re-parse to surface why.
-        try:
-            tree = ast.parse(path.read_text("utf-8"))
-        except SyntaxError as e:
-            raise ValueError(
-                f"gist '{name}': syntax error at line {e.lineno}: {e.msg}"
-            ) from e
-    lines: list[str] = []
-
-    mod_doc = ast.get_docstring(tree)
-    if mod_doc:
-        lines.append(_parse_summary(mod_doc))
-        lines.append("")
-
-    lines.append(import_hint(name))
-    lines.append("")
-
-    for node in ast.iter_child_nodes(tree):
-        if isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
-            _format_class(node, lines)
-        elif isinstance(
-            node, (ast.FunctionDef, ast.AsyncFunctionDef)
-        ) and not node.name.startswith("_"):
-            _format_function(node, lines, indent="")
-
-    return "\n".join(lines)
+    return format_api(path, name)
 
 
 def _find_gist(name: str) -> Path | None:
@@ -868,16 +840,8 @@ def import_hint(name: str) -> str:
     instructions and the on-demand `repld://gists/{name}` resource can't
     show different (or no) import advice for the same gist.
     """
-    sig = signature(name)
-    usage = usage_for(name)
-    if usage and sig:
-        class_name = sig.split("(")[0]
-        return f"from {name} import {class_name}; {usage}"
-    if usage:
-        return f"import {name}; {usage}"
-    if sig:
-        return f"from {name} import {sig}"
-    return f"import {name}"
+    path = _find_gist(name)
+    return import_hint_for_path(path, name) if path else f"import {name}"
 
 
 # -- tool schema inference ----
