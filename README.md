@@ -206,7 +206,7 @@ app = await MyApp.connect()
 await app.accounts()
 ```
 
-Re-importing after edits auto-reloads. Gists can declare dependencies (`__repld_deps__`), register MCP tools (typed `_tool_*` functions, with `Annotated[T, "..."]` for per-parameter descriptions), and link across projects (`repld gist add <name>`). `repld gist fetch <gist-url>` copies someone else's gist in, and `repld gist lint` checks all of it. `repld gist stub <peer> <gist>` generates typed async shims for a gist in another project's running kernel, so its dependencies stay in that project's venv (`repld help peers`). See `repld help gists` for details.
+Re-importing after edits auto-reloads. Gists can declare dependencies (`__repld_deps__`), register MCP tools (typed `_tool_*` functions, with `Annotated[T, "..."]` for per-parameter descriptions), and link across projects (`repld gist add <name>`). A gist that outgrows one file becomes a package (`gists/<name>/__init__.py`), and every public gist is also a `/repld:<name>` skill, with an optional handwritten `SKILL.md` ([Gists guide](https://angelsen.github.io/repld/docs/guides/gists/)). `repld gist fetch <gist-url>` copies someone else's gist in, and `repld gist lint` checks all of it. `repld gist stub <peer> <gist>` generates typed async shims for a gist in another project's running kernel, so its dependencies stay in that project's venv (`repld help peers`). See `repld help gists` for details.
 
 ## Scope
 

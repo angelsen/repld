@@ -2241,16 +2241,17 @@ Workflow:
 
 Tool registration:
   Name handlers _tool_{name}(param: type = default, ...) → str | dict.
-  Schema is inferred from type hints + defaults; first docstring line →
-  tool description. Tools appear in tools/list automatically; no exec
+  Schema is inferred from type hints + defaults; the docstring's summary
+  (its first line, continued to the end of that sentence) -> tool
+  description. Tools appear in tools/list automatically; no exec
   round-trip needed.
   Type map: str→string, int→integer, float→number, bool→boolean,
   list→array (list[T] adds items), dict→object, Literal[...]→its values
   as an enum. No annotation → string. No default → required.
-  Describe a *parameter* with Annotated[T, "..."] — the docstring's first
-  line is spent on the tool description, so this is the only place to say
+  Describe a *parameter* with Annotated[T, "..."]: the docstring's summary
+  is spent on the tool description, so this is the only place to say
   what a date format or an id refers to. Composes with `| None`.
-  Scaffold: repld gist new <name>
+  Scaffold: repld gist new <name> (--package, --skill: see below)
   A sync handler runs off the loop, like a sync exec cell: asyncio.get_running_loop()
   and create_task fail in its body. Schedule work with repld.defer() / repld.every(),
   or write the handler `async def`, which runs on the loop.
@@ -2275,6 +2276,31 @@ Tool registration:
   A _tool_* function is the only way to register a tool; a __repld_tools__
   list is ignored entirely, and `repld gist lint` flags one still lying
   around.
+
+Packages:
+  A gist can be a directory, gists/NAME/__init__.py with submodules beside it;
+  in one dir it wins over a NAME.py. Its surface (listing, repld://gists/NAME,
+  tools) is what __init__.py defines plus what it re-exports with
+  `from .sub import Name` (or `*`), so a _tool_* re-exported that way is a tool.
+  __repld_deps__ in __init__.py covers every submodule. Editing any file in
+  the package reloads the whole package, and the gists that import from it.
+  Scaffold: repld gist new --package NAME
+
+Skills:
+  Every public gist is also a skill, /repld:NAME (an `_` in NAME reads as `-`),
+  served by the bridge over the MCP Skills extension without starting a kernel.
+  Its SKILL.md is the frontmatter, then the body of a handwritten
+  gists/NAME/SKILL.md if the package has one, then the gist's API. The
+  description is that file's, else the docstring summary: say when to use
+  the gist, not only what it is. Served /-menu only
+  (`disable-model-invocation: true`) unless the SKILL.md sets it false, which
+  lets the model load it too; `user-invocable: false` hides it from the menu.
+  A list or mapping frontmatter field is dropped, and `name` is always the
+  directory's. Other files in the package dir are served beside it (never
+  *.py); a dir with a SKILL.md and no __init__.py is a skill with no code.
+  Needs Claude Code 2.1.331 or later; `claude -p` and cloud sessions get no
+  MCP skills and keep the gist lines in the server instructions.
+  Scaffold: repld gist new --skill NAME (a package plus its SKILL.md)
 
 Dependencies:
   __repld_deps__ = ["httpx>=0.27", "beautifulsoup4"]
@@ -2780,7 +2806,7 @@ the settle loop, body capture, session recovery and the DuckDB event store.
 == Gists ==
 
 See repld://help/gists (`repld help gists`) for the full API reference (paths,
-tool registration, dependencies, cross-project links).
+tool registration, packages, skills, dependencies, cross-project links).
 
 Gists wrap anything into a callable API — web apps via the browser, databases,
 graph stores, embedding indexes, internal services.
@@ -2795,23 +2821,16 @@ without trial and error:
   async def search(self, query: str) -> list[dict]:
       \"""Search things. -> [{id, name, status, created_at, ...}]\"""
 
-A gist can be a package, ./gists/NAME/__init__.py with submodules beside it.
-Its surface is what __init__.py defines plus what it re-exports with
-`from .sub import Name` (or `*`); a _tool_* re-exported that way is a tool.
-__repld_deps__ in __init__.py covers every submodule, and editing any
-submodule reloads the whole package.
+A gist that outgrows one file becomes a package, ./gists/NAME/__init__.py
+with submodules, and keeps one surface: what __init__.py defines plus what
+it re-exports from its submodules.
+Every public gist is also a /repld:NAME skill. A handwritten SKILL.md beside
+__init__.py gives it a description and a body: say when to use the gist, and
+the workflow its API alone doesn't show. Layout, reload and frontmatter rules:
+repld help gists.
 
-Every public gist is also a skill, repld:NAME (`_` read as `-`), served over
-the MCP Skills extension. Its SKILL.md is the frontmatter, the body of a
-handwritten gists/NAME/SKILL.md if the package has one, then the gist's API.
-The description is that file's, else the docstring summary: write it to say
-when to use the gist. Every skill is /-menu only by default
-(`disable-model-invocation: true`); a SKILL.md that sets it to false lets the
-model load it too, and `user-invocable: false` hides it from the menu. Other files in the package dir
-are served beside it (never *.py); a dir with a SKILL.md and no
-__init__.py is a skill with no code. `repld gist new --skill NAME` scaffolds one.
-
-Introspection is AST-based on the gist file alone — inherited methods and an
+Introspection is AST-based on the gist's source (a package's __init__.py plus
+the submodules it re-exports from) — inherited methods and an
 inherited __init__ are INVISIBLE in repld://gists/{name}. When subclassing a
 library class, define an explicit __init__ and thin documented wrappers for
 the methods agents should discover; list the rest in the class docstring.

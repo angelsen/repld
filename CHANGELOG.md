@@ -12,6 +12,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `repld help gists` covers package gists and gists as skills (layout, reload, frontmatter rules, scaffolding); `repld://docs/guide` keeps the why and points there. Its tool-registration lines say the docstring summary, not the first line.
+
 ### Fixed
 
 - A pinned tab could not be closed by hand: repld answered Chrome's Leave/Stay prompt "Stay" before the human could. Outside an agent action, and on a tab nobody has taken, the prompt is now the human's, and leaving it open no longer ends the pin. A pinned page that reloads itself between agent actions (dev-server HMR) now waits at that prompt: pin it with `guard_unload=False`.

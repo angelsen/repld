@@ -164,7 +164,7 @@ async def _tool_lookup_company(org_number: str) -> dict:
     return await b.company(org_number)
 ```
 
-Type hints and defaults become the JSON schema (`str`→string, `int`→integer, `float`→number, `bool`→boolean, `list`→array, `list[T]`→array with T's schema as `items`, `dict`→object, `Literal[...]`→its values as an `enum`; no annotation defaults to string; no default marks the param required). The first docstring line becomes the tool description. Tools appear in `tools/list` automatically — no exec round-trip needed. `repld gist new <name>` scaffolds this pattern.
+Type hints and defaults become the JSON schema (`str`→string, `int`→integer, `float`→number, `bool`→boolean, `list`→array, `list[T]`→array with T's schema as `items`, `dict`→object, `Literal[...]`→its values as an `enum`; no annotation defaults to string; no default marks the param required). The docstring's summary (its first line, continued to the end of that sentence) becomes the tool description. Tools appear in `tools/list` automatically — no exec round-trip needed. `repld gist new <name>` scaffolds this pattern.
 
 Describe an individual parameter by wrapping its type in `Annotated`:
 
