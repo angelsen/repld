@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -105,7 +106,9 @@ def _skills_served_cold() -> None:
     """Gists are served as skills by a bridge with no kernel, and none is spawned:
     a module gist's derived skill, a package's handwritten one with a supporting
     file (its code left out), a skill-only directory; digests that match the
-    bytes read, and `-32602` for a skill or file nobody serves."""
+    bytes read, and `-32602` for a skill or file nobody serves. repld's own
+    docs map is listed model-invocable, names only served docs, and keeps
+    its name from a gist called docs."""
     import hashlib
 
     tmp = Path(tempfile.mkdtemp(prefix="repld-skills-"))
@@ -194,6 +197,25 @@ def _skills_served_cold() -> None:
         ):
             err = b.call(method, params, timeout=10)["error"]
             assert_eq(err["code"], -32602, f"{method} on {params['uri']} is -32602")
+        docs = next(s for s in listed["skills"] if s["frontmatter"]["name"] == "docs")
+        assert_eq(
+            docs["frontmatter"]["disable-model-invocation"],
+            False,
+            "repld's docs map is the one skill the model may load unasked",
+        )
+        text = b.call("resources/read", {"uri": docs["uri"]}, timeout=10)["result"][
+            "contents"
+        ][0]["text"]
+        named = set(re.findall(r"repld://[\w/-]+", text))
+        unknown = sorted(named - {r["uri"] for r in core_schemas.DOC_RESOURCES})
+        assert_eq(unknown, [], "every doc the map names is a served resource")
+        (gd / "docs.py").write_text('"""A project gist named docs."""\n')
+        relisted = b.call("skills/list", {}, timeout=10)["result"]["skills"]
+        assert_eq(
+            [s["frontmatter"] for s in relisted if s["frontmatter"]["name"] == "docs"],
+            [docs["frontmatter"]],
+            "docs is reserved: a gist of that name does not replace the map",
+        )
         assert_true(
             not lock_path_for(tmp).exists(), "serving skills did not spawn a kernel"
         )

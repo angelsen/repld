@@ -272,7 +272,7 @@ DOC_RESOURCES: list[dict] = [
     {
         "uri": "repld://help/gists",
         "name": "repld-help-gists",
-        "description": "Cheat-sheet (`repld help gists`): paths, reload rules, _tool_* registration, __repld_deps__, lint, fetch and cross-project links. Read before writing or editing a gist.",
+        "description": "Cheat-sheet (`repld help gists`): paths, reload rules, _tool_* registration, packages, skills, __repld_deps__, lint, fetch and cross-project links. Read before writing or editing a gist.",
         "mimeType": "text/plain",
         "_help_topic": "gists",
     },

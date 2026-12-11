@@ -2,12 +2,16 @@
 
 Every public gist is a skill named after it (`_` becomes `-`); a package gist
 may carry a handwritten `SKILL.md` and supporting files, and a directory with
-a `SKILL.md` and no `__init__.py` is a skill with no code. Every skill is
+a `SKILL.md` and no `__init__.py` is a skill with no code. Every gist skill is
 served menu-only (`disable-model-invocation: true`) unless its handwritten
 frontmatter sets that to false. The served
 `SKILL.md` is the frontmatter, the handwritten body, then the gist's API as
 `repld://gists/{name}` shows it. Skills are files, so the bridge answers
 `skills/list`, `skills/get` and `skill://` reads from disk with no kernel.
+
+repld's own `docs` skill (`help.build_docs_skill_body`) takes its name
+first, so a gist named `docs` serves no skill, and is the one skill
+model-invocable by default: a map of the docs the model loads unasked.
 
 `build_skills` composes the set; `list_entries`, `get_entry` and `read` shape
 it for the three requests.
@@ -25,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import gist_api, gists
+from . import help as _help
 
 SKILL_FILE = "SKILL.md"
 SCHEME = "skill://"
@@ -62,6 +67,9 @@ def build_skills(dirs: list[Path], linked: dict[str, Path]) -> dict[str, Skill]:
     A gist or directory whose skill would be invalid (no description, a name
     outside the naming rule) or whose `SKILL.md` cannot be read is left out.
     """
+    # Reserved, not shadowable: a menu-only gist skill in its place would
+    # silently take the one map the model loads on its own.
+    skills: dict[str, Skill] = {_help.DOCS_SKILL_NAME: _build_docs_skill()}
     sources: dict[str, tuple[Path | None, Path | None]] = {}
     for d in dirs:
         if not d.is_dir():
@@ -76,7 +84,6 @@ def build_skills(dirs: list[Path], linked: dict[str, Path]) -> dict[str, Skill]:
         if entry.is_file():
             sources.setdefault(name, (entry, _resolve_package_root(entry)))
 
-    skills: dict[str, Skill] = {}
     for gist, (entry, root) in sources.items():
         if gist.startswith("_"):
             continue
@@ -253,6 +260,18 @@ def _build_skill(gist: str, entry: Path | None, root: Path | None) -> Skill | No
     if root is not None:
         files |= _collect_supporting_files(root)
     return Skill(name, frontmatter, files)
+
+
+def _build_docs_skill() -> Skill:
+    """repld's own docs map, model-invocable so it loads when a gist or doc question comes up."""
+    frontmatter: dict[str, Scalar] = {
+        "name": _help.DOCS_SKILL_NAME,
+        "description": _help.DOCS_SKILL_DESCRIPTION,
+        "disable-model-invocation": False,
+    }
+    body = _help.build_docs_skill_body()
+    files = {SKILL_FILE: render_skill_md(frontmatter, body).encode()}
+    return Skill(_help.DOCS_SKILL_NAME, frontmatter, files)
 
 
 def _build_description(entry: Path | None) -> str:

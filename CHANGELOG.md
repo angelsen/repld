@@ -8,6 +8,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A built-in skill, `/repld:docs`: a map from task to the repld doc that answers it (writing a gist, its tools, packages and skills, exec and pushes, gates, the browser, peers, production), with a short checklist for finishing a gist. It is the one skill model-invocable by default, so a session reaches the right `repld://` doc without one being attached. The name is reserved: a gist named `docs` gets no skill.
+
 - The pill on a pinned tab has an Unpin button: it removes the pill and the unload guard at once and pushes `pin_lost` with `by=human`. An open gate stays answerable elsewhere.
 
 ### Changed

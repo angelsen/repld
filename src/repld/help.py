@@ -26,6 +26,9 @@ the guide reads standalone; keep it in sync with `_EXEC_MODEL`. The surfaces:
       PEERS_GUIDE    (repld://docs/peers)      kernel-to-kernel calls: peers, stubs, identity
   Each topic is also served as repld://help/<topic>;
   `resolve_doc` is the one reader behind every doc URI.
+  The docs skill          -> /repld:docs, a map of the surfaces above that the
+                             model loads on its own (DOCS_SKILL_*,
+                             `build_docs_skill_body`); it points, never restates
 """
 
 from pathlib import Path
@@ -2508,6 +2511,64 @@ def resolve_doc(uri: str) -> str:
     return _TOPICS[core_schemas.DOC_HELP_TOPICS[uri]]
 
 
+DOCS_SKILL_NAME = "docs"
+DOCS_SKILL_DESCRIPTION = (
+    "Map of repld's own docs: which repld:// resource or `repld help` topic"
+    " answers what. Use when writing or changing a repld gist (its API,"
+    " _tool_* MCP tools, dependencies, package layout or SKILL.md), driving a"
+    " browser through repld, putting a human gate in a cell, calling another"
+    " project's kernel, or taking a gist to production: read the doc it names"
+    " before guessing an API or reading repld's source."
+)
+
+_DOCS_SKILL_MAP = """\
+# repld docs map
+
+Read a doc with the MCP resource reader on the repld server (the URI as
+given), or `repld help <topic>` in a shell. Open the one the task needs,
+not all of them.
+
+## By task
+
+- Writing or editing a gist: repld://help/gists (paths, reload, tool
+  registration, dependencies, lint, links), then repld://docs/guide for the
+  conventions and the browser-connected gist template. Finish with
+  `repld gist lint <name>`.
+- A gist's MCP tools: repld://help/gists, "Tool registration".
+- A gist outgrowing one file, or its skill: repld://help/gists, "Packages"
+  and "Skills".
+- exec, defer, every, notify, tasks, and what a push's kind means:
+  repld://help/exec.
+- A human decision in a cell (ask, confirm, choose, form): repld://help/gates.
+- A browser: repld://docs/browser before driving a page, repld://help/browser
+  for every method, repld://docs/browser-internals when a call misbehaves.
+- Another project's kernel: repld://docs/peers, then repld://help/peers.
+- From a prototype to a trigger or a service: repld://docs/playbook, then
+  repld://docs/production.
+
+## Before calling a gist done
+
+- The module docstring's summary (the first line, continued to the end of
+  that sentence) says what the gist is for: it is the listing line and the
+  skill description.
+- Public methods that return a dict or list name its shape in the summary:
+  `-> {id, name, ...}`.
+- Non-stdlib imports are in `__repld_deps__`.
+- Tool parameters a caller could misread carry `Annotated[T, "..."]`.
+- Network and browser work is `async def`.
+- State that must survive a reload lives in `__main__`, not at module level.
+- `repld gist lint <name>` is clean.
+"""
+
+
+def build_docs_skill_body() -> str:
+    """The docs skill's body: the handwritten map, then every doc resource with its description."""
+    listing = "\n".join(
+        f"- {r['uri']}: {r['description']}" for r in core_schemas.DOC_RESOURCES
+    )
+    return f"{_DOCS_SKILL_MAP}\n## Every doc\n\n{listing}\n"
+
+
 # `== Builtins ==` below recaps _EXEC_MODEL's builtins — keep in sync.
 GUIDE = """\
 repld — working guide
@@ -2830,7 +2891,7 @@ the workflow its API alone doesn't show. Layout, reload and frontmatter rules:
 repld help gists.
 
 Introspection is AST-based on the gist's source (a package's __init__.py plus
-the submodules it re-exports from) — inherited methods and an
+the submodules it re-exports from): inherited methods and an
 inherited __init__ are INVISIBLE in repld://gists/{name}. When subclassing a
 library class, define an explicit __init__ and thin documented wrappers for
 the methods agents should discover; list the rest in the class docstring.
