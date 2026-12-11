@@ -748,7 +748,13 @@ no entry does what its line says.
       framework's own HMR reload behind a native confirm dialog no CDP
       driver can dismiss, indistinguishable from a hung tab.
       Pill shows green dot when connected, amber when awaiting input.
-      Prevents accidental tab close.
+      The guard is for the human's own close too: Chrome asks them
+      Leave/Stay and they decide.  Inside your action, or on a taken tab,
+      repld answers Stay.
+      The pill's Unpin button lets the human end the pin: pin_lost is
+      pushed to the tab's claim with by="human", and a gate open on the pill
+      stays answerable with `repld gate answer <id>` or the dashboard.
+      Don't re-pin unless asked.
 
   tab.unpin()                       → None
       Remove pill + guard + heartbeat.
@@ -1043,6 +1049,7 @@ answers within milliseconds, before it can wedge anything:
   alert()       → accepted (the only option)
   beforeunload  → accepted (navigate away), unless the tab is pinned with
                    guard_unload=True, which rejects it to honor the pin
+                   (the human's own close of it is theirs to answer)
   confirm()      → rejected — and the click/type/key/etc. call that
                    triggered it raises an error instead of returning a
                    receipt, naming the dialog. Accepting one is never
@@ -2047,7 +2054,7 @@ Push kinds (each arrives as a message from repld-<kind> ending [repld push kind=
   browser_disconnected  a url= browser was retired (reason in the text); broadcast
   browser_reconnected   Chrome reconnected and some tabs were lost; broadcast
   browser_warning       a drag endpoint was occluded by another element (target in meta)
-  pin_lost              pinned tab navigated cross-origin — pin contract broken (target in meta)
+  pin_lost              pinned tab navigated cross-origin, or the human pressed Unpin (target in meta; by=human)
   browser_disconnect    dashboard disconnected a Chrome connection or tab
   venv                  a project venv was adopted onto the running kernel
 

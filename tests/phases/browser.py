@@ -4061,6 +4061,18 @@ def phase_6_dialog_policy(_kernel: Kernel) -> None:
             cdp.sent[-1], {"accept": False}, "beforeunload rejects — pin's guard wins"
         )
 
+        # beforeunload on an idle pinned tab: the human's own close, theirs to answer.
+        unload = {"type": "beforeunload", "message": "", "hasBrowserHandler": True}
+        cdp = _Cdp(pinned=True)
+        await _handle_dialog(cdp, unload)  # type: ignore[arg-type]
+        assert_eq(cdp.sent, [], "idle pinned tab: Leave/Stay left to the human")
+        for depth, taken in ((1, False), (0, True)):
+            cdp = _Cdp(pinned=True, depth=depth, taken=taken)
+            await _handle_dialog(cdp, unload)  # type: ignore[arg-type]
+            assert_eq(
+                cdp.sent[-1], {"accept": False}, f"pin rejects at {depth=} {taken=}"
+            )
+
         # beforeunload: still accepted on a pin with guard_unload=False.
         cdp = _Cdp(pinned=True, guard_unload=False)
         await _handle_dialog(cdp, {"type": "beforeunload", "message": ""})  # type: ignore[arg-type]
@@ -6030,6 +6042,71 @@ def phase_6_pill_gate_withdrawn(kernel: Kernel) -> None:
         answer(second)
         wait_pill(("", 0), "and the promoted one is withdrawn the same way")
         print("  ✓ withdrawing the active gate promotes the queued one")
+    finally:
+        h.close()
+
+
+def phase_6_pill_unpin(kernel: Kernel) -> None:
+    """The pill's Unpin button ends the pin for good and leaves an open gate answerable.
+
+    The wait past one heartbeat is the point: a beat that finds the pill gone
+    on the same origin re-injects it unless the kernel heard of the unpin.
+    """
+    _check_chrome("phase 6 pill unpin")
+    from phases.gates import _gate_cli, _pending
+
+    h = _BridgeHarness(kernel)
+
+    def page(expr: str) -> str:
+        return h.exec(f"print(await t.js({expr!r}))").strip()
+
+    try:
+        tid = h.open_tab("<h1>unpin</h1>")
+        h.exec(f"t = await browser.get({tid!r})\nawait t.pin('unpin me')")
+        h.b.exec("await t.confirm('Still open?')", timeout=1.0, call_timeout=15.0)
+        deadline = time.monotonic() + 10
+        while (
+            page("!!document.querySelector('#__repld_gate_buttons button')") != "True"
+        ):
+            assert_true(time.monotonic() < deadline, "the gate reaches the pill")
+            time.sleep(0.2)
+
+        h.exec("await t.click('#__repld_unpin')")
+        push = h.b.wait_notification(
+            "notifications/claude/channel",
+            kind="pin_lost",
+            where=lambda m: m["params"]["meta"].get("by") == "human",
+        )
+        assert_true(
+            "unpinned by the human" in push["params"]["content"]
+            and "repld gate" in push["params"]["content"],
+            f"the push says who unpinned and where the gate went (got {push!r})",
+        )
+        gone = "!window.__repld_pill && !window.__repld_beforeunload"
+        assert_eq(page(gone), "True", "the pill and its unload guard are gone")
+        assert_eq(h.exec("print(t._pinned)").strip(), "False", "kernel agrees")
+        time.sleep(6)
+        assert_eq(page(gone), "True", "no heartbeat puts the pill back")
+
+        gates = [g for g in _pending(kernel) if g["prompt"] == "Still open?"]
+        assert_eq(len(gates), 1, "unpinning does not answer the open gate")
+        proc = _gate_cli(kernel, "answer", gates[0]["gate_id"], "y")
+        assert_eq(proc.returncode, 0, f"it is still answerable ({proc.stderr})")
+
+        h.exec("await t.pin('again')")
+        assert_eq(page("!!window.__repld_pill"), "True", "a later pin() works")
+        h.exec(
+            'await t.js("delete window.__repld_resolve; '
+            "document.getElementById('__repld_unpin').click()\")"
+        )
+        h.b.wait_notification(
+            "notifications/claude/channel",
+            kind="pin_lost",
+            where=lambda m: m["params"]["meta"].get("by") == "human",
+            timeout=10.0,
+        )
+        assert_eq(page(gone), "True", "an unpin with no binding is not undone")
+        print("  ✓ the pill's Unpin button ends the pin and spares the open gate")
     finally:
         h.close()
 

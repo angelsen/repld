@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -16,9 +17,12 @@ __all__ = [
     "_PIN_JS",
     "_handle_binding",
     "_next_label_color",
+    "handle_unpin",
     "label_script",
     "reapply_label",
 ]
+
+logger = logging.getLogger(__name__)
 
 # The CDP binding the pill calls to answer a gate.  Registered per *session*:
 # `Tab._setup_binding` on the first pin, `BrowserSession._reattach_core` again
@@ -148,6 +152,7 @@ _PIN_JS = r"""
       color: #fff;
     }
     .__repld_btn.primary:hover { background: #2563eb; }
+    #__repld_unpin { display: block; margin: 10px 0 0 auto; }
     #__repld_pending_count {
       font-size: 11px;
       color: rgba(255,255,255,0.38);
@@ -190,7 +195,8 @@ _PIN_JS = r"""
         _el('div', {id: '__repld_gate_prompt'}),
         _el('div', {id: '__repld_gate_buttons'}),
         _el('div', {id: '__repld_pending_count'})
-      ])
+      ]),
+      _el('button', {id: '__repld_unpin', className: '__repld_btn', text: 'Unpin'})
     ])
   ]);
   document.body.appendChild(pill);
@@ -257,8 +263,22 @@ _PIN_JS = r"""
     pendingEl.textContent = remaining > 0 ? remaining + ' more pending' : '';
   }
 
+  document.getElementById('__repld_unpin').addEventListener('click', function() {
+    var pending = (_active_gate ? 1 : 0) + _gate_queue.length;
+    // Removed before the kernel hears of it, so a wedged kernel can't trap the tab.
+    window.__repld_remove();
+    // Chrome drops the binding while the kernel is disconnected; the heartbeat
+    // reads the marker instead of taking the missing pill for a reload.
+    if (window.__repld_resolve) {
+      window.__repld_resolve(JSON.stringify({action: 'unpin', pending: pending}));
+    } else {
+      window.__repld_unpinned = true;
+    }
+  });
+
   // ---- Public API ----
   window.__repld_pill = true;
+  window.__repld_unpinned = false;
 
   window.__repld_update = function(opts) {
     if (opts.reason !== undefined) {
@@ -313,8 +333,14 @@ _PIN_JS = r"""
   // %STALE_MS%/%CHECK_MS% substituted at injection time from tab.py's
   // _HEARTBEAT_INTERVAL_S/_HEARTBEAT_MAX_MISSES.  Keep the two in lockstep.
   window.__repld_hb = Date.now();
+  var _last_check = Date.now();
   window.__repld_hb_timer = setInterval(function() {
-    if (Date.now() - window.__repld_hb > %STALE_MS%) {
+    var now = Date.now();
+    // A native dialog blocks this page, and the beats with it: a late check
+    // says nothing about the kernel, so it gets a fresh window.
+    if (now - _last_check > 2 * %CHECK_MS%) window.__repld_hb = now;
+    _last_check = now;
+    if (now - window.__repld_hb > %STALE_MS%) {
       if (window.__repld_remove) window.__repld_remove();
     }
   }, %CHECK_MS%);
@@ -419,11 +445,14 @@ async def reapply_label(session: CDPSession) -> None:
 
 
 async def _handle_binding(session: CDPSession, params: dict) -> None:
-    """Dispatch a `Runtime.bindingCalled` payload from the pill to `resolve_gate`."""
+    """Act on the pill's `Runtime.bindingCalled`: a gate's answer, or the Unpin button."""
     payload_str = params.get("payload", "{}")
     try:
         payload = json.loads(payload_str)
     except json.JSONDecodeError, TypeError:
+        return
+    if payload.get("action") == "unpin":
+        await handle_unpin(session, pending=bool(payload.get("pending")))
         return
     gate_id = payload.get("gate_id")
     value = payload.get("value")
@@ -431,3 +460,25 @@ async def _handle_binding(session: CDPSession, params: dict) -> None:
         from ..gates import resolve_gate
 
         resolve_gate(gate_id, value)
+
+
+async def handle_unpin(session: CDPSession, *, pending: bool) -> None:
+    """Unpin the tab the human released and tell its claim, so it isn't pinned again."""
+    if not session._pinned:
+        return
+    # Function-local: tab.py and cdp.py both sit above this module.
+    from .cdp import _push_tab
+    from .tab import Tab
+
+    tab = Tab(session, session.target_info.get("targetId", ""), session.port)
+    try:
+        await tab.unpin()
+    except (RuntimeError, TimeoutError) as exc:
+        # `unpin()` has cleared the pin state all the same; the claim is still told.
+        logger.debug("unpin on %s: pill not removed: %s", tab.target_id, exc)
+    text = f"tab {tab.target_id} was unpinned by the human; don't pin it again unless asked"
+    if pending:
+        text += ". Its open question left the pill: `repld gate` lists it"
+    _push_tab(
+        session, text, {"kind": "pin_lost", "target": tab.target_id, "by": "human"}
+    )

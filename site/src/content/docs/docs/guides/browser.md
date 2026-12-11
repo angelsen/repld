@@ -114,7 +114,7 @@ Guard a tab from accidental navigation:
 await tab.pin("admin session — don't close")
 ```
 
-This injects a floating pill UI with a `beforeunload` guard.
+This injects a floating pill UI with a `beforeunload` guard. Closing the tab yourself brings up Chrome's own Leave/Stay prompt; the pill's **Unpin** button removes the pin and guard, and the agent is told (`pin_lost` with `by=human`).
 
 **Driving a live-reload dev server (Vite, Astro, etc.) instead of a hosted app? Pin with the guard off:**
 

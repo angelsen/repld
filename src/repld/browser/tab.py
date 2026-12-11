@@ -25,6 +25,7 @@ from . import inject, screencast
 from . import selector as selector_mod
 from .cdp import (
     CDPSession,
+    DialogPendingError,
     _push_tab,
     unresolved_dialog_error,
     unresolved_filechooser_error,
@@ -34,6 +35,7 @@ from .pin import (
     BINDING_NAME,
     _handle_binding,
     _next_label_color,
+    handle_unpin,
     label_script,
 )
 from .png import _png_size, check_budget, save_capture
@@ -500,6 +502,7 @@ class Tab(TabQueryMixin):
         check = (
             "window.__repld_pill"
             " ? (window.__repld_hb = Date.now(), 'ok')"
+            " : window.__repld_unpinned ? 'unpinned'"
             f" : location.origin === {json.dumps(origin)} ? 'reload' : 'gone'"
         )
         misses = 0
@@ -508,6 +511,8 @@ class Tab(TabQueryMixin):
             try:
                 status = await self.js(check)
                 misses = 0
+            except DialogPendingError:
+                continue  # the human is still at the prompt, the page is not lost
             except Exception:
                 misses += 1
                 if misses >= _HEARTBEAT_MAX_MISSES:
@@ -521,6 +526,10 @@ class Tab(TabQueryMixin):
                     if misses >= _HEARTBEAT_MAX_MISSES:
                         break
                 continue
+            if status == "unpinned":
+                # Its own task: `unpin()` cancels this one.
+                bg.spawn(handle_unpin(session, pending=False), name="repld-unpin")
+                return
             # Cross-origin: pin contract broken.
             _push_tab(
                 session,

@@ -146,7 +146,7 @@ Gates are deliberately **not** MCP tools — an agent able to answer its own `co
 | `init_error`                                                                   | `repld_init.py` raised                                                     |
 | `venv`                                                                         | a project venv was adopted onto the running kernel                         |
 | `console_error`                                                                | `console.error` or uncaught exception on a tab you claim                   |
-| `pin_lost`                                                                     | a pinned tab navigated cross-origin                                        |
+| `pin_lost`                                                                     | a pinned tab navigated cross-origin, or the human pressed Unpin            |
 | `controls`                                                                     | `window.controls` action observation                                       |
 | `dialog`                                                                       | native JS dialog answered, or waiting for the human                        |
 | `filechooser`                                                                  | native file chooser opened: resolved (pre-armed) or left open              |

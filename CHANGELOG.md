@@ -8,9 +8,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The pill on a pinned tab has an Unpin button: it removes the pill and the unload guard at once and pushes `pin_lost` with `by=human`. An open gate stays answerable elsewhere.
+
 ### Changed
 
 ### Fixed
+
+- A pinned tab could not be closed by hand: repld answered Chrome's Leave/Stay prompt "Stay" before the human could. Outside an agent action, and on a tab nobody has taken, the prompt is now the human's, and leaving it open no longer ends the pin. A pinned page that reloads itself between agent actions (dev-server HMR) now waits at that prompt: pin it with `guard_unload=False`.
 
 ### Removed
 

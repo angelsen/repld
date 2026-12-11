@@ -396,8 +396,8 @@ async def _handle_dialog(cdp: CDPSession, params: dict) -> None:
     triggered it (Input.dispatchMouseEvent) hangs up to the 30s watchdog. On
     an `agent` tab repld answers within milliseconds: alert (only option) and
     beforeunload accept; confirm/prompt reject (safe - nothing destructive
-    happens). A pinned tab with guard_unload=True rejects beforeunload too,
-    honoring the pin's "don't navigate away" intent. A pre-armed
+    happens). A pinned tab with guard_unload=True rejects the agent's own
+    beforeunload too, honoring the pin's "don't navigate away" intent. A pre-armed
     `_dialog_policy` overrides all of this once, then is consumed.
 
     A dialog outside any agent claim (`taken`, or an action in flight)
@@ -415,8 +415,6 @@ async def _handle_dialog(cdp: CDPSession, params: dict) -> None:
         prompt_text = policy.get("promptText")
         source = "pre-armed"
         cdp._dialog_policy = None
-    elif dialog_type == "beforeunload" and cdp._pinned and cdp._pin_guard_unload:
-        accept, prompt_text, source = False, None, "auto"
     # Depth, not `in_action`: a dialog the agent's own click opens blocks the
     # click's CDP ack, so it always lands inside the span. Only a timer-fired
     # one reaches the grace tail, and that one is the human's: left open, the
@@ -424,6 +422,10 @@ async def _handle_dialog(cdp: CDPSession, params: dict) -> None:
     elif params.get("hasBrowserHandler") and not (cdp.taken or cdp._action_depth > 0):
         _leave_dialog_to_human(cdp, dialog_type, message)
         return
+    # Below the human's branch: above it, a human closing a pinned tab is
+    # answered "Stay" before they can choose, and the tab cannot be closed.
+    elif dialog_type == "beforeunload" and cdp._pinned and cdp._pin_guard_unload:
+        accept, prompt_text, source = False, None, "auto"
     else:
         accept = dialog_type in ("alert", "beforeunload")
         prompt_text = None
