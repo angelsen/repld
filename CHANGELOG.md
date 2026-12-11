@@ -14,13 +14,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `repld help gates` says what a gate's `timeout=` does to Claude Code's dialog: the client does not poll while it is open, so the dialog outlives the timeout and a later answer is dropped. Esc keeps the client polling, and `repld gate answer` still answers in time. The guide and the site's help reference say the same.
 - `repld help gists` covers package gists and gists as skills (layout, reload, frontmatter rules, scaffolding); `repld://docs/guide` keeps the why and points there. Its tool-registration lines say the docstring summary, not the first line.
 
 ### Fixed
 
 - A pinned tab could not be closed by hand: repld answered Chrome's Leave/Stay prompt "Stay" before the human could. Outside an agent action, and on a tab nobody has taken, the prompt is now the human's, and leaving it open no longer ends the pin. A pinned page that reloads itself between agent actions (dev-server HMR) now waits at that prompt: pin it with `guard_unload=False`.
-
-### Removed
 
 ## [0.26.0] - 2026-12-04
 

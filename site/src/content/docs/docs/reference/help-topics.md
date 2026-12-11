@@ -127,7 +127,7 @@ repld gate answer g3f2a1 yes
 repld gate answer g3f2a1 deploy now     # free text, no quoting needed
 ```
 
-`y`/`n`, an option name, and a 1-based option number all mean the same thing whichever surface answers. Pass `timeout=` to stop a gate parking a cell indefinitely.
+`y`/`n`, an option name, and a 1-based option number all mean the same thing whichever surface answers. Pass `timeout=` to stop a gate parking a cell indefinitely. Claude Code does not poll while its dialog is open (read from 2.1.332), so the dialog outlives the timeout and an answer given there afterwards is dropped: the gate already raised `TimeoutError` or returned its default. Esc closes the dialog and keeps the client polling; answer with `repld gate answer`, the pane, the pill or the dashboard before the timeout.
 
 Gates are deliberately **not** MCP tools — an agent able to answer its own `confirm()` defeats the primitive.
 

@@ -2417,8 +2417,13 @@ dialog the awaiting_human push says so and carries the gate id. `repld gate` lis
 ask() accepts tab= for symmetry, but the pill has no text input.
 No gate takes a secret: ask(secret=True) raises, since the answer would pass
 through the client. Read a password or token from the environment (./.env).
-TimeoutError if no default and timeout expires — pass timeout= for any gate
-that must not park a cell indefinitely.
+TimeoutError if no default and timeout expires. Pass timeout= for any gate
+that must not park a cell indefinitely. Claude Code does not poll while its
+dialog is open (read from 2.1.332; it can change), so the dialog outlives the
+timeout and an answer given after it is dropped: the gate has already ended,
+raising TimeoutError or returning its default. Tell the human: Esc closes the
+dialog for good and keeps the client polling; then answer before the timeout
+with `repld gate answer`, the pane, the pill or the dashboard.
 A gate with no dialog pushes awaiting_human while blocked.
 
 notify(content, *, session=None, exclude=None, **meta)
@@ -2835,7 +2840,9 @@ Injected into __main__:
                                `repld gate answer <id> <value>` — the last
                                is the only one a headless kernel has, and
                                headless is the usual case. Pass timeout=
-                               for a gate that must not park a cell forever.
+                               for a gate that must not park a cell forever;
+                               Claude Code's dialog outlives it, and an answer
+                               given there late is dropped (`repld help gates`).
                                Declining the dialog is a no: confirm() returns
                                False, the rest raise GateDeclined; Esc answers
                                nothing.

@@ -565,6 +565,30 @@ or syscalls, and `LoopOwned`'s snapshot is atomic *because of* the GIL. What sur
 - [x] (built: every gate carries its schema; `_one_field`, `parse_elicit_result(schema, field, result)`) Schema-first refactor: make `form` the one primitive and `confirm`/`ask`/`choose` thin wrappers over a
   one-field schema, dropping the kind branching in `gates.parse_elicit_result`/`_single_answer`/
   `build_requested_schema`; the kind stays a hint for pane, pill and CLI. Agent-facing names unchanged.
+- [x] (parked 2026-12-11: client limitation, no repld change; documented in `repld help gates`) A gate that times out leaves its dialog open in Claude Code, and a late answer looks accepted but is dropped.
+  Seen 2026-12-08 from the s2-phone session (3948e6e4): `choose(..., timeout=80)` inside `s2_relay.pair()`, run as an
+  `exec` cell that became a task. The cell failed with `TimeoutError: no response to … within 80s`; the TUI still
+  showed "MCP server "repld" requests your input" with the four options and "1 MCP task still running" at 21:20,
+  about two and a half minutes later, and the owner's pick then changed nothing (`rl.phones()` unchanged). Read, not
+  run: the bridge pushes nothing when a gate closes or a task ends (its only writes are responses, `notifications/progress`
+  for a held call, and `list_changed`), and nothing in it consumes `HumanPromptClosed` (`gates.py`, `_gate`'s finally;
+  consumers are `display.py` and `log_cmd.py`). `_tasks_get` is right after the timeout: no `inputRequests`, then
+  `completed` with an `isError` result, `pollIntervalMs` 1000. `RUNLOG.md` already has "While the dialog was open the
+  client did not poll: two `tasks/get` in all, 40 s apart", so the client does not ask while it shows the dialog.
+  The spec (2026-07-28, `seps/2663-tasks-extension.md`): a server SHOULD ignore `inputResponses` for a key no longer
+  outstanding, which is what happened; `inputRequests` is "a point-in-time snapshot"; nothing says a client must
+  withdraw a dialog whose key is gone. It names `notifications/tasks` beside polling. To probe: does Claude Code act
+  on a `notifications/tasks` for an open dialog (close it, or at least poll), and does it close the dialog when a
+  poll shows the task ended; if so, send one from the bridge when a gate closes unanswered. Not determined: where the
+  late answer was dropped (whether a `tasks/update` reached the bridge at all).
+  Probed 2026-12-11 (Claude Code 2.1.332, `confirm(..., timeout=20)` answered 11 min late; wire logs were in the
+  session scratchpad): one `tasks/get` at the start (`input_required`), then none for the 11 min the dialog stayed open.
+  The late Accept did reach the bridge as `tasks/update` with `{"answer": true}`; the bridge acked it and dropped it.
+  The client polled 0.3 s later, got `completed` with the `TimeoutError`, and the model reported it correctly, so only
+  the human who clicked is misled. `notifications/tasks` is out: the client subscribes in `subscriptions/listen` to
+  `toolsListChanged`/`resourcesListChanged` only, never to task ids, and a server sends task notifications only for
+  ids the client asked for. Parked as a client limitation until Claude Code subscribes to task ids; no repld change.
+  Esc (RUNLOG, "Escape on a gate dialog") already avoids it: the client keeps polling and the gate stays answerable.
 
 ## Native-prompt pushes: attribute to agent actions
 
