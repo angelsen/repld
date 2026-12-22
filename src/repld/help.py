@@ -2219,7 +2219,10 @@ Paths:
   ~/.repld/gists/      global (all projects)
   ./gists/             per-project
 
-Both on sys.path at kernel startup. Auto-reload: edit file, re-import → fresh module.
+Both on sys.path at kernel startup; ./gists wins over ~/.repld/gists for a name in
+both, and the import prints a `note: ... shadows ...` line naming the copy it hid.
+A gist in another repo's gists/ is not seen until linked (`repld gist add NAME`, or
+a symlink in ~/.repld/gists/). Auto-reload: edit file, re-import → fresh module.
 Module-level state does not survive a reload; keep it in __main__:
   STATE = __main__.__dict__.setdefault("_<gist>_state", {})
 
@@ -2303,6 +2306,9 @@ Skills:
   *.py); a dir with a SKILL.md and no __init__.py is a skill with no code.
   Needs Claude Code 2.1.331 or later; `claude -p` and cloud sessions get no
   MCP skills and keep the gist lines in the server instructions.
+  Live, with no restart or /mcp reconnect: a gist linked mid-session lists its
+  _tool_* tools and skill at once, and a SKILL.md edit is served after one
+  refused Skill call ("changed since it was listed"): invoke it again.
   Scaffold: repld gist new --skill NAME (a package plus its SKILL.md)
 
 Dependencies:
@@ -2892,6 +2898,7 @@ without trial and error:
 A gist that outgrows one file becomes a package, ./gists/NAME/__init__.py
 with submodules, and keeps one surface: what __init__.py defines plus what
 it re-exports from its submodules.
+A gist outside ./gists and ~/.repld/gists is linked in with `repld gist add NAME`.
 Every public gist is also a /repld:NAME skill. A handwritten SKILL.md beside
 __init__.py gives it a description and a body: say when to use the gist, and
 the workflow its API alone doesn't show. Layout, reload and frontmatter rules:

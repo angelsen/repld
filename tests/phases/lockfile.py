@@ -829,7 +829,7 @@ def phase_5_search_dir(_kernel: Kernel) -> None:
             k.stop()
             (tmp / "gists" / "plugin_math.py").unlink(missing_ok=True)
 
-        # Shadowing: install() puts global before local; add_search_dir()
+        # Shadowing: install() puts local before global; add_search_dir()
         # appends after both, so a project's own gist of the same name wins
         # over one shipped by a plugin. Needs a *fresh* kernel — _check_reload
         # only re-checks a cached module's own recorded path for a newer
@@ -843,6 +843,10 @@ def phase_5_search_dir(_kernel: Kernel) -> None:
         try:
             out = _exec(tmp, "import plugin_math; print(plugin_math.add(2, 3))")
             assert_true("local" in out, f"./gists shadows the extra dir (got {out!r})")
+            assert_true(
+                f"shadows {extra / 'plugin_math.py'}" in out,
+                f"the import names the hidden copy (got {out!r})",
+            )
             print("  ✓ a local gist of the same name shadows the extra dir")
         finally:
             k.stop()

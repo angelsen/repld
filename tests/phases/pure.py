@@ -960,6 +960,36 @@ def _links_reload() -> None:
     print("  ✓ gist links: the overlay reloads when the manifest changes")
 
 
+def _gist_precedence() -> None:
+    """A project's gist wins over a global one, and the loser is named."""
+    import tempfile
+
+    here = Path("/proj")
+    assert_eq(
+        paths.gist_dirs(here),
+        [here / "gists", paths.global_gists_dir()],
+        "gist_dirs() lists the project first",
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        local, glob = Path(tmp, "local"), Path(tmp, "global")
+        for d in (local, glob):
+            d.mkdir()
+            (d / "dup.py").write_text('"""dup."""\n')
+        (glob / "only_global.py").write_text('"""g."""\n')
+        dirs = [local, glob]
+        assert_eq(
+            gists.shadowed_copies("dup", local / "dup.py", dirs),
+            [glob / "dup.py"],
+            "the global copy is the one shadowed",
+        )
+        assert_eq(
+            gists.shadowed_copies("only_global", glob / "only_global.py", dirs),
+            [],
+            "a name in one dir shadows nothing",
+        )
+    print("  ✓ gists: the project copy wins and the shadowed one is named")
+
+
 def _lint_helpers() -> None:
     src = (
         "x = 1  # gistlint: ignore=deps,shape\n"
@@ -3001,6 +3031,7 @@ def phase_2_pure() -> None:
     _reload_edge_cases()
     _transitive_reload()
     _links_reload()
+    _gist_precedence()
     _lint_helpers()
     _install_python()
     _screencast()

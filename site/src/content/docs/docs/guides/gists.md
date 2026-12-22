@@ -3,7 +3,7 @@ title: Gists guide
 description: Writing reusable Python modules that wrap any web app's API.
 ---
 
-A gist is a plain Python file in `./gists/` (project-local) or `~/.repld/gists/` (global) that the kernel hot-reloads on import. Re-import after editing — the kernel evicts the stale module and loads the new one.
+A gist is a plain Python file in `./gists/` (project-local) or `~/.repld/gists/` (global) that the kernel hot-reloads on import. Re-import after editing — the kernel evicts the stale module and loads the new one. When a name exists in both, `./gists` wins, and the import prints a `note: ... shadows ...` line naming the hidden copy. A gist in another project is not seen until you link it with `repld gist add`.
 
 ## Writing a gist
 

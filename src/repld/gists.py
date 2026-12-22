@@ -281,6 +281,11 @@ def gist_in_dir(d: Path, name: str) -> Path | None:
     return None
 
 
+def shadowed_copies(name: str, winner: Path, dirs: Iterable[Path]) -> list[Path]:
+    """Entry files of gist *name* in *dirs* that lose to *winner*, in *dirs* order."""
+    return [p for d in dirs if (p := gist_in_dir(d, name)) is not None and p != winner]
+
+
 def gist_sources(p: Path) -> list[Path]:
     """Every source file of the gist whose entry file is *p*, *p* first.
 
@@ -728,10 +733,24 @@ class _GistImportHook:
                 summary = introspect(top)
                 if summary:
                     print(summary)
+                    if note := _shadow_note(top):
+                        print(note)
             except Exception:
                 pass
 
         return result
+
+
+def _shadow_note(name: str) -> str:
+    """One line naming the copies the loaded gist *name* shadows, or `""`."""
+    winner = _managed[name]
+    lost = shadowed_copies(name, winner, _installed_dirs)
+    linked = gist_links.linked_path(name)
+    if linked is not None and linked != winner:
+        lost.append(linked)
+    if not lost:
+        return ""
+    return f"note: {name} from {winner} shadows {', '.join(map(str, lost))}"
 
 
 # -- gist querying ----
@@ -1128,7 +1147,8 @@ def install(dirs: list[Path], *, create: bool = True) -> None:
     # Tool-mode deps dir: gist deps installed via --target land here.
     gist_deps.ensure_deps_on_path()
 
-    for d in dirs:
+    # Reversed: each insert(0) lands in front, so `dirs[0]` ends up first.
+    for d in reversed(dirs):
         if create:
             d.mkdir(parents=True, exist_ok=True)
         s = str(d)
@@ -1160,7 +1180,7 @@ def install(dirs: list[Path], *, create: bool = True) -> None:
 def add_search_dir(d: Path) -> None:
     """Register one more directory of gist files, e.g. from `repld_init.py`.
 
-    Appended after `install()`'s dirs (global, local), so a project gist still
+    Appended after `install()`'s dirs (local, global), so a project gist still
     shadows a same-named one here. `_installed_dirs` is the same list object
     `_GistFinder` holds (`install()` never rebinds it after boot), so appending
     here is visible to the finder without touching it directly.

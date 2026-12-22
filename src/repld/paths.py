@@ -261,12 +261,11 @@ def local_gists_dir(cwd: Path | None = None) -> Path:
 
 
 def gist_dirs(cwd: Path | None = None) -> list[Path]:
-    """Both gist directories in the kernel's own import precedence.
+    """Both gist directories in the kernel's own import precedence, local first.
 
-    Global first, then local: `gists.install` puts them on `sys.path` in this
-    order, so this is what "which gist wins" means anywhere it is asked.
-    `gist_lint --local` deliberately does *not* use this: it narrows to one
-    project and resolves names against `./gists` first, which is the opposite
-    precedence and the whole point of the flag.
+    `gists.install` puts them on `sys.path` and in `_GistFinder` in this order,
+    so a project's gist shadows a global one of the same name, and this is what
+    "which gist wins" means anywhere it is asked. `gist_lint --local` narrows
+    to one project and resolves names against `./gists` alone.
     """
-    return [global_gists_dir(), local_gists_dir(cwd)]
+    return [local_gists_dir(cwd), global_gists_dir()]

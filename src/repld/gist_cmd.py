@@ -717,10 +717,8 @@ def _resolve_lint_names(
     targets: list[Path] = []
     errors: list[str] = []
     for name in names:
-        # Under `--local`, look in ./gists directly. `_find_gist` walks
-        # the kernel's precedence (global before local) and has no
-        # local-only mode, so a name present in both dirs resolves to
-        # the global copy and is rejected as non-local.
+        # `--local` looks in ./gists directly: `_find_gist` has no local-only
+        # mode, so it could resolve a linked copy and be rejected as non-local.
         p = None
         if local_only:
             p = gists.gist_in_dir(gists_dir, name)
@@ -835,7 +833,9 @@ def _print_local_section(gists_dir: Path) -> list[str]:
             print(f"  {name:<20} stub -> {peer_name} ({stub['gist']}): {fns}")
             continue
         sig = _gists.signature_for_path(gist_path)
-        print(f"  {name:<20} {sig}")
+        lost = _gists.shadowed_copies(name, gist_path, [paths.global_gists_dir()])
+        mark = f"  (shadows {', '.join(map(str, lost))})" if lost else ""
+        print(f"  {name:<20} {sig}{mark}")
     return local
 
 

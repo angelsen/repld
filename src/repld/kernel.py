@@ -1481,9 +1481,8 @@ def _boot_runtime(sock_path: Path, display: bool) -> None:
     # 2c. Set up gist directories on sys.path with auto-reload.
     from . import gists as _gists
 
-    # `paths.gist_dirs()` is the definition of this precedence (global before
-    # local), and `gist_lint` resolves against the same call rather than
-    # against a copy that used to sit here.
+    # `paths.gist_dirs()` defines this precedence (local before global);
+    # `gist_lint` resolves against the same call.
     _gists.install(paths.gist_dirs())
 
     # 2d. Check gist dependencies before IPC starts. Prompts when this kernel

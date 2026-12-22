@@ -43,7 +43,7 @@
   layout, so it needs a rule for a project with no pytest and for an existing file. Related:
   "Gist durable state" below, where a hook subprocess that cannot import repld must find a
   path without a kernel.
-- [ ] **Should a project's gist win over a global one of the same name?** (Fredrik's question
+- [x] **Should a project's gist win over a global one of the same name?** (Fredrik's question
   2026-12-16, from vpkit.) Today the global one wins, the skill included: `paths.gist_dirs()`
   returns global, then local. When vpkit got its own `gists/extension/`, the kernel there kept
   loading `~/.repld/gists/extension` with no warning, so edits to the repo's copy had no effect;
@@ -53,7 +53,10 @@
   that nothing relies on global first, and `gist_lint --local`, the docstrings and the help
   that state the order. A repo's gist could then replace a personal one just by being cloned,
   so say which copy won when a name exists in both, whichever order is chosen.
-- [ ] **The guide does not say where a gist must live for a session to see it** (Fredrik
+  Done: `paths.gist_dirs()` is local first and `install()` keeps `sys.path` in step; the import
+  prints a `note: ... shadows ...` line and `repld gist list` marks the shadowing gist;
+  unreleased.
+- [x] **The guide does not say where a gist must live for a session to see it** (Fredrik
   2026-12-17, vpkit `gists/licenses`, recap f1063c7f). A gist in another repo's `gists/`
   (vpkit's, from a session whose kernel is the cairn) is invisible until linked (`repld gist
   add`, or a symlink in `~/.repld/gists/`); `repld://docs/guide` "Gists" names only the two
@@ -62,6 +65,7 @@
   to its SKILL.md is live too: the first Skill call after the edit was refused ("the server has
   changed it since it was listed ... invoke it again"), the second served the edited body.
   Both are worth a line in `repld help gists` "Skills".
+  Done: the `gists` topic "Paths" and "Skills" and the guide's `== Gists ==` say both.
 
 ## Browser
 
