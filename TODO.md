@@ -43,8 +43,29 @@
   layout, so it needs a rule for a project with no pytest and for an existing file. Related:
   "Gist durable state" below, where a hook subprocess that cannot import repld must find a
   path without a kernel.
+- [ ] **Should a project's gist win over a global one of the same name?** (Fredrik's question
+  2026-12-16, from vpkit.) Today the global one wins, the skill included: `paths.gist_dirs()`
+  returns global, then local. When vpkit got its own `gists/extension/`, the kernel there kept
+  loading `~/.repld/gists/extension` with no warning, so edits to the repo's copy had no effect;
+  worked around by making the global one a symlink to it. Local first is what git config and
+  most tools do. `sys.path` already lists `./gists` first, so it disagrees with `_GistFinder`,
+  and `repld gist list` shows the local copy as if it were the one in use. If it flips: check
+  that nothing relies on global first, and `gist_lint --local`, the docstrings and the help
+  that state the order. A repo's gist could then replace a personal one just by being cloned,
+  so say which copy won when a name exists in both, whichever order is chosen.
+- [ ] **The guide does not say where a gist must live for a session to see it** (Fredrik
+  2026-12-17, vpkit `gists/licenses`, recap f1063c7f). A gist in another repo's `gists/`
+  (vpkit's, from a session whose kernel is the cairn) is invisible until linked (`repld gist
+  add`, or a symlink in `~/.repld/gists/`); `repld://docs/guide` "Gists" names only the two
+  paths. Once linked mid-session, both its `_tool_*` tool and its `/repld:NAME` skill were
+  listed live, with no restart or `/mcp` reconnect (we first assumed one was needed). An edit
+  to its SKILL.md is live too: the first Skill call after the edit was refused ("the server has
+  changed it since it was listed ... invoke it again"), the second served the edited body.
+  Both are worth a line in `repld help gists` "Skills".
 
 ## Browser
+
+- [ ] **`browser_reconnected` counts closed tabs as lost.** `_reconnect_inner()` (`src/repld/browser/session.py`) re-attaches every `CDPSession` it held and reports each failure as "lost". A tab closed while the WebSocket was dead (laptop suspend) sends no detach event, so it fails too: on 2026-12-14 the mymechanic-prod kernel's first call after 38 h idle pushed "1 of 9 tab(s) restored, 8 lost" against the same Chrome process (up since 12-11) with nothing closed by repld, and the agent stopped driving the browser over a false alarm. Fix: `Target.getTargets` before re-attaching; drop sessions whose target is gone silently, and push only for targets that exist but failed to re-attach, naming them. A real failure is otherwise hidden in the same count. Probably also the "4 tabs lost" on an extension reload (2026-12-11).
 
 - [x] **A download on a tab no session owns broadcasts to every connected session.** Fixed in b013333e (`_push_download` returns with no owner); the incident ran a released kernel without it, so it ships with the next release. 2026-11-01 ~20:30: Fredrik's own kartverket tab in the shared 9222 Chrome downloaded two PDFs; each `download_started`/`download_done` reached every Claude session on the cairn kernel, and two armed panes idle in a queue woke for a no-op turn per push (four turns for two files). `_downloads` targets `last_caller`; a tab with none should log the download and push to nobody, or only to the kernel's pane, never broadcast.
 
@@ -279,6 +300,22 @@ infinite scroll.
 - [x] `Tab.js` whose page navigates mid-call surfaces the raw CDP error "Cannot find context with specified id" (supervise-04, prelo module case A1 via `prelo_modules.run_local`, 2026-11-05; no handling of that text in `src/`). Done: `NavigatedError`, `phase_6_navigated_error`; unreleased. A named error would let a gist tell "the page moved" from "the script threw" without parsing CDP text; `is_session_invalidated`/re-attach already covers later calls, only the in-flight evaluate is uninterpreted.
 - [x] `[controls]` pushes follow the tab's live `owner` (the opener), so a second session driving a tab another session opened gets the pushes in the opener (supervise-04: %1 drove a tab %56 opened; %56 spent ~12 turns answering "not mine"). This is `CDPSession.route_to` working as designed (owner outranks the action in flight), so the ask is a decision: for a read-style push like `controls`, prefer the action in flight over an `open()` owner, or add a sender field a hook can filter on. Done: `route_to` lets an action in flight outrank an `open()`/`watch()` owner (a `taken` owner still wins), `phase_6_owned_tab_action_routing`; unreleased.
 - [ ] No way to load a gist from a path outside the kernel's search dirs: a round that edits a gist in a worktree hand-rolls `importlib.util.spec_from_file_location` (supervise-04, prelo-live-branch round). A `gist.load(path)` or a per-call search-dir override would be one line and keep the loaded object attributable. Check against `gists.add_search_dir()` (bootstrap-wired third tier) before adding anything.
+
+## Server instructions: waiting
+
+- [ ] **The server instructions never say "do not sleep to wait".** They say to leave `timeout`
+  out and to turn a watcher into `defer()` + `notify()`, and seats that had read them still
+  waited by sleeping. Seen twice: 2026-11-30 in supervise2 (a 72 s sleep in a cell with
+  `timeout=100` held the turn while the owner's phone rang; the owner: "not repld is sync dont
+  block"), and 2026-12-19 in s2-phone's seat `s2-phone.e2e-1` (three Bash calls `sleep 60`,
+  `sleep 25`, `sleep 50` before reading a log, about six cells with a sleep inside, about fifty
+  `exec` calls with a `timeout` of 3 to 20 s; the owner typed into the seat: don't use sleep,
+  repld is properly async, with `repld://help/exec` and `repld://docs/guide`; transcript
+  `~/.claude/projects/-home-fredrik-Projects-private-supervise2-s2-phone/ba710c92-5c41-473d-a587-a275936e3ee0.jsonl`).
+  Lean: one sentence in the instructions' execution-model paragraph, that a wait is never a
+  `sleep` in Bash or in a cell and never a raised `timeout`: start the cell or `defer()` it, end
+  the turn, and the `task_done` push wakes the session. Until then supervise2's desk puts that
+  sentence in its briefs to seats that use repld.
 
 ## Efficiency and reviewability (brainstorm 2026-11-01, measurements in session fc824213)
 
