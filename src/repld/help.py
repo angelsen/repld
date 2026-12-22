@@ -52,6 +52,8 @@ _EXEC_MODEL = (
     "that the call becomes a background task and you are given its result when "
     "the cell ends, so leave `timeout` out unless you want to wait longer "
     "inline (`claude -p` has no tasks: its call is held until the cell ends). "
+    "Never wait with `sleep` (in Bash or a cell) or a raised `timeout`: start "
+    "the cell or defer() it and end your turn; the push or task result wakes you. "
     "Output is a head+tail preview; the full text is at [full output: /path], "
     "read it with Read/Grep. "
     "defer(coro, label) runs a background task and returns its id; the result "
@@ -1956,8 +1958,11 @@ exec(code, timeout=2.0)
   A client with no tasks (`claude -p`) has its call held open until the cell
   ends, whatever timeout said. An exec cell sends no completion push.
   timeout is only how long to wait inline; leave it out unless you want a
-  longer inline wait. A client with tasks waits 110 s at most, then gets
-  the task: Claude Code takes a call from the model after 120 s anyway.
+  longer inline wait. Never wait with sleep (in Bash or a cell) or a raised
+  timeout: start the cell or defer() it, end the turn, and the result or the
+  task_done push wakes the session. A client with tasks waits 110 s at most,
+  then gets the task: Claude Code takes a call from the model after 120 s
+  anyway.
   A cell that asks a human (ask/confirm/choose/form) hands over at once:
   the human gets a dialog on that task.
   The result is text; a value is its Python repr, so print(json.dumps(x))

@@ -307,7 +307,7 @@ infinite scroll.
 
 ## Server instructions: waiting
 
-- [ ] **The server instructions never say "do not sleep to wait".** They say to leave `timeout`
+- [x] **The server instructions never say "do not sleep to wait".** They say to leave `timeout`
   out and to turn a watcher into `defer()` + `notify()`, and seats that had read them still
   waited by sleeping. Seen twice: 2026-11-30 in supervise2 (a 72 s sleep in a cell with
   `timeout=100` held the turn while the owner's phone rang; the owner: "not repld is sync dont
@@ -320,6 +320,7 @@ infinite scroll.
   `sleep` in Bash or in a cell and never a raised `timeout`: start the cell or `defer()` it, end
   the turn, and the `task_done` push wakes the session. Until then supervise2's desk puts that
   sentence in its briefs to seats that use repld.
+  Done: the sentence is in `_EXEC_MODEL` and the `exec` topic; unreleased.
 
 ## Efficiency and reviewability (brainstorm 2026-11-01, measurements in session fc824213)
 
