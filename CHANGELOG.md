@@ -15,7 +15,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - `repld gist list` also lists the gists in `~/.repld/gists`.
-
 - A project's `./gists/NAME` now shadows `~/.repld/gists/NAME` (code, tool and skill), matching `sys.path`; the import and `repld gist list` name the hidden copy.
 
 ### Fixed
