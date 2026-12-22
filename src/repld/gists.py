@@ -283,7 +283,11 @@ def gist_in_dir(d: Path, name: str) -> Path | None:
 
 def shadowed_copies(name: str, winner: Path, dirs: Iterable[Path]) -> list[Path]:
     """Entry files of gist *name* in *dirs* that lose to *winner*, in *dirs* order."""
-    return [p for d in dirs if (p := gist_in_dir(d, name)) is not None and p != winner]
+    return [
+        p
+        for d in dirs
+        if (p := gist_in_dir(d, name)) is not None and not p.samefile(winner)
+    ]
 
 
 def gist_sources(p: Path) -> list[Path]:
@@ -746,7 +750,7 @@ def _shadow_note(name: str) -> str:
     winner = _managed[name]
     lost = shadowed_copies(name, winner, _installed_dirs)
     linked = gist_links.linked_path(name)
-    if linked is not None and linked != winner:
+    if linked is not None and not linked.samefile(winner):
         lost.append(linked)
     if not lost:
         return ""

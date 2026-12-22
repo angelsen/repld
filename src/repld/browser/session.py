@@ -385,6 +385,7 @@ class BrowserSession:
         # there is nothing left that could reach them.
         try:
             await self.connect(discover=False)
+            live = {t["targetId"] for t in await self.list_targets()}
         except Exception as exc:
             if self.on_gone is None:
                 for cdp in old_cdps.values():
@@ -399,7 +400,6 @@ class BrowserSession:
 
         # A tab closed while the socket was dead sent no detach event: it is
         # closed, not lost, so only targets Chrome still lists are re-attached.
-        live = {t["targetId"] for t in await self.list_targets()}
         for target_id in [tid for tid in old_cdps if tid not in live]:
             self._close_gone_session(old_cdps.pop(target_id))
 

@@ -522,7 +522,12 @@ def _gist_stub_check(names: list[str]) -> int:
     stubs: list[Path] = []
     for d in paths.gist_dirs():
         if d.is_dir():
-            stubs += [p for p in sorted(d.glob("*.py")) if peer_stub.read_stub(p)]
+            seen = {p.stem for p in stubs}
+            stubs += [
+                p
+                for p in sorted(d.glob("*.py"))
+                if p.stem not in seen and peer_stub.read_stub(p)
+            ]
     if names:
         wanted = set(names)
         unknown = wanted - {p.stem for p in stubs}
