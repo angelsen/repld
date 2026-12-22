@@ -156,7 +156,7 @@ Gates are deliberately **not** MCP tools — an agent able to answer its own `co
 | `tab_crashed`                                                                  | a tab's renderer crashed; navigate or reload revives it                    |
 | `tab_closed`                                                                   | a tab you claim was closed from outside repld                              |
 | `browser_disconnected`                                                         | a `url=` browser was retired (reason in the text); broadcast               |
-| `browser_reconnected`                                                          | Chrome reconnected and some tabs were lost; broadcast                      |
+| `browser_reconnected`                                                          | Chrome reconnected and a live tab failed to re-attach; broadcast          |
 | `browser_warning`                                                              | a drag endpoint was occluded                                               |
 | `browser_connect` / `browser_disconnect` / `browser_watch` / `browser_unwatch` | dashboard browser actions                                                  |
 

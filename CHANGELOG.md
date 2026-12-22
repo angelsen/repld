@@ -14,6 +14,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `browser_reconnected` no longer counts tabs closed while the socket was down as lost (a suspend read as "8 lost"): they are `tab_closed` to their owner, and the push names only a tab that still exists but failed to re-attach.
+
 ### Removed
 
 ## [0.27.0] - 2026-12-11

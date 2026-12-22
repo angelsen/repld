@@ -397,14 +397,22 @@ class BrowserSession:
             raise
         self._unreachable_since = None
 
+        # A tab closed while the socket was dead sent no detach event: it is
+        # closed, not lost, so only targets Chrome still lists are re-attached.
+        live = {t["targetId"] for t in await self.list_targets()}
+        for target_id in [tid for tid in old_cdps if tid not in live]:
+            self._close_gone_session(old_cdps.pop(target_id))
+
         # Re-attach old targets, preserving CDPSession state
         restored = 0
+        failed: list[CDPSession] = []
         for target_id, cdp in old_cdps.items():
             try:
                 await self._reattach_core(cdp)
                 restored += 1
             except Exception as exc:
                 logger.debug("reconnect: re-attach %s failed: %s", target_id, exc)
+                failed.append(cdp)
                 # Unregister before closing. `_reattach_core` puts the
                 # session in `_sessions` *before* it enables domains,
                 # re-adds the binding and restores Fetch, so a raise
@@ -419,7 +427,7 @@ class BrowserSession:
         await self.execute("Target.setDiscoverTargets", {"discover": True})
         await self._enable_download_events()
 
-        lost = len(old_cdps) - restored
+        lost = len(failed)
         logger.info(
             "Reconnected to Chrome on port %d (%d of %d sessions restored)",
             self.port,
@@ -430,7 +438,8 @@ class BrowserSession:
         if lost:
             push_channel(
                 f"[browser_reconnected] Chrome on port {self.port}: "
-                f"{restored} of {len(old_cdps)} tab(s) restored, {lost} lost",
+                f"{restored} of {len(old_cdps)} tab(s) restored, {lost} failed to "
+                f"re-attach: {', '.join(self._describe_tab(c) for c in failed)}",
                 {
                     "kind": "browser_reconnected",
                     "port": str(self.port),
@@ -961,10 +970,7 @@ class BrowserSession:
         for sid in to_remove:
             cdp = self._sessions.pop(sid, None)
             if cdp:
-                self._announce_tab_closed(cdp)
-                cdp.cleanup()
-        if to_remove and self._on_target_destroyed:
-            self._on_target_destroyed(chrome_tid)
+                self._close_gone_session(cdp)
 
     def _handle_target_info_changed(self, params: dict) -> None:
         """Update a tracked target's info, or auto-attach if it now matches a pattern."""
@@ -985,6 +991,18 @@ class BrowserSession:
                 self._auto_attach(target_info, matched_id),
                 name=f"repld-auto-attach-changed-{chrome_tid[:8]}",
             )
+
+    def _close_gone_session(self, cdp: CDPSession) -> None:
+        """Retire the session of a target Chrome no longer has: push `tab_closed`, free its store."""
+        self._announce_tab_closed(cdp)
+        cdp.cleanup()
+        if self._on_target_destroyed:
+            self._on_target_destroyed(cdp.chrome_target_id)
+
+    def _describe_tab(self, cdp: CDPSession) -> str:
+        """The tab's `port:6hex` handle and URL, as a push names it."""
+        short_id = f"{self.port}:{cdp.chrome_target_id[:6].lower()}"
+        return f"{short_id} {cdp.target_info.get('url', '')}"
 
     def _announce_tab_closed(self, cdp: CDPSession) -> None:
         """Push `tab_closed` to the tab's owner or live claim, if any."""

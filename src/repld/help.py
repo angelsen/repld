@@ -1361,7 +1361,8 @@ the next successful redial reattaches the same Tab objects with their history.
 It is retired for good, with one browser_disconnected push naming the reason,
 on a WebSocket close 4410, an upgrade refused 401/403/404/410, or
 REPLD_URL_UNREACHABLE_S (default 300) of failed redials. browser_reconnected
-is pushed only when some tabs could not be restored.
+is pushed only when a tab that still exists could not be re-attached, and names
+it; a tab closed while the socket was down is a tab_closed to its owner instead.
 
 === Tab crash ===
 
@@ -2060,7 +2061,7 @@ Push kinds (each arrives as a message from repld-<kind> ending [repld push kind=
   tab_crashed           a tab's renderer crashed; navigate or reload revives it (target in meta)
   tab_closed            a tab you claim was closed from outside repld
   browser_disconnected  a url= browser was retired (reason in the text); broadcast
-  browser_reconnected   Chrome reconnected and some tabs were lost; broadcast
+  browser_reconnected   Chrome reconnected and a live tab failed to re-attach; broadcast
   browser_warning       a drag endpoint was occluded by another element (target in meta)
   pin_lost              pinned tab navigated cross-origin, or the human pressed Unpin (target in meta; by=human)
   browser_disconnect    dashboard disconnected a Chrome connection or tab

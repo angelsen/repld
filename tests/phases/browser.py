@@ -4656,12 +4656,51 @@ def phase_6_reconnect_push(kernel: Kernel) -> None:
         assert_true(
             "2" in content_text(resp), "the surviving tab answers after reconnect"
         )
-        for h, who in ((a, "A"), (b, "B")):
-            n = _reconnected(h, 15)
-            assert_true("1 lost" in n["params"]["content"], f"{who} hears it ({n!r})")
-        print(
-            "  ✓ reconnect: a tab that could not be re-attached broadcasts to every session"
+        closed = a.b.wait_notification(
+            "notifications/claude/channel", kind="tab_closed", timeout=15
         )
+        assert_true(
+            "reconnect-doomed" in closed["params"]["content"],
+            f"the opener hears the closed tab ({closed!r})",
+        )
+        for h, who in ((a, "A"), (b, "B")):
+            try:
+                n = _reconnected(h, 2)
+            except TimeoutError:
+                continue
+            raise AssertionError(f"{who} heard a closed tab as lost ({n!r})")
+        print(
+            "  ✓ reconnect: a tab closed while down is tab_closed to its owner, not lost"
+        )
+
+        failing = a.open_tab("<p>reconnect-fails</p>")
+        a.exec(
+            "for _br in list(browser.peek()._browsers.values()):\n"
+            "    _s = _br._session\n"
+            "    _real = _s._reattach_core\n"
+            "    async def _flaky(cdp, _real=_real):\n"
+            "        if 'reconnect-fails' in cdp.target_info.get('url', ''):\n"
+            "            raise RuntimeError('refused')\n"
+            "        return await _real(cdp)\n"
+            "    _s._reattach_core = _flaky\n"
+        )
+        try:
+            a.exec(drop)
+            resp = b.tool("browser_js", {"target": keep, "code": "1 + 1"}, timeout=45)
+            assert_true("2" in content_text(resp), "the healthy tab answers")
+            for h, who in ((a, "A"), (b, "B")):
+                n = _reconnected(h, 15)
+                text = n["params"]["content"]
+                assert_true(
+                    "1 failed to re-attach" in text and failing in text,
+                    f"{who} hears which tab failed ({text!r})",
+                )
+        finally:
+            a.exec(
+                "for _br in list(browser.peek()._browsers.values()):\n"
+                "    del _br._session._reattach_core\n"
+            )
+        print("  ✓ reconnect: a tab that exists but could not be re-attached is named")
     finally:
         a.close()
         b.b.close()
