@@ -100,3 +100,9 @@ max-complexity = 15
 [tool.ruff.lint.pylint]
 max-branches = 15
 max-statements = 60
+
+[tool.uv-release]
+# Read by the local `uv version --bump` gate, passed to `uv audit --ignore-until-fixed`: it stops
+# applying once a fixed version exists. pillow (the browser extra) has no release past 13.0.0;
+# repld never calls ImageMath, and the upstream fix is merged but unreleased (Pillow #10641).
+audit-ignore-until-fixed = ["GHSA-rr9w-vmjp-9cg9"]
