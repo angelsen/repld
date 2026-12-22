@@ -8,6 +8,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Removed
+
+## [0.28.0] - 2026-12-22
+
+### Added
+
 - `repld gist add owner/repo` (or a git URL, or a gist.github.com URL with `--name`) clones a git-backed gist into `~/.repld/gists`, or `./gists` with `--local`, after showing its source, head, the dependencies it would install and its lint result, and asking (`--yes` without a terminal). It runs `git`, retries through `gh` when git is refused and `gh` is logged in, and otherwise prints `gh auth login` / `gh auth setup-git` for you to run; repld never handles a credential.
 - `repld gist pull [name]` fast-forwards git-backed gists from their upstream, skipping any with uncommitted changes, a detached HEAD, no upstream or a diverged branch.
 - `repld gist list` shows each git-backed gist's origin, branch and what is dirty, ahead or behind; `--check` fetches first.
@@ -21,7 +31,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `browser_reconnected` no longer counts tabs closed while the socket was down as lost (a suspend read as "8 lost"): they are `tab_closed` to their owner, and the push names only a tab that still exists but failed to re-attach.
 
-### Removed
 
 ## [0.27.0] - 2026-12-11
 
