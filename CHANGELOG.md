@@ -8,7 +8,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `repld gist add owner/repo` (or a git URL, or a gist.github.com URL with `--name`) clones a git-backed gist into `~/.repld/gists`, or `./gists` with `--local`, after showing its source, head, the dependencies it would install and its lint result, and asking (`--yes` without a terminal). It runs `git`, retries through `gh` when git is refused and `gh` is logged in, and otherwise prints `gh auth login` / `gh auth setup-git` for you to run; repld never handles a credential.
+- `repld gist pull [name]` fast-forwards git-backed gists from their upstream, skipping any with uncommitted changes, a detached HEAD, no upstream or a diverged branch.
+- `repld gist list` shows each git-backed gist's origin, branch and what is dirty, ahead or behind; `--check` fetches first.
+
 ### Changed
+
+- `repld gist list` also lists the gists in `~/.repld/gists`.
 
 - A project's `./gists/NAME` now shadows `~/.repld/gists/NAME` (code, tool and skill), matching `sys.path`; the import and `repld gist list` name the hidden copy.
 

@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -25,6 +26,7 @@ from repld import (
     gate_cmd,
     gates,
     gist_api,
+    gist_git,
     gist_links,
     gist_lint,
     gists,
@@ -988,6 +990,146 @@ def _gist_precedence() -> None:
             "a name in one dir shadows nothing",
         )
     print("  ✓ gists: the project copy wins and the shadowed one is named")
+
+
+def _gist_git_sources() -> None:
+    """`gist add` source parsing, naming, auth-refusal detection and the state line."""
+    parse = gist_git.parse_source
+    short = parse("angelsen/gist-gapi")
+    assert_eq(
+        (short.url, short.slug, short.repo, short.shorthand),
+        (
+            "https://github.com/angelsen/gist-gapi.git",
+            "angelsen/gist-gapi",
+            "gist-gapi",
+            True,
+        ),
+        "owner/repo expands to a GitHub https URL",
+    )
+    for ref in (
+        "https://github.com/angelsen/gist-gapi.git",
+        "git@github.com:angelsen/gist-gapi.git",
+        "ssh://git@github.com/angelsen/gist-gapi.git",
+    ):
+        got = parse(ref)
+        assert_eq(
+            (got.slug, got.repo, got.shorthand),
+            ("angelsen/gist-gapi", "gist-gapi", False),
+            f"slug read from {ref}",
+        )
+    assert_eq(
+        parse("ssh://git@gitlab.com/x/y.git").slug, None, "only GitHub gets a gh slug"
+    )
+    gid = "bad64ef5b7e413c5c9abcc8ac0a59ca8"
+    gist = parse(f"https://gist.github.com/angelsen/{gid}")
+    assert_eq(
+        (gist.url, gist.repo),
+        (f"https://gist.github.com/{gid}.git", gid),
+        "a gist URL is its git repo",
+    )
+    for ref in ("/srv/git/foo.git", "file:///srv/git/foo.git"):
+        assert_eq(parse(ref).repo, "foo", f"a local source names its repo: {ref}")
+    for bad in (
+        "",
+        "nope",
+        "github.com/a/b",
+        "http://github.com/a/b",
+        "https://gist.github.com/x/notahexid",
+    ):
+        assert_true(_raises(parse, bad) is not None, f"refused: {bad!r}")
+    for ref in ("./x/mygist.git", "../x/mygist", "~/x/mygist"):
+        local = parse(ref)
+        assert_true(
+            local.url.startswith("/") and local.repo == "mygist",
+            f"a ./ ../ or ~/ path is a local source: {ref}",
+        )
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "vendor" / "mygist").mkdir(parents=True)
+        cwd = os.getcwd()
+        os.chdir(tmp)
+        try:
+            assert_true(
+                _raises(parse, "vendor/mygist") is not None,
+                "owner/repo that is also a local directory is ambiguous",
+            )
+            assert_eq(
+                parse("someone/else").slug,
+                "someone/else",
+                "no such directory: it is the GitHub repo",
+            )
+        finally:
+            os.chdir(cwd)
+    assert_eq(
+        gist_git.format_state(gist_git.RepoState(None, "main", 0, None, None)),
+        "main, no upstream",
+        "an unborn branch keeps its name",
+    )
+
+    name = gist_git.infer_name
+    assert_eq(name(short), "gapi", "a leading gist- is dropped from the name")
+    assert_eq(
+        name(parse("angelsen/gist-my-tool")), "my_tool", "dashes become underscores"
+    )
+    assert_eq(name(short, "other"), "other", "--name wins")
+    assert_true(
+        _raises(name, gist) is not None, "a gist id is no import name without --name"
+    )
+    assert_true(
+        _raises(name, short, "has space") is not None, "--name must be an identifier"
+    )
+
+    refused = gist_git.is_auth_failure
+    assert_true(
+        refused(
+            128,
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+        ),
+        "https without credentials",
+    )
+    assert_true(
+        refused(
+            128,
+            "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+        ),
+        "ssh without a key",
+    )
+    assert_true(
+        refused(4, "To get started with GitHub CLI, please run:  gh auth login"),
+        "gh logged out",
+    )
+    assert_true(
+        not refused(128, "fatal: repository 'https://x/y.git/' not found"),
+        "a missing repo is not an auth refusal",
+    )
+    assert_true(not refused(1, "gh auth login"), "the exit code gates the message")
+    assert_true(not refused(0, ""), "success is not a refusal")
+
+    state = gist_git.RepoState
+    fmt = gist_git.format_state
+    origin = "git@github.com:angelsen/gist-gapi.git"
+    assert_eq(
+        fmt(state(origin, "main", 0, 0, 0)),
+        "angelsen/gist-gapi main",
+        "a clean checkout says nothing more",
+    )
+    assert_eq(
+        fmt(state(origin, "main", 2, 1, 3)),
+        "angelsen/gist-gapi main, 2 dirty, 1 ahead, 3 behind",
+        "dirty, ahead and behind are named",
+    )
+    assert_eq(
+        fmt(state(origin, None, 0, None, None)),
+        "angelsen/gist-gapi detached HEAD",
+        "a detached HEAD is named",
+    )
+    assert_eq(
+        fmt(state(None, "main", 0, None, None)),
+        "main, no upstream",
+        "no origin and no upstream",
+    )
+    print(
+        "  ✓ gist git sources: forms parse, names infer, auth refusals tell apart, state formats"
+    )
 
 
 def _lint_helpers() -> None:
@@ -3032,6 +3174,7 @@ def phase_2_pure() -> None:
     _transitive_reload()
     _links_reload()
     _gist_precedence()
+    _gist_git_sources()
     _lint_helpers()
     _install_python()
     _screencast()

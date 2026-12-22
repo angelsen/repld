@@ -6,9 +6,12 @@ peer forwarding shims; `add`/`rm`/`list` manage cross-project links (see
 `cli.py`'s `_SUBCOMMANDS` table.
 """
 
+import shutil
+import sys
+import tempfile
 from pathlib import Path
 
-from . import cli_args, paths
+from . import cli_args, gist_git, paths
 from .core_schemas import PEER_LIST_METHOD
 
 _GIST_TEMPLATE = '''\
@@ -581,21 +584,40 @@ def _live_surface(peer_ref: str) -> tuple[str, dict]:
 
 
 def _gist_add(argv: list[str]) -> int:
-    """Link a gist registered in another project into this one."""
-    from . import gist_deps, gist_links
-    from . import gists as _gists
-
+    """Add a gist: link one registered in another project, or clone a git source (`owner/repo`, a URL)."""
     usage = _usage("add")
     if cli_args.wants_help(argv):
         print(usage)
         return 0
-    bad = cli_args.check_args("repld gist add", argv, usage, positionals=1)
+    rest = list(argv)
+    try:
+        rename = cli_args.take_value(rest, "--name")
+    except ValueError as e:
+        print(f"error: {e}")
+        return 2
+    local, yes = "--local" in rest, "--yes" in rest
+    rest = [a for a in rest if a not in ("--local", "--yes")]
+    bad = cli_args.check_args("repld gist add", rest, usage, positionals=1)
     if bad is not None:
         return bad
-    if not argv:
+    if not rest:
         print(usage)
         return 2
-    name = argv[0]
+    if "/" in rest[0] or ":" in rest[0]:
+        return _gist_add_git(rest[0], local=local, yes=yes, rename=rename)
+    if local or yes or rename:
+        print(
+            "error: --local, --yes and --name apply to a git source (owner/repo or a URL)"
+        )
+        return 2
+    return _gist_link(rest[0])
+
+
+def _gist_link(name: str) -> int:
+    """Link the gist *name* registered in another project into this one."""
+    from . import gist_deps, gist_links
+    from . import gists as _gists
+
     gists_dir = paths.local_gists_dir()
     try:
         linked = gist_links.add_link(name, gists_dir)
@@ -619,6 +641,127 @@ def _gist_add(argv: list[str]) -> int:
     print()
     print("A running kernel picks up the linked gist(s) within a few seconds.")
     return 0
+
+
+def _gist_add_git(ref: str, *, local: bool, yes: bool, rename: str | None) -> int:
+    """Clone a git source into the global (or `--local`) gists dir after showing what it is and asking."""
+    from . import gist_deps, gist_links
+    from . import gists as _gists
+
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if not interactive and not yes:
+        print("error: no terminal to ask on; pass --yes to add without asking")
+        return 2
+    try:
+        source = gist_git.parse_source(ref)
+        name = gist_git.infer_name(source, rename)
+    except ValueError as e:
+        print(f"error: {e}")
+        return 2
+    local_dir = paths.local_gists_dir()
+    try:
+        links = gist_links.read_links(local_dir)
+    except ValueError as e:
+        print(f"error: {e}")
+        return 1
+    dest_dir = local_dir if local else paths.global_gists_dir()
+    conflict = _add_conflict(name, dest_dir, local_dir, links, to_global=not local)
+    if conflict:
+        print(f"error: {conflict}")
+        return 1
+
+    scratch = Path(tempfile.mkdtemp(prefix="repld-gist-"))
+    try:
+        checkout = scratch / name
+        result = gist_git.clone(source, checkout, interactive=interactive)
+        if not result.ok:
+            print(f"error: {result.message}")
+            return 1
+        entry = checkout / "__init__.py"
+        if not entry.is_file() and not (checkout / "SKILL.md").is_file():
+            print(
+                f"error: {source.url} has no __init__.py or SKILL.md at its root; only package gists are supported"
+            )
+            return 1
+        _print_clone_review(source.url, checkout)
+        if not yes and not _ask_yes("Add it? [y/N] "):
+            print("not added")
+            return 1
+        if (dest_dir / name).exists():
+            print(f"error: '{name}' appeared in {dest_dir} while you were deciding")
+            return 1
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(checkout), str(dest_dir / name))
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+    added = dest_dir / name / "__init__.py"
+    missing = (
+        gist_deps.scan_deps(paths=_gists.gist_sources(added)) if added.is_file() else []
+    )
+    if missing:
+        gist_deps.install_deps(missing)
+    print(f"added: {name}  ({dest_dir / name}, via {result.via})")
+    print("A running kernel loads it on the next import.")
+    return 0
+
+
+def _ask_yes(prompt: str) -> bool:
+    """True only for an explicit y or yes; Ctrl-C and a closed stdin read as no."""
+    try:
+        return input(prompt).strip().lower() in ("y", "yes")
+    except KeyboardInterrupt, EOFError:
+        print()
+        return False
+
+
+def _add_conflict(
+    name: str,
+    dest_dir: Path,
+    local_dir: Path,
+    links: dict[str, str],
+    *,
+    to_global: bool,
+) -> str | None:
+    """Error text if a gist called *name* cannot be added to *dest_dir*, else None."""
+    from . import gists as _gists
+
+    if (dest_dir / name).exists() or _gists.gist_in_dir(dest_dir, name) is not None:
+        return f"'{name}' already exists in {dest_dir}"
+    return _shadow_conflict(
+        name,
+        to_global=to_global,
+        local_dir=local_dir,
+        global_dir=paths.global_gists_dir(),
+        links=links,
+    )
+
+
+def _print_clone_review(url: str, checkout: Path) -> None:
+    """Print what a cloned gist is before it is kept: origin, head, files, declared deps, lint findings."""
+    from . import gist_deps, gist_lint
+    from . import gists as _gists
+
+    entry = checkout / "__init__.py"
+    sources = _gists.gist_sources(entry) if entry.is_file() else []
+    print(f"source:  {url}")
+    print(f"head:    {gist_git.describe_head(checkout)}")
+    print(
+        f"files:   {len(sources)} python file(s){', SKILL.md' if (checkout / 'SKILL.md').is_file() else ''}"
+    )
+    to_install = (
+        sorted({d.requirement for d in gist_deps.scan_deps(paths=sources)})
+        if sources
+        else []
+    )
+    print(
+        f"deps:    to install: {', '.join(to_install)}"
+        if to_install
+        else "deps:    nothing to install"
+    )
+    findings = gist_lint.lint_paths([entry]) if entry.is_file() else []
+    print(f"lint:    {len(findings)} finding(s)" if findings else "lint:    clean")
+    print("It runs in your kernel with full access once imported: read it first.\n")
 
 
 def _gist_rm(argv: list[str]) -> int:
@@ -785,12 +928,19 @@ def _gist_list(argv: list[str]) -> int:
     if cli_args.wants_help(argv):
         print(usage)
         return 0
-    bad = cli_args.check_args("repld gist list", argv, usage, positionals=0)
+    bad = cli_args.check_args(
+        "repld gist list", argv, usage, flags=("--check",), positionals=0
+    )
     if bad is not None:
         return bad
 
+    check = "--check" in argv
     gists_dir = paths.local_gists_dir()
-    local = _print_local_section(gists_dir)
+    local = _print_local_section(gists_dir, check=check)
+    if paths.global_gists_dir() != gists_dir:
+        shared = _print_global_section(check=check)
+    else:
+        shared = []
 
     # Linked gists, flagging stale entries. A corrupt manifest is an error,
     # not an empty section: continuing would print a listing that silently
@@ -815,12 +965,100 @@ def _gist_list(argv: list[str]) -> int:
             for name, desc in sorted(linkable[project]):
                 print(f"    {name:<20} {desc[:60]}")
 
-    if not local and not links and not linkable:
-        print("no gists in ./gists")
+    if not local and not shared and not links and not linkable:
+        print("no gists in ./gists or ~/.repld/gists")
     return 0
 
 
-def _print_local_section(gists_dir: Path) -> list[str]:
+def _gist_pull(argv: list[str]) -> int:
+    """Fast-forward every git-backed gist (or the one named) from its upstream, skipping any a pull could damage."""
+    usage = _usage("pull")
+    if cli_args.wants_help(argv):
+        print(usage)
+        return 0
+    bad = cli_args.check_args("repld gist pull", argv, usage, positionals=1)
+    if bad is not None:
+        return bad
+    roots = _git_gist_roots()
+    if argv:
+        roots = [(n, r) for n, r in roots if n == argv[0]]
+        if not roots:
+            print(f"error: no git-backed gist '{argv[0]}'")
+            return 1
+    if not roots:
+        print("no git-backed gists (repld gist add owner/repo)")
+        return 0
+    failed = False
+    for name, root in roots:
+        result = gist_git.pull_fast_forward(root)
+        failed = failed or result.status == "failed"
+        _print_pull(name, result)
+    return 1 if failed else 0
+
+
+def _git_gist_roots() -> list[tuple[str, Path]]:
+    """(name, checkout dir) of every package gist that is a git checkout, global dir first."""
+    from . import gists as _gists
+
+    roots: list[tuple[str, Path]] = []
+    for d in (paths.global_gists_dir(), paths.local_gists_dir()):
+        for entry in _gists.dir_gists(d):
+            if entry.name == "__init__.py" and (entry.parent / ".git").exists():
+                roots.append((_gists.gist_name(entry), entry.parent))
+    return roots
+
+
+def _print_pull(name: str, result: gist_git.PullResult) -> None:
+    """Print one gist's pull outcome, with the arrived commits or the reason it was skipped or failed."""
+    detail = result.detail
+    if result.status == "updated":
+        print(f"{name:<20} updated")
+        for line in detail.splitlines():
+            print(f"    {line}")
+        return
+    print(f"{name:<20} {result.status}{': ' + detail if detail else ''}")
+    if result.status == "failed" and gist_git.is_auth_failure(128, detail):
+        print(
+            "    run `gh auth login` (or `gh auth setup-git`) yourself, then pull again"
+        )
+
+
+def _print_global_section(*, check: bool) -> list[str]:
+    """Print the `~/.repld/gists` portion of `repld gist list`, with git state, and return the names."""
+    from . import gists as _gists
+
+    entries = [
+        p
+        for p in _gists.dir_gists(paths.global_gists_dir())
+        if _gists.is_public_gist_file(p)
+    ]
+    if not entries:
+        return []
+    print("global (~/.repld/gists):")
+    for p in entries:
+        name = _gists.gist_name(p)
+        print(
+            f"  {name:<20} {_gists.signature_for_path(p)}{_state_suffix(p, check=check)}"
+        )
+    return [_gists.gist_name(p) for p in entries]
+
+
+def _state_suffix(entry: Path, *, check: bool) -> str:
+    """The `  [origin branch, 2 dirty, 1 ahead]` tail for a git-backed package gist, else an empty string."""
+    if entry.name != "__init__.py":
+        return ""
+    fetched = (
+        gist_git.fetch_state(entry.parent)
+        if check and (entry.parent / ".git").exists()
+        else True
+    )
+    state = gist_git.repo_state(entry.parent)
+    if state is None:
+        return ""
+    return f"  [{gist_git.format_state(state)}{'' if fetched else '; fetch failed'}]"
+
+
+def _print_local_section(gists_dir: Path, *, check: bool = False) -> list[str]:
     """Print the local-gists portion of `repld gist list` and return their names."""
     from . import gists as _gists
     from . import peer_stub
@@ -840,7 +1078,7 @@ def _print_local_section(gists_dir: Path) -> list[str]:
         sig = _gists.signature_for_path(gist_path)
         lost = _gists.shadowed_copies(name, gist_path, [paths.global_gists_dir()])
         mark = f"  (shadows {', '.join(map(str, lost))})" if lost else ""
-        print(f"  {name:<20} {sig}{mark}")
+        print(f"  {name:<20} {sig}{mark}{_state_suffix(gist_path, check=check)}")
     return local
 
 
@@ -920,14 +1158,43 @@ _GIST_COMMANDS = {
             "--check reports stubs that have drifted from their peer; exit 1 if any."
         ),
     ),
-    "add": (_gist_add, "add <name>", "link a gist registered in another project", ""),
+    "add": (
+        _gist_add,
+        "add <name|owner/repo|url>",
+        "link a gist from another project, or clone a git source",
+        (
+            "A bare <name> links a gist registered in another project (no copy).\n"
+            "owner/repo or a git URL clones it into ~/.repld/gists after showing\n"
+            "its source, deps and lint result and asking; the checkout is yours to\n"
+            "edit, commit and push. Tries git, then gh if git is refused; with no\n"
+            "terminal it needs --yes and never prompts.\n"
+            "flags (git sources): --local (clone into ./gists), --name NAME, --yes"
+        ),
+    ),
+    "pull": (
+        _gist_pull,
+        "pull [name]",
+        "fast-forward git-backed gists from their upstream",
+        (
+            "Skips a gist with uncommitted changes, a detached HEAD, no upstream\n"
+            "or a diverged branch, and says why; only a clean fast-forward moves files."
+        ),
+    ),
     "rm": (
         _gist_rm,
         "rm <name> | --stale",
         "unlink a gist (or all dead links/registry entries)",
         "",
     ),
-    "list": (_gist_list, "list", "show local + linked + linkable gists", ""),
+    "list": (
+        _gist_list,
+        "list [--check]",
+        "show local, global, linked and linkable gists",
+        (
+            "A git-backed gist shows its origin, branch and what is dirty, ahead or behind.\n"
+            "--check fetches first, so ahead/behind reflect the remote (needs the network)."
+        ),
+    ),
     "lint": (
         _gist_lint,
         "lint [--local] [name...]",

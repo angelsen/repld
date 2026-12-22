@@ -203,6 +203,21 @@ repld gist rm --stale   # clean up broken links and dead registry entries
 
 The `.links` manifest records absolute paths and is meant to be committed — stale entries are skipped at load rather than rewritten. Local gists always shadow linked ones of the same name.
 
+## Sharing a gist through git
+
+A gist you want to share is a git repo with the package at its root (`__init__.py`, an optional `SKILL.md`), named `gist-NAME`. Anyone with access adds it by name:
+
+```bash
+repld gist add owner/gist-weather          # clones into ~/.repld/gists/weather
+repld gist add owner/gist-weather --local  # ...or into ./gists
+repld gist list [--check]                  # origin, branch, dirty / ahead / behind per gist
+repld gist pull [weather]                  # fast-forward from upstream
+```
+
+The clone is a real checkout you own: edit it, commit, push, or fork it with `gh`. `add` prints the source, head commit, the dependencies it would install and the lint result, and asks before keeping it (no terminal means `--yes`, and it never prompts), because the code runs in your kernel with full access once imported. `pull` fast-forwards only: it skips a gist with uncommitted changes to tracked files, a detached HEAD, no upstream or a diverged branch, and says why.
+
+repld never handles a credential. It runs `git`; if git is refused for lack of login and `gh` is logged in, it retries through `gh` (an `owner/repo` with `gh` logged in goes through `gh` first, which uses your configured protocol). Otherwise it prints the commands to run yourself: `gh auth login`, or `gh auth setup-git` to let git use that login over https. A gist in `~/.repld/gists` is shared by every project; a project's own `./gists/NAME` shadows it.
+
 ## Starting from someone else's gist
 
 `fetch` is `new`'s sibling, not `add`'s: it **copies** the `.py` files out of a GitHub gist into `./gists` (or `~/.repld/gists` with `--global`), stamping a `# source:` header.

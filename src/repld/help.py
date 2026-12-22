@@ -1926,8 +1926,10 @@ Commands:
                            --skill: that plus a SKILL.md)
   repld gist fetch URL     Download a GitHub gist into ./gists (--global)
   repld gist add NAME      Link a gist registered in another project
+  repld gist add owner/repo  Clone a git gist into ~/.repld/gists (--local: ./gists)
+  repld gist pull [NAME]   Fast-forward git-backed gists from their upstream
   repld gist rm NAME       Unlink a gist (--stale drops dead links + registry entries)
-  repld gist list          Show local + linked gists
+  repld gist list          Show local, global + linked gists (git state; --check fetches)
   repld gist lint [NAME]   Check gist(s) for common authoring gaps
   repld gist stub PEER GIST  Typed shims that call another project's kernel
   repld browser ARGS...    Re-exec with browser deps (duckdb/websockets/pillow)
@@ -2372,6 +2374,25 @@ Getting a gist you didn't write:
   `new`, not of `add`: `rm` unlinks, so delete a fetched file directly.
   Declared deps are reported but not installed — read the code first; the
   next kernel boot prompts for them wherever there is a terminal.
+
+Sharing a gist through git:
+  A gist you share is a git repo with the package at its root (__init__.py,
+  an optional SKILL.md), named gist-NAME; clone it, edit it, push it like any repo.
+  repld gist add owner/repo   clone into ~/.repld/gists/NAME (also a git URL, a
+                              gist.github.com URL with --name; --local: ./gists)
+  repld gist pull [NAME]      fast-forward each git-backed gist from its upstream
+  repld gist list [--check]   each shows origin, branch and what is dirty, ahead
+                              or behind; --check fetches first
+  `add` shows the source, head, the deps it would install and lint result and asks before it
+  keeps the clone; with no terminal it needs --yes and never prompts. Import it
+  only after reading it: it runs in your kernel with full access.
+  Authentication is yours, never repld's: it runs git, and if git is refused
+  and gh is logged in, gh (an owner/repo with gh logged in goes through gh,
+  which picks your protocol). Logged out, it prints `gh auth login` and
+  `gh auth setup-git` for you to run. `pull` skips a gist with uncommitted
+  changes to tracked files, a detached HEAD, no upstream or a diverged branch, and says why.
+  A user-scope gist is shared by every project; a project's own ./gists copy
+  shadows it.
 
 Cross-project links:
   repld gist list             local + linked gists in this project

@@ -10,12 +10,13 @@ import subprocess
 import sys
 import tempfile
 import types
+import unittest.mock
 from collections.abc import Iterator
 from pathlib import Path
 
 from harness import Bridge, Kernel, assert_eq, assert_true, content_text
 
-from repld import gist_cmd, gist_deps, gist_lint, gists
+from repld import gist_cmd, gist_deps, gist_git, gist_lint, gists
 from repld import gist_links as g
 
 
@@ -29,6 +30,8 @@ def phase_12_gist_links(kernel: Kernel) -> None:
     _is_importable_fallback()
     _deps_dir_on_path()
     _fetch_checks()
+    _git_gist_checks()
+    _git_clone_ladder()
     _exec_skips_bind()
     _path_deps()
     _lint_deps_rule()
@@ -1077,6 +1080,338 @@ def _fetch_checks() -> None:
         Path.home = orig_home
         os.chdir(cwd)
         shutil.rmtree(root, ignore_errors=True)
+
+
+def _git(cwd: Path, *args: str) -> str:
+    """Run git in *cwd* for a fixture and fail on a non-zero exit. -> stdout"""
+    r = subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "-C",
+            str(cwd),
+            *args,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return r.stdout.strip()
+
+
+def _make_remote(root: Path, name: str, files: dict[str, str]) -> Path:
+    """A bare repo `<root>/<name>.git` whose one commit holds *files*."""
+    work = root / f"{name}-work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    for rel, body in files.items():
+        (work / rel).write_text(body)
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "first")
+    bare = root / f"{name}.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
+    return bare
+
+
+def _state(path: Path) -> gist_git.RepoState:
+    """The git state of a checkout the test knows exists."""
+    state = gist_git.repo_state(path)
+    assert state is not None, f"{path} is not a git checkout"
+    return state
+
+
+def _captured(fn, argv: list[str]) -> tuple[int, str]:
+    """Run a gist subcommand and return (exit code, what it printed)."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = fn(argv)
+    return code, buf.getvalue()
+
+
+def _git_gist_checks() -> None:
+    """`gist add` of a git source, the state `gist list` shows and `gist pull`, against local bare repos."""
+    with _scratch("repld-gitgist-") as root:
+        proj, home = root / "proj", root / "home"
+        proj.mkdir()
+        home.mkdir()
+        remote = _make_remote(
+            root, "probe_git", {"__init__.py": '"""A probe -> dict."""\nX = 1\n'}
+        )
+        plain = _make_remote(root, "plain", {"README.md": "no gist here\n"})
+        leftovers = lambda: set(Path(tempfile.gettempdir()).glob("repld-gist-*"))
+        before = leftovers()
+        orig_home, cwd = Path.home, os.getcwd()
+        try:
+            Path.home = staticmethod(lambda: home)
+            os.chdir(proj)
+            add = lambda *a: _quiet(gist_cmd._gist_add, list(a))
+            checkout = home / ".repld" / "gists" / "probe_git"
+
+            assert_eq(add(str(remote)), 2, "no terminal and no --yes refuses")
+            assert_eq(
+                add(str(remote), "--yes", "--name", "a", "--name", "b"),
+                2,
+                "a repeated --name is refused",
+            )
+            assert_eq(
+                add(str(remote), "--name", "--yes"),
+                2,
+                "--name takes the next word as its value, flag or not",
+            )
+            assert_true(not checkout.exists(), "a refused add clones nothing")
+            assert_eq(add(str(remote), "--yes"), 0, "add clones into ~/.repld/gists")
+            assert_true(
+                (checkout / "__init__.py").is_file() and (checkout / ".git").exists(),
+                "a real checkout landed",
+            )
+            assert_eq(add(str(remote), "--yes"), 1, "a second add refuses")
+            assert_eq(
+                add(str(remote), "--yes", "--local"),
+                1,
+                "--local refuses a name present globally",
+            )
+            assert_eq(
+                add(str(remote), "--yes", "--local", "--name", "probe_local"),
+                0,
+                "--local clones into ./gists",
+            )
+            assert_true(
+                (proj / "gists" / "probe_local" / "__init__.py").is_file(),
+                "the local checkout landed",
+            )
+            assert_eq(
+                add(str(plain), "--yes", "--name", "plain_one"),
+                1,
+                "a repo with no __init__.py or SKILL.md is refused",
+            )
+            assert_true(
+                not (home / ".repld" / "gists" / "plain_one").exists(),
+                "a refused repo is not kept",
+            )
+            assert_eq(
+                add("probe_x", "--yes"),
+                2,
+                "git-only flags on a registry name are an error",
+            )
+            assert_eq(leftovers(), before, "no scratch clone is left behind")
+            with (
+                unittest.mock.patch("builtins.input", side_effect=EOFError),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                assert_true(
+                    gist_cmd._ask_yes("Add it? ") is False,
+                    "a closed stdin at the prompt reads as no",
+                )
+            with unittest.mock.patch("builtins.input", return_value="Y"):
+                assert_true(gist_cmd._ask_yes("Add it? ") is True, "y is yes, any case")
+            print(
+                "  ✓ gist add: clones, refuses collisions and non-gists, leaves no scratch"
+            )
+
+            state = _state(checkout)
+            assert_eq(
+                (state.branch, state.dirty, state.ahead, state.behind),
+                ("main", 0, 0, 0),
+                "a fresh clone is clean and level",
+            )
+            (checkout / "__pycache__").mkdir()
+            (checkout / "__pycache__" / "x.pyc").write_bytes(b"")
+            assert_eq(
+                _state(checkout).dirty,
+                0,
+                "an untracked __pycache__ is not uncommitted work",
+            )
+            fresh = root / "fresh"
+            fresh.mkdir()
+            _git(fresh, "init", "-q", "-b", "main")
+            assert_eq(
+                (_state(fresh).branch, _state(fresh).behind),
+                ("main", None),
+                "a repo with no commits still has its branch",
+            )
+            assert_true(
+                gist_git.repo_state(proj) is None, "a plain directory has no state"
+            )
+            body = (checkout / "__init__.py").read_text()
+            (checkout / "__init__.py").write_text(body + "Y = 2\n")
+            assert_eq(_state(checkout).dirty, 1, "an edit reads as dirty")
+            code, out = _captured(gist_cmd._gist_list, [])
+            assert_true(
+                code == 0 and "global (~/.repld/gists):" in out,
+                "list shows the global section",
+            )
+            assert_true(
+                "1 dirty"
+                in next(l for l in out.splitlines() if l.split()[:1] == ["probe_git"]),
+                "list shows the dirty count on the gist",
+            )
+            code, out = _captured(gist_cmd._gist_pull, ["probe_git"])
+            assert_true(
+                code == 0 and "skipped: 1 uncommitted" in out,
+                f"pull skips a dirty tree ({out!r})",
+            )
+            _git(checkout, "checkout", "-q", "--", "__init__.py")
+
+            other = root / "other"
+            subprocess.run(["git", "clone", "-q", str(remote), str(other)], check=True)
+            (other / "__init__.py").write_text(body + "Z = 3\n")
+            _git(other, "commit", "-q", "-am", "second")
+            _git(other, "push", "-q", "origin", "main")
+            assert_true(gist_git.fetch_state(checkout), "fetch reaches the remote")
+            assert_eq(
+                _state(checkout).behind,
+                1,
+                "a fetched upstream commit reads as behind",
+            )
+            code, out = _captured(gist_cmd._gist_pull, [])
+            assert_true(
+                code == 0 and "updated" in out and "second" in out,
+                f"pull fast-forwards and names the commit ({out!r})",
+            )
+            assert_true(
+                "Z = 3" in (checkout / "__init__.py").read_text(), "the files moved"
+            )
+            _, out = _captured(gist_cmd._gist_pull, ["probe_git"])
+            assert_true("current" in out, "a second pull has nothing to do")
+
+            (checkout / "local.py").write_text("L = 1\n")
+            _git(checkout, "add", "-A")
+            _git(checkout, "commit", "-q", "-m", "local")
+            _git(other, "pull", "-q", "origin", "main")
+            (other / "other.py").write_text("O = 1\n")
+            _git(other, "add", "-A")
+            _git(other, "commit", "-q", "-m", "remote")
+            _git(other, "push", "-q", "origin", "main")
+            code, out = _captured(gist_cmd._gist_pull, ["probe_git"])
+            assert_true(
+                code == 0 and "diverged (1 ahead, 1 behind)" in out,
+                f"pull skips a diverged branch ({out!r})",
+            )
+
+            _git(checkout, "checkout", "-q", "--detach")
+            _, out = _captured(gist_cmd._gist_pull, ["probe_git"])
+            assert_true("detached HEAD" in out, "pull skips a detached HEAD")
+            _git(checkout, "checkout", "-q", "main")
+
+            assert_eq(
+                _quiet(gist_cmd._gist_pull, ["nosuch"]),
+                1,
+                "an unknown name is an error",
+            )
+            _git(checkout, "remote", "set-url", "origin", str(root / "gone.git"))
+            code, out = _captured(gist_cmd._gist_pull, ["probe_git"])
+            assert_true(
+                code == 1 and "failed" in out,
+                f"an unreachable origin fails the pull ({out!r})",
+            )
+            print(
+                "  ✓ gist list/pull: dirty, behind, fast-forward, diverged, detached, failed"
+            )
+        finally:
+            Path.home = orig_home
+            os.chdir(cwd)
+
+
+def _git_clone_ladder() -> None:
+    """`gist_git.clone`: git first, gh only on an auth refusal, the fix text otherwise (fake git and gh on PATH)."""
+    real_git = shutil.which("git")
+    with _scratch("repld-ladder-") as root:
+        bin_dir, log = root / "bin", root / "calls.log"
+        bin_dir.mkdir()
+        (bin_dir / "git").write_text(
+            f'#!/bin/sh\necho "git $*" >> "{log}"\n'
+            'if [ "$1" = clone ]; then\n'
+            f'  echo "prompt=$GIT_TERMINAL_PROMPT" >> "{log}"\n'
+            '  case "$SHIM_GIT" in\n'
+            "    auth) echo \"fatal: could not read Username for 'https://github.com': terminal prompts disabled\" >&2; exit 128;;\n"
+            "    missing) echo \"fatal: repository 'https://github.com/a/b.git/' not found\" >&2; exit 128;;\n"
+            "  esac\nfi\n"
+            f'exec "{real_git}" "$@"\n'
+        )
+        (bin_dir / "gh").write_text(
+            f'#!/bin/sh\necho "gh $*" >> "{log}"\n'
+            'if [ "$1" = auth ]; then exit "${SHIM_GH_AUTH:-0}"; fi\n'
+            'if [ "$1" = repo ]; then mkdir -p "$4"; echo \'"""x"""\' > "$4/__init__.py"; exit 0; fi\n'
+            "exit 1\n"
+        )
+        for exe in bin_dir.iterdir():
+            exe.chmod(0o755)
+        saved = {k: os.environ.get(k) for k in ("PATH", "SHIM_GIT", "SHIM_GH_AUTH")}
+        count = 0
+
+        def run(
+            ref: str, git_mode: str, gh_auth: str
+        ) -> tuple[gist_git.CloneResult, str, Path]:
+            nonlocal count
+            count += 1
+            log.write_text("")
+            os.environ.update(
+                PATH=f"{bin_dir}{os.pathsep}{saved['PATH']}",
+                SHIM_GIT=git_mode,
+                SHIM_GH_AUTH=gh_auth,
+            )
+            gist_git._gh_ready.cache_clear()
+            dest = root / f"dest{count}"
+            result = gist_git.clone(gist_git.parse_source(ref), dest, interactive=False)
+            return result, log.read_text(), dest
+
+        try:
+            url = "https://github.com/angelsen/gist-gapi.git"
+            r, calls, dest = run(url, "auth", "0")
+            assert_true(
+                r.ok and r.via == "gh" and (dest / "__init__.py").is_file(),
+                "an auth refusal retries through gh",
+            )
+            assert_true(
+                "prompt=0" in calls and "gh repo clone angelsen/gist-gapi" in calls,
+                "git ran with prompts off, then gh",
+            )
+            r, calls, _ = run(url, "auth", "1")
+            assert_true(
+                not r.ok
+                and "gh auth login" in r.message
+                and "gh auth setup-git" in r.message,
+                "gh logged out: the fix is named",
+            )
+            assert_true(
+                "no access" in r.message and "gh repo clone" not in calls,
+                "...and gh is not tried",
+            )
+            r, calls, _ = run(url, "missing", "0")
+            assert_true(
+                not r.ok and "not found" in r.message and "gh repo clone" not in calls,
+                "a missing repo is not retried through gh",
+            )
+            r, calls, _ = run("angelsen/gist-gapi", "auth", "0")
+            assert_true(
+                r.ok and r.via == "gh" and "git clone" not in calls,
+                "a shorthand with gh logged in goes through gh first",
+            )
+            r, calls, _ = run("angelsen/gist-gapi", "auth", "1")
+            assert_true(
+                not r.ok and "git clone" in calls and "gh repo clone" not in calls,
+                "a shorthand with gh logged out falls to git",
+            )
+            r, calls, _ = run("https://gitlab.com/x/y.git", "auth", "0")
+            assert_true(
+                not r.ok and "gh repo clone" not in calls,
+                "gh is only for GitHub sources",
+            )
+            print(
+                "  ✓ gist clone ladder: git, gh on refusal, fix text, no gh for a missing repo or another host"
+            )
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            gist_git._gh_ready.cache_clear()
 
 
 def _add_link_repld_import_warning_check() -> None:
