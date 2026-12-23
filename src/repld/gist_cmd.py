@@ -804,11 +804,28 @@ def _gist_rm(argv: list[str]) -> int:
         if gist_links.remove_link(name, gists_dir):
             print(f"unlinked: {name}")
             return 0
-        print(f"error: '{name}' is not linked")
+        print(f"error: {_explain_not_linked(name)}")
         return 1
     except ValueError as e:
         print(f"error: {e}")
         return 1
+
+
+def _explain_not_linked(name: str) -> str:
+    """Why `rm` has nothing to unlink for *name*: a gist that lives here is named with its path, since `rm` never deletes one."""
+    from . import gists
+
+    for d in paths.gist_dirs():
+        entry = gists.gist_in_dir(d, name)
+        if entry is None:
+            continue
+        home = entry.parent if entry.name == "__init__.py" else entry
+        kind = "a git checkout" if (home / ".git").exists() else "a gist"
+        return (
+            f"'{name}' is not a link but {kind} at {home}. `rm` only unlinks: "
+            "delete it yourself to remove it"
+        )
+    return f"'{name}' is not linked"
 
 
 def _gist_lint(argv: list[str]) -> int:
@@ -957,13 +974,8 @@ def _gist_list(argv: list[str]) -> int:
     # Linkable: registered in other projects, not already here. Makes the valid
     # `gist add <name>` targets discoverable from the terminal (the _registry
     # MCP resource is agent-only).
-    linkable = _linkable_by_project(set(local) | set(links))
-    if linkable:
-        print("linkable (other projects; repld gist add <name>):")
-        for project in sorted(linkable):
-            print(f"  {project}")
-            for name, desc in sorted(linkable[project]):
-                print(f"    {name:<20} {desc[:60]}")
+    linkable = _linkable_by_project(set(local) | set(shared) | set(links))
+    _print_linkable_section(linkable)
 
     if not local and not shared and not links and not linkable:
         print("no gists in ./gists or ~/.repld/gists")
@@ -1034,13 +1046,24 @@ def _print_global_section(*, check: bool) -> list[str]:
     ]
     if not entries:
         return []
+    names = [_gists.gist_name(p) for p in entries]
+    width = _name_width(names)
     print("global (~/.repld/gists):")
-    for p in entries:
-        name = _gists.gist_name(p)
-        print(
-            f"  {name:<20} {_gists.signature_for_path(p)}{_state_suffix(p, check=check)}"
-        )
-    return [_gists.gist_name(p) for p in entries]
+    for name, p in zip(names, entries, strict=True):
+        print(f"  {name:<{width}} {_describe(p)}{_state_suffix(p, check=check)}")
+    return names
+
+
+def _name_width(names: list[str]) -> int:
+    """The name column's width for one section: the longest name, 20 at least."""
+    return max(20, *map(len, names))
+
+
+def _describe(entry: Path) -> str:
+    """What a list row says of the gist at *entry*: its docstring summary, else its first class's signature."""
+    from . import gists as _gists
+
+    return _gists._extract_doc(entry) or _gists.signature_for_path(entry)
 
 
 def _state_suffix(entry: Path, *, check: bool) -> str:
@@ -1067,18 +1090,19 @@ def _print_local_section(gists_dir: Path, *, check: bool = False) -> list[str]:
     local = [_gists.gist_name(p) for p in entries]
     if not local:
         return local
+    width = _name_width(local)
     print("local (./gists):")
     for name, gist_path in zip(local, entries, strict=True):
         stub = peer_stub.read_stub(gist_path)
         if stub is not None:
             peer_name = peer_stub.peer_label(stub["peer"])
             fns = ", ".join(stub["functions"])
-            print(f"  {name:<20} stub -> {peer_name} ({stub['gist']}): {fns}")
+            print(f"  {name:<{width}} stub -> {peer_name} ({stub['gist']}): {fns}")
             continue
-        sig = _gists.signature_for_path(gist_path)
         lost = _gists.shadowed_copies(name, gist_path, [paths.global_gists_dir()])
         mark = f"  (shadows {', '.join(map(str, lost))})" if lost else ""
-        print(f"  {name:<20} {sig}{mark}{_state_suffix(gist_path, check=check)}")
+        state = _state_suffix(gist_path, check=check)
+        print(f"  {name:<{width}} {_describe(gist_path)}{mark}{state}")
     return local
 
 
@@ -1086,18 +1110,31 @@ def _print_linked_section(links: dict[str, str]) -> None:
     """Print the linked-gists portion of `repld gist list`, flagging stale entries."""
     if not links:
         return
+    width = _name_width(list(links))
     print("linked:")
     stale = 0
     for name in sorted(links):
         path = Path(links[name])
         if path.is_file():
-            print(f"  {name:<20} {path}")
+            print(f"  {name:<{width}} {path}")
         else:
             stale += 1
-            print(f"  {name:<20} {path}  (stale)")
+            print(f"  {name:<{width}} {path}  (stale)")
     if stale:
         print()
         print(f"{stale} stale link(s); run repld gist rm --stale to drop")
+
+
+def _print_linkable_section(linkable: dict[str, list[tuple[str, str]]]) -> None:
+    """Print the gists other projects registered, by project, as the valid `gist add <name>` targets."""
+    if not linkable:
+        return
+    width = _name_width([name for rows in linkable.values() for name, _ in rows])
+    print("linkable (other projects; repld gist add <name>):")
+    for project in sorted(linkable):
+        print(f"  {project}")
+        for name, desc in sorted(linkable[project]):
+            print(f"    {name:<{width}} {desc}")
 
 
 def _linkable_by_project(here: set[str]) -> dict[str, list[tuple[str, str]]]:

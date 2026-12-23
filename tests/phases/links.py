@@ -1240,10 +1240,44 @@ def _git_gist_checks() -> None:
             body = (checkout / "__init__.py").read_text()
             (checkout / "__init__.py").write_text(body + "Y = 2\n")
             assert_eq(_state(checkout).dirty, 1, "an edit reads as dirty")
-            code, out = _captured(gist_cmd._gist_list, [])
+            far = root / "far" / "gists" / "faraway.py"
+            far.parent.mkdir(parents=True)
+            far.write_text('"""Far away."""\n')
+            row = lambda path: {
+                "path": str(path),
+                "description": "Registered elsewhere.",
+                "project": str(root / "far"),
+            }
+            with _registry({"probe_git": row(far), "faraway": row(far)}):
+                code, out = _captured(gist_cmd._gist_list, [])
+                miss = _captured(gist_cmd._gist_add, ["farawy"])
+            assert_true(
+                miss[0] == 1 and "did you mean faraway?" in miss[1],
+                f"add of an unregistered name suggests the close one ({miss[1]!r})",
+            )
+            gone = _captured(gist_cmd._gist_rm, ["probe_git"])
+            assert_true(
+                gone[0] == 1 and f"a git checkout at {checkout}" in gone[1],
+                f"rm of a cloned gist says where it is ({gone[1]!r})",
+            )
+            assert_true(
+                checkout.exists()
+                and "is not linked" in _captured(gist_cmd._gist_rm, ["nosuch"])[1],
+                "rm deletes no checkout, and an unknown name is just not linked",
+            )
             assert_true(
                 code == 0 and "global (~/.repld/gists):" in out,
                 "list shows the global section",
+            )
+            assert_true(
+                "A probe -> dict."
+                in next(l for l in out.splitlines() if l.split()[:1] == ["probe_git"]),
+                "a gist with no class is listed by its docstring summary",
+            )
+            linkable = out.split("linkable (", 1)[1]
+            assert_true(
+                "faraway" in linkable and "probe_git" not in linkable,
+                f"a name installed globally is not offered as linkable ({linkable!r})",
             )
             assert_true(
                 "1 dirty"

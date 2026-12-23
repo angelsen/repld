@@ -15,6 +15,7 @@ which keeps the cycle safe and preserves test monkeypatching of
 from __future__ import annotations
 
 import ast
+import difflib
 import json
 import sys
 from pathlib import Path
@@ -162,15 +163,17 @@ def link_targets(name: str) -> list[tuple[str, Path]]:
     """Resolve `name` via the registry plus transitive same-dir sibling imports.
 
     Returns `[(name, path), ...]`, the full set that must be linked for `name`
-    to import. Raises `LookupError` (listing known projects) if `name` is not
-    registered.
+    to import. Raises `LookupError` (naming the closest registered names) if
+    `name` is not registered.
     """
     reg = gists.registry()
     if name not in reg:
-        projects = sorted({v.get("project", "?") for v in reg.values()})
+        close = difflib.get_close_matches(name, reg, cutoff=0.75)
         raise LookupError(
-            f"gist '{name}' is not registered. Known projects:\n  "
-            + "\n  ".join(projects)
+            f"no project has registered a gist '{name}'"
+            + (f" (did you mean {', '.join(close)}?)" if close else "")
+            + ". `repld gist list` shows what can be linked; a git source is"
+            " owner/repo or a URL."
         )
     resolved: dict[str, Path] = {}
     queue = [name]

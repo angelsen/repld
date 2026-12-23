@@ -221,7 +221,7 @@ def registry_summary() -> str:
     linked) is marked ``(already here)`` rather than left to read as another
     candidate for ``repld gist add``. `_iter_gist_files` is the same
     local-or-linked check `gist_cmd`'s ``linkable`` section filters by
-    (`gist_cmd.py`'s ``here = set(local) | set(links)``); this resource uses
+    (`gist_cmd._gist_list`'s local, global and linked names); this resource uses
     it so the collision is surfaced before `add`'s own refusal, not after.
     """
     reg = registry()
