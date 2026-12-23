@@ -9,6 +9,7 @@ peer forwarding shims; `add`/`rm`/`list` manage cross-project links (see
 import shutil
 import sys
 import tempfile
+import textwrap
 from pathlib import Path
 
 from . import cli_args, gist_git, paths
@@ -946,7 +947,11 @@ def _gist_list(argv: list[str]) -> int:
         print(usage)
         return 0
     bad = cli_args.check_args(
-        "repld gist list", argv, usage, flags=("--check",), positionals=0
+        "repld gist list",
+        argv,
+        usage,
+        flags=("--check", "--linkable"),
+        positionals=0,
     )
     if bad is not None:
         return bad
@@ -975,7 +980,10 @@ def _gist_list(argv: list[str]) -> int:
     # `gist add <name>` targets discoverable from the terminal (the _registry
     # MCP resource is agent-only).
     linkable = _linkable_by_project(set(local) | set(shared) | set(links))
-    _print_linkable_section(linkable)
+    if "--linkable" in argv:
+        _print_linkable_described(linkable)
+    else:
+        _print_linkable_names(linkable)
 
     if not local and not shared and not links and not linkable:
         print("no gists in ./gists or ~/.repld/gists")
@@ -1125,8 +1133,29 @@ def _print_linked_section(links: dict[str, str]) -> None:
         print(f"{stale} stale link(s); run repld gist rm --stale to drop")
 
 
-def _print_linkable_section(linkable: dict[str, list[tuple[str, str]]]) -> None:
-    """Print the gists other projects registered, by project, as the valid `gist add <name>` targets."""
+def _print_linkable_names(linkable: dict[str, list[tuple[str, str]]]) -> None:
+    """Print the valid `gist add <name>` targets as one wrapped line of names per project, so the section stays short however many projects exist."""
+    if not linkable:
+        return
+    count = sum(map(len, linkable.values()))
+    print(f"linkable ({count}; repld gist add <name>, --linkable for detail):")
+    columns = shutil.get_terminal_size().columns
+    for project in sorted(linkable):
+        names = ", ".join(sorted(name for name, _ in linkable[project]))
+        print(
+            textwrap.fill(
+                f"{project}: {names}",
+                columns,
+                initial_indent="  ",
+                subsequent_indent="      ",
+                break_long_words=False,
+                break_on_hyphens=False,
+            )
+        )
+
+
+def _print_linkable_described(linkable: dict[str, list[tuple[str, str]]]) -> None:
+    """Print the valid `gist add <name>` targets by project, a row with its description for each."""
     if not linkable:
         return
     width = _name_width([name for rows in linkable.values() for name, _ in rows])
@@ -1225,11 +1254,12 @@ _GIST_COMMANDS = {
     ),
     "list": (
         _gist_list,
-        "list [--check]",
+        "list [--check] [--linkable]",
         "show local, global, linked and linkable gists",
         (
             "A git-backed gist shows its origin, branch and what is dirty, ahead or behind.\n"
-            "--check fetches first, so ahead/behind reflect the remote (needs the network)."
+            "--check fetches first, so ahead/behind reflect the remote (needs the network).\n"
+            "Linkable gists are listed by name per project; --linkable describes each."
         ),
     ),
     "lint": (

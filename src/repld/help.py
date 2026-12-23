@@ -1929,7 +1929,8 @@ Commands:
   repld gist add owner/repo  Clone a git gist into ~/.repld/gists (--local: ./gists)
   repld gist pull [NAME]   Fast-forward git-backed gists from their upstream
   repld gist rm NAME       Unlink a gist (--stale drops dead links + registry entries)
-  repld gist list          Show local, global + linked gists (git state; --check fetches)
+  repld gist list          Show local, global, linked + linkable gists (--check fetches git
+                           state, --linkable describes what other projects offer)
   repld gist lint [NAME]   Check gist(s) for common authoring gaps
   repld gist stub PEER GIST  Typed shims that call another project's kernel
   repld browser ARGS...    Re-exec with browser deps (duckdb/websockets/pillow)
@@ -2395,7 +2396,8 @@ Sharing a gist through git:
   shadows it.
 
 Cross-project links:
-  repld gist list             local + linked gists in this project
+  repld gist list             local + linked gists in this project, and the names
+                              other projects offer (--linkable describes them)
   repld gist add <name>       link a gist registered in another project
   repld gist rm <name>        unlink (--stale drops dead links + registry entries)
   Every import is recorded in a central registry; `add` resolves a name to its

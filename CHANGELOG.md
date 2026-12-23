@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `repld gist list` prints the linkable section as one line of names per project; `repld gist list --linkable` shows the described rows it printed before. With many projects registered the section ran to hundreds of lines.
 - `repld gist list` describes each gist by its docstring summary, as the linkable section already did, and falls back to the first class's signature only when there is none. A package gist no longer reads as whichever class came first, and a gist of plain functions no longer has an empty row.
 
 ### Fixed

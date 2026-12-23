@@ -196,7 +196,7 @@ Gists are tracked in a central registry (`~/.config/repld/gist-registry.json`). 
 
 ```bash
 repld gist add weather  # resolves from registry, writes ./gists/.links
-repld gist list         # shows local + linked + linkable
+repld gist list         # shows local + linked + linkable names (--linkable describes them)
 repld gist rm weather   # unlink
 repld gist rm --stale   # clean up broken links and dead registry entries
 ```

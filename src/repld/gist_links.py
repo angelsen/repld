@@ -172,7 +172,7 @@ def link_targets(name: str) -> list[tuple[str, Path]]:
         raise LookupError(
             f"no project has registered a gist '{name}'"
             + (f" (did you mean {', '.join(close)}?)" if close else "")
-            + ". `repld gist list` shows what can be linked; a git source is"
+            + ". `repld gist list --linkable` describes what can be linked; a git source is"
             " owner/repo or a URL."
         )
     resolved: dict[str, Path] = {}

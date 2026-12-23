@@ -1250,6 +1250,7 @@ def _git_gist_checks() -> None:
             }
             with _registry({"probe_git": row(far), "faraway": row(far)}):
                 code, out = _captured(gist_cmd._gist_list, [])
+                described = _captured(gist_cmd._gist_list, ["--linkable"])[1]
                 miss = _captured(gist_cmd._gist_add, ["farawy"])
             assert_true(
                 miss[0] == 1 and "did you mean faraway?" in miss[1],
@@ -1278,6 +1279,11 @@ def _git_gist_checks() -> None:
             assert_true(
                 "faraway" in linkable and "probe_git" not in linkable,
                 f"a name installed globally is not offered as linkable ({linkable!r})",
+            )
+            assert_true(
+                "Registered elsewhere." not in linkable
+                and "Registered elsewhere." in described.split("linkable (", 1)[1],
+                f"linkable is names per project, described under --linkable ({linkable!r})",
             )
             assert_true(
                 "1 dirty"
