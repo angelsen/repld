@@ -17,6 +17,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `repld gist rm NAME` on a gist that is not a link (a clone from `gist add owner/repo`, or any gist in `./gists` or `~/.repld/gists`) says what it is and where, and that `rm` only unlinks; it said only "not linked".
 - `repld gist add NAME` for a name no project has registered suggests the closest registered names instead of printing every known project path.
+- `repld gist lint NAME` exits 1, not 2, for a name that does not resolve (unknown, or outside `./gists` under `--local`), like the other verbs' not-found; 2 stays a usage error.
 - `repld gist list` offered gists already in `~/.repld/gists` as linkable, though `repld gist add` refuses them.
 - `repld gist list` cut a linkable gist's description at 60 characters mid-word and let a long name push its row out of the column.
 

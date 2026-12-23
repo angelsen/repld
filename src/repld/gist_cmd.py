@@ -855,7 +855,7 @@ def _gist_lint(argv: list[str]) -> int:
     if argv:
         targets = _resolve_lint_names(argv, local_only, gists_dir)
         if targets is None:
-            return 2
+            return 1
     else:
         targets = _build_lint_scope(local_only, gists_dir)
         if not targets:

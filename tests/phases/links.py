@@ -947,9 +947,18 @@ def _lint_scope() -> None:
             rc_local = gist_cmd._gist_lint(["--local"])
             rc_all = gist_cmd._gist_lint([])
             rc_reject = gist_cmd._gist_lint(["--local", "bad"])
+            rc_unknown = gist_cmd._gist_lint(["nosuch_gist_xyz"])
         assert_eq(rc_local, 0, f"--local passes on a clean ./gists\n{buf.getvalue()}")
         assert_eq(rc_all, 1, "default run still fails on the dirty global gist")
-        assert_eq(rc_reject, 2, "--local rejects a name resolving outside ./gists")
+        refused = buf.getvalue()
+        assert_true(
+            rc_reject == 1 and "'bad' is not a local gist" in refused,
+            f"--local rejects a name resolving outside ./gists\n{refused}",
+        )
+        assert_true(
+            rc_unknown == 1 and "'nosuch_gist_xyz' not found" in refused,
+            f"an unknown name is a not-found, not a usage error\n{refused}",
+        )
         print("  ✓ gist lint --local scopes to ./gists, rejects outside names")
 
         # --- a skill directory with no code is in scope and found by name ---
