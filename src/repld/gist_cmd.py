@@ -46,7 +46,7 @@ _GIST_HOSTS = ("gist.github.com", "gist.githubusercontent.com")
 _SKILL_TEMPLATE = """\
 ---
 description: TODO what {name} does, then "Use when ..." naming the requests it fits.
-# disable-model-invocation: false  # let the model load it too, not only the / menu
+# disable-model-invocation: false  # in ./gists a skill is / menu only unless this is set; in ~/.repld/gists the model loads it unless this is true
 ---
 
 # {name}

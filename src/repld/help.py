@@ -31,6 +31,7 @@ the guide reads standalone; keep it in sync with `_EXEC_MODEL`. The surfaces:
                              `build_docs_skill_body`); it points, never restates
 """
 
+from collections.abc import Collection
 from pathlib import Path
 
 from . import cli_args, core_schemas
@@ -1824,12 +1825,16 @@ def static_instructions() -> str:
     )
 
 
-def build_instructions() -> str:
-    """Compose INSTRUCTIONS dynamically based on kernel state, within `INSTRUCTIONS_BUDGET`.
+def build_instructions(hidden: Collection[str] = ()) -> str:
+    """Compose INSTRUCTIONS from kernel state, within `INSTRUCTIONS_BUDGET`, naming no gist in *hidden*."""
+    return render_instructions(build_instruction_parts(), hidden)
 
-    Everything fixed comes first in priority order; the gist listing is the
-    elastic part and takes what room is left, so no client cut ever lands
-    mid-section.
+
+def build_instruction_parts() -> dict:
+    """What the instructions are composed from, as JSON.
+
+    `kernel.cache` keeps it, so the bridge can compose them for a session with
+    gists hidden (`--user-gists`) while no kernel is up.
     """
     import __main__
 
@@ -1840,32 +1845,45 @@ def build_instructions() -> str:
     if "browser" in __main__.__dict__:
         head.append(_BROWSER_MODEL)
     head.append(_GISTS_MODEL)
+    return {
+        "head": head,
+        "tail": [_PEERS_MODEL, _deps_hint(), _PLAYBOOK, _reference()],
+        "tools": [[t["name"], gist] for gist, t in gists.scan_owned_tools()],
+        "gists": [
+            [name, f"  {gists.import_hint(name)}  {doc[:70]}"]
+            for name, doc in gists.scan()
+        ],
+    }
 
-    tail = [_PEERS_MODEL, _deps_hint(), _PLAYBOOK, _reference()]
-    gist_tools = gists.scan_tools()
-    if gist_tools:
-        names = ", ".join(t["name"] for t in gist_tools)
+
+def render_instructions(parts: dict, hidden: Collection[str] = ()) -> str:
+    """The instructions `build_instruction_parts` describes, without the tools and listing lines of the gists in *hidden*.
+
+    Everything fixed comes first in priority order; the gist listing is the
+    elastic part and takes what room is left, so no client cut ever lands
+    mid-section.
+    """
+    head, tail = parts["head"], list(parts["tail"])
+    names = ", ".join(tool for tool, gist in parts["tools"] if gist not in hidden)
+    if names:
         tail.insert(
             0, f"Gist tools: {names}. Call them directly as MCP tools (no exec needed)."
         )
-
     room = INSTRUCTIONS_BUDGET - len("\n\n".join(head + tail)) - 2
-    listing = _gist_listing(gists.scan(), room)
+    shown = [line for name, line in parts["gists"] if name not in hidden]
+    listing = _gist_listing(shown, room)
     return "\n\n".join(head + ([listing] if listing else []) + tail)
 
 
-def _gist_listing(available: list[tuple[str, str]], room: int) -> str | None:
-    """Format as many `available` gists as fit in `room` characters, or None if none do.
+def _gist_listing(available: list[str], room: int) -> str | None:
+    """Fit as many of the gist lines in `available` as `room` characters hold, or None if none do.
 
     A cut listing ends with the line naming where the rest is.
     """
-    from . import gists
-
     more = "  ...and {n} more: repld://gists/_registry, repld://gists/{{name}}"
     lines = ["Available gists:"]
     used = len(lines[0]) + 1
-    for shown, (name, doc) in enumerate(available):
-        line = f"  {gists.import_hint(name)}  {doc[:70]}"
+    for shown, line in enumerate(available):
         last = shown == len(available) - 1
         reserve = 0 if last else len(more.format(n=len(available) - shown - 1)) + 1
         if used + len(line) + 1 + reserve > room:
@@ -2307,9 +2325,13 @@ Skills:
   Its SKILL.md is the frontmatter, then the body of a handwritten
   gists/NAME/SKILL.md if the package has one, then the gist's API. The
   description is that file's, else the docstring summary: say when to use
-  the gist, not only what it is. Served /-menu only
-  (`disable-model-invocation: true`) unless the SKILL.md sets it false, which
-  lets the model load it too; `user-invocable: false` hides it from the menu.
+  the gist, not only what it is. A project's gist is served /-menu only
+  (`disable-model-invocation: true`); one in ~/.repld/gists is served so the
+  model loads it on its own in any project. A SKILL.md sets it either way;
+  `user-invocable: false` hides a skill from the menu. `repld bridge
+  --user-gists none` (or NAME,NAME) in a project's MCP entry keeps the other
+  ~/.repld/gists gists out of that session's skills, instructions and tools;
+  the kernel still imports them.
   A list or mapping frontmatter field is dropped, and `name` is always the
   directory's. Other files in the package dir are served beside it (never
   *.py); a dir with a SKILL.md and no __init__.py is a skill with no code.

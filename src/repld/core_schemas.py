@@ -16,6 +16,7 @@ before the dict goes on the wire (`wire()`).
 
 import json
 import os
+from collections.abc import Collection
 
 # -- Protocol version --------------------------------------------------------
 
@@ -66,6 +67,20 @@ SERVER_CAPABILITIES: dict = {
 
 
 # -- Core tools --------------------------------------------------------------
+
+
+def drop_hidden_tools(
+    tools: list[dict], owners: dict[str, str], hidden: Collection[str]
+) -> list[dict]:
+    """*tools* without the gist tools whose gist (*owners*, tool name to gist) is in *hidden*."""
+    return [t for t in tools if owners.get(t["name"]) not in hidden]
+
+
+def drop_hidden_resources(resources: list[dict], hidden: Collection[str]) -> list[dict]:
+    """*resources* without the `repld://gists/{name}` entry of each gist in *hidden*."""
+    return [
+        r for r in resources if r["uri"].removeprefix("repld://gists/") not in hidden
+    ]
 
 
 def strip_output_schemas(tools: list[dict]) -> list[dict]:

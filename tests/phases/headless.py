@@ -228,6 +228,102 @@ def _skills_served_cold() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _user_gists_flag() -> None:
+    """`--user-gists` keeps the other `~/.repld/gists` gists out of what one
+    session is told (skills, tools, instructions, gist resources), from a live
+    kernel and from `kernel.cache` alike, while the kernel still imports them
+    and a session without the flag is told of all; a user-scope gist's skill
+    is model-invocable by default, a project's is not."""
+    tmp = Path(tempfile.mkdtemp(prefix="repld-usergists-"))
+    home = tmp / "home"
+    ug = home / ".repld" / "gists"
+    ug.mkdir(parents=True)
+    (tmp / "gists").mkdir()
+    (ug / "usr_tool.py").write_text(
+        '"""User tool gist."""\n\n\n'
+        'def _tool_usr_ping(x: int) -> int:\n    """Ping."""\n    return x\n'
+    )
+    (ug / "usr_keep.py").write_text('"""User gist that stays."""\n')
+    (tmp / "gists" / "loc_mod.py").write_text('"""Project gist."""\n')
+    # uv keeps its cache under HOME: without this a redirected HOME is a cold one.
+    cache = subprocess.run(
+        ["uv", "cache", "dir"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    env: dict[str, str | None] = {"HOME": str(home), "UV_CACHE_DIR": cache}
+
+    def told(b: Bridge) -> tuple[dict, list[str], str, list[str]]:
+        skills = {
+            s["frontmatter"]["name"]: s["frontmatter"]["disable-model-invocation"]
+            for s in b.call("skills/list", {}, timeout=10)["result"]["skills"]
+        }
+        tools = b.call("tools/list", {}, timeout=30)["result"]["tools"]
+        text = b.call("server/discover", {}, timeout=30)["result"]["instructions"]
+        res = b.call("resources/list", {}, timeout=30)["result"]["resources"]
+        return skills, [t["name"] for t in tools], text, [r["uri"] for r in res]
+
+    def check_filtered(b: Bridge, when: str) -> None:
+        skills, tools, text, uris = told(b)
+        assert_eq(
+            {n: v for n, v in skills.items() if n != "docs"},
+            {"usr-keep": False, "loc-mod": True},
+            f"{when}: the named user gist is model-invocable, the project's menu-only",
+        )
+        assert_true(
+            "usr_ping" not in tools
+            and "usr_tool" not in text
+            and "usr_keep" in text
+            and "repld://gists/usr_tool" not in uris
+            and "repld://gists/usr_keep" in uris,
+            f"{when}: tools, instructions and resources leave the hidden gist out "
+            f"({tools!r} {uris!r})",
+        )
+
+    flagged = Bridge(tmp, "--user-gists", "usr_keep", env=env)
+    plain = Bridge(tmp, env=env)
+    try:
+        _handshake(flagged)
+        imported = content_text(flagged.exec("import usr_tool; usr_tool.__name__"))
+        assert_true(
+            imported.endswith("'usr_tool'"),
+            f"the kernel still imports a hidden gist ({imported!r})",
+        )
+        check_filtered(flagged, "kernel up")
+        _handshake(plain)
+        skills, tools, text, uris = told(plain)
+        assert_true(
+            skills.get("usr-tool") is False
+            and "usr_ping" in tools
+            and "usr_tool" in text
+            and "repld://gists/usr_tool" in uris,
+            f"a session without the flag is told of every user gist ({tools!r})",
+        )
+        flagged.close()
+        stop_kernel_at(tmp)
+        flagged = Bridge(tmp, "--user-gists", "usr_keep", env=env)
+        check_filtered(flagged, "from the cache")
+        assert_true(not lock_path_for(tmp).exists(), "the cached answers spawned none")
+        bad = subprocess.run(
+            ["uv", "run", "--project", str(REPO), "repld", "bridge", "--user-gists"],
+            capture_output=True,
+            text=True,
+            cwd=str(tmp),
+            check=False,
+        )
+        assert_true(
+            bad.returncode == 2 and "--user-gists needs a value" in bad.stderr,
+            f"a bare --user-gists is a usage error ({bad.stderr!r})",
+        )
+        print(
+            "  ✓ --user-gists: hidden from skills, tools, instructions and resources, "
+            "kernel up or cached; still importable; user-scope skills model-invocable"
+        )
+    finally:
+        flagged.close()
+        plain.close()
+        stop_kernel_at(tmp)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _bridge_served_tools(tmp: Path) -> None:
     """repld_restart is advertised by the kernel but answered by the bridge.
 
@@ -1254,6 +1350,7 @@ def phase_15_headless(_kernel: Kernel) -> None:
     try:
         _autospawn_and_heal()
         _skills_served_cold()
+        _user_gists_flag()
         _bridge_served_tools(tmp)
         _lazy_discovery_from_cache(tmp)
         _cold_jsonrpc_edges(tmp)

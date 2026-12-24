@@ -319,6 +319,19 @@ def dir_gists(d: Path) -> list[Path]:
     return [entries[n] for n in sorted(entries)]
 
 
+def user_scope_gists(dirs: list[Path]) -> set[str]:
+    """Names of the public gists in *dirs* that resolve to `~/.repld/gists`: found there, and shadowed by no earlier dir."""
+    user = paths.global_gists_dir()
+    seen: set[str] = set()
+    found: set[str] = set()
+    for d in dirs:
+        names = {gist_name(p) for p in dir_gists(d)} - seen
+        if d == user:
+            found |= {n for n in names if not n.startswith("_")}
+        seen |= names
+    return found
+
+
 def _iter_gist_files(*, include_private: bool = False):
     """Yield gist entry files: installed dirs first, then linked.
 
@@ -1068,14 +1081,19 @@ def _try_import_gist(p: Path) -> types.ModuleType | None:
 
 
 def scan_tools() -> list[dict]:
-    """Discover ``_tool_*`` functions in gist files and return inferred tool schemas.
+    """The inferred schema of every gist `_tool_*` function, as `scan_owned_tools` finds them."""
+    return [schema for _, schema in scan_owned_tools()]
+
+
+def scan_owned_tools() -> list[tuple[str, dict]]:
+    """Discover ``_tool_*`` functions in gist files; each inferred tool schema with the gist that serves it.
 
     Schemas come from ``inspect.signature`` plus the docstring's summary, so
     the owning gist has to be imported. A gist that fails to import or whose
     signature can't be inspected is skipped with a warning rather than crashing
     the scan (and with it, ``tools/list`` / ``discover``).
     """
-    results: list[dict] = []
+    results: list[tuple[str, dict]] = []
     seen: set[str] = set()
     for p in _iter_gist_files():
         declared = _declared_tools(p)
@@ -1102,7 +1120,7 @@ def scan_tools() -> list[dict]:
                 _warn_once(f"{p}:_tool_{tname}:name", f"repld: {p.name}: {problem}")
                 continue
             seen.add(tname)
-            results.append(schema)
+            results.append((gist_name(p), schema))
     return results
 
 

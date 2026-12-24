@@ -31,6 +31,8 @@ from .core_schemas import (
     RESOURCE_TEMPLATES,
     STATIC_RESOURCES,
     check_arguments,
+    drop_hidden_resources,
+    drop_hidden_tools,
     format_spill_pointer,
     strip_output_schemas,
 )
@@ -865,11 +867,13 @@ class Dispatcher(BrowserDispatchMixin):
         if method == "ping":
             return None if rid is None else _response(rid, {})
         if method == "tools/list":
-            return self._tools_list(rid, ipc.resolve_home(session))
+            return self._tools_list(
+                rid, ipc.resolve_home(session), _parse_hidden(params)
+            )
         if method == "tools/call":
             return self._tools_call(rid, params, session)
         if method == "resources/list":
-            return self._resources_list(rid)
+            return self._resources_list(rid, _parse_hidden(params))
         if method == "resources/templates/list":
             return _response(rid, {"resourceTemplates": RESOURCE_TEMPLATES})
         if method == "resources/read":
@@ -907,7 +911,10 @@ class Dispatcher(BrowserDispatchMixin):
         if method == "discover":
             return _response(
                 rid,
-                {"version": self.server_version, "instructions": _build_instructions()},
+                {
+                    "version": self.server_version,
+                    "instructions": _build_instructions(_parse_hidden(params)),
+                },
             )
         # `peer.py` calls these on a connection of its own.
         if method in (PEER_LIST_METHOD, PEER_INSPECT_METHOD, PEER_CALL_METHOD):
@@ -918,11 +925,16 @@ class Dispatcher(BrowserDispatchMixin):
     # tools/list, tools/call
     # ------------------------------------------------------------------
 
-    def _tools_list(self, rid, session: ipc.Session | None = None) -> dict:
-        """Return the full tool catalogue including bridge and gist tools."""
+    def _tools_list(
+        self,
+        rid,
+        session: ipc.Session | None = None,
+        hidden: frozenset[str] = frozenset(),
+    ) -> dict:
+        """Return the tool catalogue, bridge and gist tools included, less the tools of the gists in *hidden*."""
         if tool_listing_state() != _gist_tools_state:
             refresh_gist_tools_on_loop(self.ctx.loop)
-        tools = _build_tools()
+        tools = drop_hidden_tools(_build_tools(), _gist_tool_owners, hidden)
         if session is not None and session.code_mode:
             tools = strip_output_schemas(tools)
         return _response(rid, {"tools": tools})
@@ -1166,9 +1178,11 @@ class Dispatcher(BrowserDispatchMixin):
     # Resource dispatch
     # ------------------------------------------------------------------
 
-    def _resources_list(self, rid) -> dict:
-        """Return the full resource catalogue including gist resources."""
-        return _response(rid, {"resources": _build_resources()})
+    def _resources_list(self, rid, hidden: frozenset[str] = frozenset()) -> dict:
+        """Return the resource catalogue, gist resources included, less those of the gists in *hidden*."""
+        return _response(
+            rid, {"resources": drop_hidden_resources(_build_resources(), hidden)}
+        )
 
     def _read_resource(self, rid, params: dict) -> dict:
         """Resolve a `repld://` URI and return its text content."""
@@ -1529,6 +1543,7 @@ def _bridge_tool_names() -> frozenset[str]:
 
 
 _gist_tools: list[dict] = []
+_gist_tool_owners: dict[str, str] = {}
 _gist_tools_state: tuple | None = None
 
 
@@ -1539,14 +1554,16 @@ def refresh_gist_tools() -> None:
     module-level `create_task`/`defer`/`every` needs a running loop. A no-op
     while `tool_listing_state` still matches the last scan.
     """
-    global _gist_tools, _gist_tools_state
+    global _gist_tools, _gist_tool_owners, _gist_tools_state
     from . import gists
 
     # Taken before the scan, so an edit landing mid-scan reads as stale next time.
     state = tool_listing_state()
     if state == _gist_tools_state:
         return
-    _gist_tools = gists.scan_tools()
+    owned = gists.scan_owned_tools()
+    _gist_tools = [schema for _, schema in owned]
+    _gist_tool_owners = {schema["name"]: gist for gist, schema in owned}
     _gist_tools_state = state
 
 
@@ -1665,13 +1682,22 @@ def build_discovery_cache() -> dict:
     a live kernel (see `kernel._write_cache`).
     """
     from . import __version__
+    from . import help as _help
 
+    parts = _help.build_instruction_parts()
     return {
         "version": __version__,
-        "instructions": _build_instructions(),
+        "instructions": _help.render_instructions(parts),
+        "instruction_parts": parts,
         "tools": _build_tools(),
+        "tool_gists": _gist_tool_owners,
         "resources": _build_resources(),
     }
+
+
+def _parse_hidden(params: dict) -> frozenset[str]:
+    """The gists a bridge asks a discovery answer to leave out, its session's `--user-gists`."""
+    return frozenset(params.get("hidden") or ())
 
 
 # `_response` / `_error` are imported from core_schemas at the top of this

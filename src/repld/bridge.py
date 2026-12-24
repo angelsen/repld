@@ -88,8 +88,12 @@ _SPAWNING_DOCS = frozenset({"repld://docs/browser", "repld://help/browser"})
 _BRIDGE_USAGE = (
     "repld bridge -- stdio MCP server (spawned by Claude Code, not run by hand)\n"
     "\n"
-    "  repld bridge [--socket PATH]\n"
-    "  repld bridge --ephemeral\n"
+    "  repld bridge [--socket PATH] [--user-gists none|NAME,NAME]\n"
+    "  repld bridge --ephemeral [--user-gists none|NAME,NAME]\n"
+    "\n"
+    "  --user-gists limits which ~/.repld/gists gists this session is told about\n"
+    "  (skills, instructions, MCP tools): none of them, or the ones named. The\n"
+    "  kernel still imports any of them. Without it, all are shown.\n"
     "\n"
     "  --ephemeral spawns a private, single-use kernel for this bridge alone,\n"
     "  eagerly rather than on first tool call, and kills it when stdin closes\n"
@@ -101,10 +105,17 @@ _BRIDGE_USAGE = (
 
 
 def run_bridge(argv: list[str]) -> int:
-    """Parse `--ephemeral` / `--socket` and serve stdin until it closes."""
+    """Parse `--ephemeral` / `--socket` / `--user-gists` and serve stdin until it closes."""
     if cli_args.wants_help(argv):
         print(_BRIDGE_USAGE)
         return 0
+    argv = list(argv)
+    try:
+        user_gists = _parse_user_gists(cli_args.take_value(argv, "--user-gists"))
+    except ValueError as e:
+        print(f"repld bridge: {e}\n", file=sys.stderr)
+        print(_BRIDGE_USAGE, file=sys.stderr)
+        return 2
     if "--ephemeral" in argv:
         rest = [a for a in argv if a != "--ephemeral"]
         # `--socket` is left in `rest` on purpose: `check_args` refuses it as an
@@ -115,20 +126,37 @@ def run_bridge(argv: list[str]) -> int:
         # Inherited by the kernel this bridge spawns; `kernel._watch_owner`
         # stops it when this process is gone.
         os.environ["REPLD_OWNER_PID"] = str(os.getpid())
-        return Bridge(_ephemeral_socket_path(), ephemeral=True).run()
+        path = _ephemeral_socket_path()
+        return Bridge(path, ephemeral=True, user_gists=user_gists).run()
     socket_path, rest = paths.resolve_socket_path(argv)
     bad = cli_args.check_args("repld bridge", rest, _BRIDGE_USAGE, positionals=0)
     if bad is not None:
         return bad
-    return Bridge(socket_path).run()
+    return Bridge(socket_path, user_gists=user_gists).run()
+
+
+def _parse_user_gists(value: str | None) -> frozenset[str] | None:
+    """The `--user-gists` value as the user-scope gists a session is shown: None for all of them."""
+    if value is None:
+        return None
+    if value == "none":
+        return frozenset()
+    return frozenset(name.strip() for name in value.split(",") if name.strip())
 
 
 class Bridge:
     """One Claude Code session's MCP server: stdio to the client, the kernel socket behind it."""
 
-    def __init__(self, socket_path: Path, *, ephemeral: bool = False) -> None:
+    def __init__(
+        self,
+        socket_path: Path,
+        *,
+        ephemeral: bool = False,
+        user_gists: frozenset[str] | None = None,
+    ) -> None:
         """Bind to the kernel socket path; `run` does all the I/O."""
         self.socket_path = socket_path
+        self._user_gists = user_gists
         self.lock_path = paths.lock_for(socket_path)
         self._ephemeral = ephemeral
         self._kernel_pid: int | None = None
@@ -369,18 +397,21 @@ class Bridge:
         """`server/discover`: the one version, the capabilities and the instructions."""
         from . import __version__
 
+        hidden = self._hidden()
         try:
-            found = self._kernel("discover", {})
+            found = self._kernel("discover", {"hidden": hidden})
             self._note_listed(self._kernel_pid or 0)
         except _KernelGone, _RpcError:
             # An `_RpcError` is a kernel from before the upgrade, which has no
             # `discover`; `_ensure_home` has said so on stderr.
             cache = self._load_cache()
             self._note_listed(0)
-            found = cache or {
-                "version": __version__,
-                "instructions": _static_instructions(),
-            }
+            found = {"version": __version__, "instructions": _static_instructions()}
+            if cache:
+                found = {
+                    "version": cache["version"],
+                    "instructions": _render_cached_instructions(cache, hidden),
+                }
         return self._complete(
             {
                 "supportedVersions": [VERSION],
@@ -392,8 +423,9 @@ class Bridge:
 
     def _list(self, method: str) -> dict:
         """A list method from the kernel when one is up, else the cache, else static data."""
+        hidden = self._hidden()
         try:
-            listed = self._kernel(method, {})
+            listed = self._kernel(method, {"hidden": hidden})
             self._note_listed(self._kernel_pid or 0)
             return self._complete(listed)
         except _KernelGone:
@@ -401,11 +433,11 @@ class Bridge:
         self._note_listed(0)
         cache = self._load_cache()
         if method == "tools/list":
-            tools = (
-                cache["tools"]
-                if cache
-                else core_schemas.CORE_TOOLS + bridge_tools.SCHEMAS
-            )
+            tools = core_schemas.CORE_TOOLS + bridge_tools.SCHEMAS
+            if cache:
+                tools = core_schemas.drop_hidden_tools(
+                    cache["tools"], cache["tool_gists"], hidden
+                )
             if self._code_mode:
                 tools = core_schemas.strip_output_schemas(tools)
             return self._complete({"tools": tools})
@@ -415,14 +447,24 @@ class Bridge:
                 if cache
                 else core_schemas.wire(core_schemas.STATIC_RESOURCES)
             )
+            resources = core_schemas.drop_hidden_resources(resources, hidden)
             return self._complete({"resources": resources})
         return self._complete({"resourceTemplates": core_schemas.RESOURCE_TEMPLATES})
+
+    def _hidden(self) -> list[str]:
+        """The user-scope gists `--user-gists` keeps from this session, by name."""
+        if self._user_gists is None:
+            return []
+        from . import gists
+
+        shown = gists.user_scope_gists(paths.gist_dirs())
+        return sorted(shown - self._user_gists)
 
     def _skills(self, method: str, params: dict) -> dict:
         """`skills/list` or `skills/get`, answered from the gist files on disk with no kernel."""
         from . import skills
 
-        found = _load_skills()
+        found = _load_skills(self._user_gists)
         if method == "skills/list":
             return self._complete(
                 {"skills": skills.list_entries(found), **SKILLS_CACHE}
@@ -454,7 +496,7 @@ class Bridge:
         """One skill file's content, read from disk."""
         from . import skills
 
-        content = skills.read(_load_skills(), uri)
+        content = skills.read(_load_skills(self._user_gists), uri)
         if content is None:
             raise _RpcError(-32602, f"no skill file at {uri}", {"uri": uri})
         return self._complete({"contents": [content], **SKILLS_CACHE})
@@ -507,7 +549,12 @@ class Bridge:
             data = json.loads(paths.cache_for(self.socket_path).read_text())
         except OSError, json.JSONDecodeError:
             return None
-        if isinstance(data, dict) and data.get("version") == __version__:
+        # A cache without the parts is from a kernel that predates `--user-gists`.
+        if (
+            isinstance(data, dict)
+            and data.get("version") == __version__
+            and "instruction_parts" in data
+        ):
             self._cache = data
         return self._cache
 
@@ -1043,8 +1090,17 @@ def _static_instructions() -> str:
     return static_instructions()
 
 
-def _load_skills() -> dict:
-    """The skills this project's gist dirs and links serve, by name.
+def _render_cached_instructions(cache: dict, hidden: list[str]) -> str:
+    """The cached kernel's instructions, composed again from their parts when gists are hidden."""
+    if not hidden:
+        return cache["instructions"]
+    from .help import render_instructions
+
+    return render_instructions(cache["instruction_parts"], hidden)
+
+
+def _load_skills(user_gists: frozenset[str] | None) -> dict:
+    """The skills this project's gist dirs and links serve, by name, limited to *user_gists* among the user-scope ones.
 
     A dir a kernel's `repld_init.py` adds (`gists.add_search_dir`) serves none:
     only the kernel knows it, and skills never wait on one.
@@ -1056,7 +1112,7 @@ def _load_skills() -> dict:
     except ValueError:
         links = {}
     linked = {name: Path(p) for name, p in links.items()}
-    return skills.build_skills(paths.gist_dirs(), linked)
+    return skills.build_skills(paths.gist_dirs(), linked, user_gists)
 
 
 _static_docs_cache: dict[str, str] | None = None

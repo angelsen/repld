@@ -501,7 +501,7 @@ def _instruction_budget() -> None:
         len(h.build_instructions()) <= h.INSTRUCTIONS_BUDGET,
         "warm instructions fit the budget",
     )
-    rows = [(f"gist{i}", "does a thing " * 6) for i in range(60)]
+    rows = [f"  import gist{i}  {'does a thing ' * 5}" for i in range(60)]
     listing = h._gist_listing(rows, 600) or ""
     assert_true(
         len(listing) <= 600 and "more:" in listing,

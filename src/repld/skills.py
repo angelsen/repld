@@ -2,9 +2,11 @@
 
 Every public gist is a skill named after it (`_` becomes `-`); a package gist
 may carry a handwritten `SKILL.md` and supporting files, and a directory with
-a `SKILL.md` and no `__init__.py` is a skill with no code. Every gist skill is
-served menu-only (`disable-model-invocation: true`) unless its handwritten
-frontmatter sets that to false. The served
+a `SKILL.md` and no `__init__.py` is a skill with no code. A project's gist
+skill is served menu-only (`disable-model-invocation: true`), since every
+listed skill spends the model's context; one in `~/.repld/gists` is served
+model-invocable, being what its owner wants picked up in any project. A
+handwritten frontmatter decides either way. The served
 `SKILL.md` is the frontmatter, the handwritten body, then the gist's API as
 `repld://gists/{name}` shows it. Skills are files, so the bridge answers
 `skills/list`, `skills/get` and `skill://` reads from disk with no kernel.
@@ -28,7 +30,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import gist_api, gists
+from . import gist_api, gists, paths
 from . import help as _help
 
 SKILL_FILE = "SKILL.md"
@@ -59,8 +61,15 @@ class Skill:
         return f"{SCHEME}{self.name}/{SKILL_FILE}"
 
 
-def build_skills(dirs: list[Path], linked: dict[str, Path]) -> dict[str, Skill]:
+def build_skills(
+    dirs: list[Path],
+    linked: dict[str, Path],
+    user_gists: frozenset[str] | None = None,
+) -> dict[str, Skill]:
     """Every skill the gist dirs and links serve, keyed by name, the first source of a name winning.
+
+    Of the skills `~/.repld/gists` serves, only those named in *user_gists*
+    are kept (None keeps them all), and those are model-invocable by default.
 
     *dirs* in import precedence, then *linked* (name to entry file), the same
     order a gist resolves in, so a project shadows a skill as it shadows code.
@@ -70,25 +79,28 @@ def build_skills(dirs: list[Path], linked: dict[str, Path]) -> dict[str, Skill]:
     # Reserved, not shadowable: a menu-only gist skill in its place would
     # silently take the one map the model loads on its own.
     skills: dict[str, Skill] = {_help.DOCS_SKILL_NAME: _build_docs_skill()}
-    sources: dict[str, tuple[Path | None, Path | None]] = {}
+    sources: dict[str, tuple[Path | None, Path | None, bool]] = {}
     for d in dirs:
         if not d.is_dir():
             continue
+        user = d == paths.global_gists_dir()
         for entry in gists.dir_gists(d):
             sources.setdefault(
-                gists.gist_name(entry), (entry, _resolve_package_root(entry))
+                gists.gist_name(entry), (entry, _resolve_package_root(entry), user)
             )
         for root in find_code_free_skill_dirs(d):
-            sources.setdefault(root.name, (None, root))
+            sources.setdefault(root.name, (None, root, user))
     for name, entry in sorted(linked.items()):
         if entry.is_file():
-            sources.setdefault(name, (entry, _resolve_package_root(entry)))
+            sources.setdefault(name, (entry, _resolve_package_root(entry), False))
 
-    for gist, (entry, root) in sources.items():
+    for gist, (entry, root, user) in sources.items():
         if gist.startswith("_"):
             continue
+        if user and user_gists is not None and gist not in user_gists:
+            continue
         try:
-            skill = _build_skill(gist, entry, root)
+            skill = _build_skill(gist, entry, root, menu_only=not user)
         except OSError, UnicodeDecodeError:
             continue
         if skill is not None:
@@ -230,8 +242,14 @@ def _resolve_package_root(entry: Path) -> Path | None:
     return entry.parent if entry.name == "__init__.py" else None
 
 
-def _build_skill(gist: str, entry: Path | None, root: Path | None) -> Skill | None:
-    """The skill for one gist (*entry*) or skill directory (*root*), or None if it would be invalid."""
+def _build_skill(
+    gist: str, entry: Path | None, root: Path | None, *, menu_only: bool
+) -> Skill | None:
+    """The skill for one gist (*entry*) or skill directory (*root*), or None if it would be invalid.
+
+    *menu_only* is the `disable-model-invocation` it is served with when its
+    handwritten frontmatter does not say.
+    """
     name = skill_name(gist)
     if name is None:
         return None
@@ -247,11 +265,10 @@ def _build_skill(gist: str, entry: Path | None, root: Path | None) -> Skill | No
     if not description:
         return None
     rest = {k: v for k, v in fields.items() if k not in ("name", "description")}
-    # Menu-only unless the author opts in: every listed skill spends the model's context.
     frontmatter = {
         "name": name,
         "description": description,
-        "disable-model-invocation": True,
+        "disable-model-invocation": menu_only,
         **rest,
     }
     if entry is not None:

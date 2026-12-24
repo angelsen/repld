@@ -50,6 +50,17 @@ claude
 
 Claude Code spawns `repld bridge` as a stdio subprocess. If a kernel for this project is already running, the bridge attaches to it; if not, MCP discovery is answered from a cache and a headless kernel is spawned lazily on the first real tool call — so a session that never touches repld never pays for one. The agent can now call `exec` to run Python.
 
+### Fewer user-scope gists in one project
+
+Every gist in `~/.repld/gists` is offered in every project: a skill Claude can load on its own, a line in the server instructions, and its `_tool_*` functions as MCP tools. In a project where they are only context spent, say so in that project's entry:
+
+```bash
+claude mcp add repld -- repld bridge --user-gists none
+claude mcp add repld -- repld bridge --user-gists extension,licenses
+```
+
+`none` shows the session none of them, a list only the ones named (gist names, as imported). It is about what the session is told and nothing else: the kernel is the same one, and `import` of a hidden gist still works. A project's own `./gists` and its linked gists are never affected. A kernel started before an upgrade to this version ignores the flag until `repld restart`.
+
 ### Throwaway sessions
 
 That sharing is the point of a kernel: a second session in the same directory sees the same `__main__`, and the kernel outlives every bridge. For a session that should get neither — a CI job, a `claude -p` one-shot, an experiment whose state you don't want left behind — register the bridge with `--ephemeral`:
