@@ -244,7 +244,17 @@ def _user_gists_flag() -> None:
         'def _tool_usr_ping(x: int) -> int:\n    """Ping."""\n    return x\n'
     )
     (ug / "usr_keep.py").write_text('"""User gist that stays."""\n')
+    (ug / "usr_quiet.py").write_text(
+        '"""User gist."""\n\n__repld_skill__ = {"disable-model-invocation": True}\n'
+    )
     (tmp / "gists" / "loc_mod.py").write_text('"""Project gist."""\n')
+    (tmp / "gists" / "loc_loud.py").write_text(
+        '"""Project gist."""\n\n__repld_skill__ = {\n'
+        '    "description": "Loud. " "Use when testing.",\n'
+        '    "disable-model-invocation": False,\n    "paths": ["x"],\n'
+        '    "user-invocable": "no",\n    "x: y": "z",\n'
+        '    "body": "Treat arguments as a query.",\n}\n'
+    )
     # uv keeps its cache under HOME: without this a redirected HOME is a cold one.
     cache = subprocess.run(
         ["uv", "cache", "dir"], capture_output=True, text=True, check=True
@@ -252,10 +262,30 @@ def _user_gists_flag() -> None:
     env: dict[str, str | None] = {"HOME": str(home), "UV_CACHE_DIR": cache}
 
     def told(b: Bridge) -> tuple[dict, list[str], str, list[str]]:
+        listed = b.call("skills/list", {}, timeout=10)["result"]["skills"]
         skills = {
             s["frontmatter"]["name"]: s["frontmatter"]["disable-model-invocation"]
-            for s in b.call("skills/list", {}, timeout=10)["result"]["skills"]
+            for s in listed
         }
+        loud = next(
+            s["frontmatter"] for s in listed if s["uri"].startswith("skill://loc-loud/")
+        )
+        assert_eq(
+            loud,
+            {
+                "name": "loc-loud",
+                "description": "Loud. Use when testing.",
+                "disable-model-invocation": False,
+            },
+            "__repld_skill__ is a single-file gist's frontmatter, scalars only",
+        )
+        text = b.call(
+            "resources/read", {"uri": "skill://loc-loud/SKILL.md"}, timeout=10
+        )["result"]["contents"][0]["text"]
+        assert_true(
+            "Treat arguments as a query.\n\n## API" in text,
+            f"its body entry is the skill's body, ahead of the API ({text!r})",
+        )
         tools = b.call("tools/list", {}, timeout=30)["result"]["tools"]
         text = b.call("server/discover", {}, timeout=30)["result"]["instructions"]
         res = b.call("resources/list", {}, timeout=30)["result"]["resources"]
@@ -265,8 +295,9 @@ def _user_gists_flag() -> None:
         skills, tools, text, uris = told(b)
         assert_eq(
             {n: v for n, v in skills.items() if n != "docs"},
-            {"usr-keep": False, "loc-mod": True},
-            f"{when}: the named user gist is model-invocable, the project's menu-only",
+            {"usr-keep": False, "usr-quiet": True, "loc-mod": True, "loc-loud": False},
+            f"{when}: a user gist is model-invocable and a project's menu-only, "
+            "unless its __repld_skill__ says otherwise",
         )
         assert_true(
             "usr_ping" not in tools
@@ -278,7 +309,7 @@ def _user_gists_flag() -> None:
             f"({tools!r} {uris!r})",
         )
 
-    flagged = Bridge(tmp, "--user-gists", "usr_keep", env=env)
+    flagged = Bridge(tmp, "--user-gists", "usr_keep,usr_quiet", env=env)
     plain = Bridge(tmp, env=env)
     try:
         _handshake(flagged)
@@ -299,7 +330,7 @@ def _user_gists_flag() -> None:
         )
         flagged.close()
         stop_kernel_at(tmp)
-        flagged = Bridge(tmp, "--user-gists", "usr_keep", env=env)
+        flagged = Bridge(tmp, "--user-gists", "usr_keep,usr_quiet", env=env)
         check_filtered(flagged, "from the cache")
         assert_true(not lock_path_for(tmp).exists(), "the cached answers spawned none")
         bad = subprocess.run(

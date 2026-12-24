@@ -816,6 +816,50 @@ def _lint_skill_rules() -> None:
             "`gist new --skill`'s own SKILL.md passes",
         )
 
+        (src / "dunder.py").write_text(
+            '"""Dunder."""\n'
+            "__repld_skill__ = {\n"
+            '    "description": "What it is.",\n'
+            '    "paths": "x",\n'
+            '    "name": "other",\n'
+            '    "bogus": 1,\n'
+            '    "arguments": ["a"],\n'
+            '    "user-invocable": False,\n'
+            '    "model": "x",  # gistlint: ignore=skill-fields\n'
+            '    "disable-model-invocation": "true",\n'
+            '    "license": "MIT",\n'
+            '    "body": """\n'
+            "Call `dunder_gone()` first.\n"
+            '""",\n'
+            "}\n"
+        )
+        assert_eq(
+            rules(gist_lint.lint_file(src / "dunder.py")),
+            [
+                ("skill-description", 2),
+                ("skill-fields", 4),
+                ("skill-fields", 5),
+                ("skill-fields", 6),
+                ("skill-fields", 7),
+                ("skill-fields", 10),
+                ("skill-tools", 13),
+            ],
+            "__repld_skill__: no use-when, an ignored field, name, an unknown key, "
+            "a list, a string for a switch (under a suppressed line), a body naming "
+            "a tool the gist lacks",
+        )
+        with (pkg / "__init__.py").open("a") as f:
+            f.write('__repld_skill__ = {"description": "X. Use when y."}\n')
+        beside = [
+            f.message
+            for f in gist_lint.lint_file(pkg / "__init__.py")
+            if f.rule == "skill-fields"
+        ]
+        assert_true(
+            len(beside) == 1 and "SKILL.md is served" in beside[0],
+            f"__repld_skill__ beside a SKILL.md is reported as ignored {beside}",
+        )
+
         (src / "shadowed.py").write_text('"""Shadowed."""\n')
         for bad in ("_private", "Bad.Name", "shadowed"):
             (src / bad).mkdir()
@@ -829,7 +873,8 @@ def _lint_skill_rules() -> None:
                 f"{bad}: never served {found}",
             )
         print(
-            "  ✓ gist lint: skill-name, skill-description and skill-tools on a SKILL.md"
+            "  ✓ gist lint: skill-name, skill-description and skill-tools on a SKILL.md, "
+            "skill-fields on a __repld_skill__"
         )
 
 

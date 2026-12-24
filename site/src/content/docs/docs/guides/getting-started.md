@@ -59,7 +59,7 @@ claude mcp add repld -- repld bridge --user-gists none
 claude mcp add repld -- repld bridge --user-gists extension,licenses
 ```
 
-`none` shows the session none of them, a list only the ones named (gist names, as imported). It is about what the session is told and nothing else: the kernel is the same one, and `import` of a hidden gist still works. A project's own `./gists` and its linked gists are never affected. A kernel started before an upgrade to this version ignores the flag until `repld restart`.
+`none` shows the session none of them, a list only the ones named (gist names, as imported). It is about what the session is told and nothing else: the kernel is the same one, and `import` of a hidden gist still works. A project's own `./gists` and its linked gists are never affected, except a link whose name `~/.repld/gists` also holds: there the user-scope copy is the one imported, so it is the one filtered. A kernel started before an upgrade to this version ignores the flag until `repld restart`.
 
 ### Throwaway sessions
 

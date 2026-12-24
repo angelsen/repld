@@ -24,6 +24,14 @@ Checks:
              accept. `scan_tools` skips it with a warning at boot; this
              says so before then.
 
+  skill-fields  A `__repld_skill__` that is not a dict literal of string and
+             bool values of each field's own type, that sits beside a `SKILL.md` (which is served in its
+             place), or that sets a key with no effect: `name` (always the
+             gist's), a field Claude Code ignores on an MCP skill
+             (`allowed-tools`, `paths`, `model`, ...), or an unknown one.
+             Its description is held to `skill-description` below and its
+             `"body"` to `skill-tools`.
+
 A package gist is linted file by file; its `__init__.py`'s `__repld_deps__`
 covers every submodule.
 
@@ -58,7 +66,7 @@ from pathlib import Path
 
 from . import gist_api, gist_deps, gist_links, gists, skills
 
-_IGNORE_RE = re.compile(r"#\s*gistlint:\s*ignore=([\w,]+)")
+_IGNORE_RE = re.compile(r"#\s*gistlint:\s*ignore=([\w,-]+)")
 # `__main__` is not in `stdlib_module_names` but every process has one;
 # importing it (the shared kernel namespace, per repld's own gist convention)
 # is never a pip dependency to declare.
@@ -131,6 +139,7 @@ def lint_file(path: Path) -> list[Finding]:
     findings.extend(_check_deps(path, tree, ignores))
     findings.extend(_check_legacy_tools(path, tree, ignores))
     findings.extend(_check_tool_names(path, tree, ignores))
+    findings.extend(_check_skill_fields(path, tree, ignores))
     return findings
 
 
@@ -145,7 +154,8 @@ def lint_skill(skill_md: Path, entry: Path | None) -> list[Finding]:
     findings.extend(_check_skill_description(skill_md, text, fields, entry))
     if entry is not None:
         body_start = text[: len(text) - len(body)].count("\n") + 1
-        findings.extend(_check_skill_tools(skill_md, body, body_start, entry))
+        gist = skill_md.parent.name
+        findings.extend(_check_skill_tools(skill_md, body, body_start, entry, gist))
     return findings
 
 
@@ -466,6 +476,106 @@ def _check_legacy_tools(
     ]
 
 
+# -- skill-fields rule --------------------------------------------------------
+
+
+def _check_skill_fields(
+    path: Path, tree: ast.Module, ignores: dict[int, set[str]]
+) -> list[Finding]:
+    """Flag a `__repld_skill__` that is not served as written: its shape, a `SKILL.md` beside it, a key with no effect, a description that never says when."""
+    node = gists._dunder_value(tree, "__repld_skill__")
+    if node is None:
+        return []
+    unserved = None
+    if not isinstance(node, ast.Dict):
+        unserved = "__repld_skill__ must be a dict literal; it is read without importing the gist"
+    elif path.name == "__init__.py" and (path.parent / skills.SKILL_FILE).is_file():
+        unserved = (
+            "__repld_skill__ is ignored: this package's SKILL.md is served in its place"
+        )
+    if unserved is not None or not isinstance(node, ast.Dict):
+        if _is_ignored(node.lineno, "skill-fields", ignores):
+            return []
+        return [Finding(path, node.lineno, "skill-fields", unserved or "")]
+    found = _check_skill_description_entry(node, gist_api.skill_fields(tree))
+    found.extend(_check_skill_body(path, node))
+    findings = [
+        Finding(path, line, rule, msg)
+        for line, rule, msg in found
+        if not _is_ignored(line, rule, ignores)
+    ]
+    # An entry's finding is suppressed on its own line only: the entries sit on
+    # consecutive lines, so the line above is another entry's comment.
+    findings.extend(
+        Finding(path, line, rule, msg)
+        for line, rule, msg in _check_skill_entries(node)
+        if not {rule, "all"} & ignores.get(line, set())
+    )
+    return findings
+
+
+def _check_skill_description_entry(
+    node: ast.Dict, fields: dict[str, str | bool | int]
+) -> list[tuple[int, str, str]]:
+    """A `skill-description` finding, as (line, rule, message), when a `__repld_skill__` description never says when to use the skill."""
+    listed = f"{fields.get('description', '')} {fields.get('when_to_use', '')}"
+    if "description" not in fields or _USE_WHEN_RE.search(listed):
+        return []
+    msg = (
+        "the description never says when to use the skill: end it with "
+        '"Use when ..." naming the requests it fits, or put that in `when_to_use`'
+    )
+    return [(node.lineno, "skill-description", msg)]
+
+
+def _check_skill_body(path: Path, node: ast.Dict) -> list[tuple[int, str, str]]:
+    """The `skill-tools` findings, as (line, rule, message), for a `__repld_skill__`'s `"body"` string."""
+    for key, value in zip(node.keys, node.values, strict=True):
+        if (
+            isinstance(key, ast.Constant)
+            and key.value == "body"
+            and isinstance(value, ast.Constant)
+            and isinstance(value.value, str)
+        ):
+            found = _check_skill_tools(
+                path, value.value, value.lineno, path, gists.gist_name(path)
+            )
+            return [(f.line, f.rule, f.message) for f in found]
+    return []
+
+
+def _check_skill_entries(node: ast.Dict) -> list[tuple[int, str, str]]:
+    """A `skill-fields` finding, as (line, rule, message), for each `__repld_skill__` entry that is dropped or does nothing."""
+    found: list[tuple[int, str, str]] = []
+    for key, value in zip(node.keys, node.values, strict=True):
+        line = value.lineno
+        if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+            found.append(
+                (line, "skill-fields", "a key that is not a string literal is dropped")
+            )
+            continue
+        name = key.value
+        if not (
+            isinstance(value, ast.Constant)
+            and isinstance(value.value, str | bool | int)
+        ):
+            msg = f"`{name}` is dropped: only a string, bool or int literal is served"
+        elif name == "name":
+            msg = "`name` has no effect: the skill is always named after the gist"
+        elif name in skills.IGNORED_FIELDS:
+            msg = f"`{name}` has no effect: Claude Code ignores it on a skill an MCP server serves"
+        elif name not in skills.HONOURED_FIELDS | skills.SPEC_FIELDS | {"body"}:
+            known = ", ".join(sorted(skills.HONOURED_FIELDS))
+            msg = f"`{name}` is not a skill frontmatter field (those with an effect: {known})"
+        elif not skills.is_skill_field_value(name, value.value):
+            wanted = "True or False" if name in skills.BOOL_FIELDS else "a string"
+            msg = f"`{name}` is dropped: it must be {wanted}"
+        else:
+            continue
+        found.append((line, "skill-fields", msg))
+    return found
+
+
 # -- tool-name rule -----------------------------------------------------------
 
 
@@ -565,9 +675,9 @@ def _check_skill_description(
 
 
 def _check_skill_tools(
-    skill_md: Path, body: str, body_start: int, entry: Path
+    skill_md: Path, body: str, body_start: int, entry: Path, gist: str
 ) -> list[Finding]:
-    """Flag a body that restates the gist's tool list, or names a tool the gist does not define."""
+    """Flag a skill body (in *skill_md*, from line *body_start*) that restates *gist*'s tool list, or names a tool it does not define."""
     tree = gist_api.surface_tree(entry)
     if tree is None:
         return []
@@ -577,7 +687,7 @@ def _check_skill_tools(
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
     }
     tools = {n.removeprefix("_tool_") for n in defined if n.startswith("_tool_")}
-    prefix = f"{skill_md.parent.name}_"
+    prefix = f"{gist}_"
     findings: list[Finding] = []
     listed: dict[str, int] = {}
     fence = ""
@@ -593,7 +703,7 @@ def _check_skill_tools(
             name = _parse_tool_ref(span, prefix)
             if name is None or name in tools or name in defined:
                 continue
-            msg = f"names tool '{name}', which {entry.parent.name} does not define"
+            msg = f"names tool '{name}', which {gist} does not define"
             findings.append(Finding(skill_md, lineno, "skill-tools", msg))
         signature = spans[0] if spans else ""
         name = signature.split("(", 1)[0].strip()

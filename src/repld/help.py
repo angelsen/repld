@@ -2327,7 +2327,13 @@ Skills:
   description is that file's, else the docstring summary: say when to use
   the gist, not only what it is. A project's gist is served /-menu only
   (`disable-model-invocation: true`); one in ~/.repld/gists is served so the
-  model loads it on its own in any project. A SKILL.md sets it either way;
+  model loads it on its own in any project. A SKILL.md sets it either way,
+  and a gist with no SKILL.md does with a dict literal in its own file:
+    __repld_skill__ = {"description": "... Use when ...",
+                       "disable-model-invocation": True}
+  The keys are the frontmatter's (description, when_to_use,
+  disable-model-invocation, user-invocable, argument-hint, arguments), plus
+  "body": a string served as the skill's body, before the API;
   `user-invocable: false` hides a skill from the menu. `repld bridge
   --user-gists none` (or NAME,NAME) in a project's MCP entry keeps the other
   ~/.repld/gists gists out of that session's skills, instructions and tools;
@@ -2382,7 +2388,9 @@ Linting:
   docstring's summary), deps (non-stdlib imports need __repld_deps__),
   legacy (a __repld_tools__ list, which is silently ignored -- nothing
   else reports one), tool-name (a _tool_* named like a built-in, or with a
-  name outside what MCP and Claude Code accept).
+  name outside what MCP and Claude Code accept), skill-fields (a
+  __repld_skill__ key with no effect, a value that is not a scalar literal,
+  or one beside a SKILL.md).
   A handwritten SKILL.md: skill-name (a name: other than the directory's, or
   a directory name that is never served), skill-description (none, or no
   "Use when ..."), skill-tools (the tools restated one per line, or a tool

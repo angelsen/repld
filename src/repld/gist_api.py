@@ -131,6 +131,23 @@ def _dunder_value(tree: ast.Module, name: str) -> ast.expr | None:
     return None
 
 
+def skill_fields(tree: ast.Module) -> dict[str, str | bool | int]:
+    """The entries of a top-level `__repld_skill__ = {...}` that are a string key and a scalar literal: a gist's skill frontmatter and `"body"`, stated in its own file."""
+    node = _dunder_value(tree, "__repld_skill__")
+    if not isinstance(node, ast.Dict):
+        return {}
+    fields: dict[str, str | bool | int] = {}
+    for key, value in zip(node.keys, node.values, strict=True):
+        if (
+            isinstance(key, ast.Constant)
+            and isinstance(key.value, str)
+            and isinstance(value, ast.Constant)
+            and isinstance(value.value, str | bool | int)
+        ):
+            fields[key.value] = value.value
+    return fields
+
+
 def _usage_value(tree: ast.Module) -> str | None:
     """String value of a top-level `__repld_usage__ = "..."`, or None."""
     node = _dunder_value(tree, "__repld_usage__")

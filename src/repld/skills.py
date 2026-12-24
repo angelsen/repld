@@ -6,7 +6,9 @@ a `SKILL.md` and no `__init__.py` is a skill with no code. A project's gist
 skill is served menu-only (`disable-model-invocation: true`), since every
 listed skill spends the model's context; one in `~/.repld/gists` is served
 model-invocable, being what its owner wants picked up in any project. A
-handwritten frontmatter decides either way. The served
+handwritten frontmatter decides either way, and so does a gist with no
+`SKILL.md` through a `__repld_skill__ = {...}` of the same fields, with the
+body under `"body"`. The served
 `SKILL.md` is the frontmatter, the handwritten body, then the gist's API as
 `repld://gists/{name}` shows it. Skills are files, so the bridge answers
 `skills/list`, `skills/get` and `skill://` reads from disk with no kernel.
@@ -43,6 +45,38 @@ DESCRIPTION_MAX = 1024
 _FILE_MAX = 100_000
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?", re.DOTALL)
 _KEY_RE = re.compile(r"([A-Za-z_][\w-]*):(.*)")
+
+# The frontmatter Claude Code acts on in a skill an MCP server serves, and what
+# it documents as ignored there (code.claude.com/docs/en/skills, "Features
+# Claude Code ignores in MCP skills").
+HONOURED_FIELDS = frozenset(
+    {
+        "description",
+        "when_to_use",
+        "disable-model-invocation",
+        "user-invocable",
+        "argument-hint",
+        "arguments",
+    }
+)
+BOOL_FIELDS = frozenset({"disable-model-invocation", "user-invocable"})
+# Agent Skills fields the protocol carries and Claude Code does not act on.
+SPEC_FIELDS = frozenset({"license", "compatibility"})
+IGNORED_FIELDS = frozenset(
+    {
+        "allowed-tools",
+        "disallowed-tools",
+        "hooks",
+        "model",
+        "effort",
+        "context",
+        "agent",
+        "background",
+        "shell",
+        "paths",
+        "metadata",
+    }
+)
 
 type Scalar = str | bool | int
 
@@ -247,8 +281,9 @@ def _build_skill(
 ) -> Skill | None:
     """The skill for one gist (*entry*) or skill directory (*root*), or None if it would be invalid.
 
-    *menu_only* is the `disable-model-invocation` it is served with when its
-    handwritten frontmatter does not say.
+    Its frontmatter and body are a handwritten `SKILL.md`'s, else the gist's
+    own `__repld_skill__` (the body its `"body"` entry). *menu_only* is the `disable-model-invocation` it is
+    served with when neither says.
     """
     name = skill_name(gist)
     if name is None:
@@ -257,6 +292,8 @@ def _build_skill(
     fields, body = ({}, "")
     if handwritten is not None and handwritten.is_file():
         fields, body = parse_frontmatter(handwritten.read_text("utf-8"))
+    elif entry is not None:
+        fields, body = _read_skill_dunder(entry)
     description = fields.get("description")
     if not isinstance(description, str) or not description:
         description = _build_description(entry)
@@ -277,6 +314,21 @@ def _build_skill(
     if root is not None:
         files |= _collect_supporting_files(root)
     return Skill(name, frontmatter, files)
+
+
+def is_skill_field_value(name: str, value: object) -> bool:
+    """Whether a `__repld_skill__` entry is served: a known field (or `"body"`) holding its own type, a bool or a string."""
+    if name in BOOL_FIELDS:
+        return isinstance(value, bool)
+    return name in HONOURED_FIELDS | SPEC_FIELDS | {"body"} and isinstance(value, str)
+
+
+def _read_skill_dunder(entry: Path) -> tuple[dict[str, Scalar], str]:
+    """The frontmatter fields and body a gist's `__repld_skill__` states, less every entry `is_skill_field_value` refuses."""
+    tree = gist_api._parse(entry)
+    stated = gist_api.skill_fields(tree) if tree is not None else {}
+    fields = {k: v for k, v in stated.items() if is_skill_field_value(k, v)}
+    return fields, str(fields.pop("body", ""))
 
 
 def _build_docs_skill() -> Skill:

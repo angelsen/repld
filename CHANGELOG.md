@@ -10,15 +10,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `repld bridge --user-gists none` (or `--user-gists NAME,NAME`) in a project's MCP entry keeps the other `~/.repld/gists` gists out of what that session is told: no skill, no line in the server instructions, no `_tool_*` MCP tools and no `repld://gists/NAME` resource. It limits context only; the kernel still imports any of them, and a session without the flag is unaffected. A kernel already running from an earlier version ignores it until `repld restart`.
 
+- `__repld_skill__ = {...}` in a gist with no `SKILL.md` sets its skill's frontmatter from Python: `description`, `when_to_use`, `disable-model-invocation`, `user-invocable`, `argument-hint`, `arguments`, and the skill's body under `"body"`. It is how a single-file gist opts in to, or out of, being loaded by the model, and says what to do with the arguments of `/repld:NAME ...`. `repld gist lint` has a `skill-fields` rule for a key with no effect (one Claude Code ignores on an MCP skill, `name`, an unknown one), a value of the wrong type (a bool for the two switches, a string for the rest), and a `__repld_skill__` beside a `SKILL.md`; such an entry is not served.
+
 ### Changed
 
-- A gist in `~/.repld/gists` is now served as a skill the model can load on its own (`disable-model-invocation: false`), in every project, where it was `/`-menu only. A project's own gists stay menu only. A package's `SKILL.md` sets it either way; `--user-gists` (above) is the way to keep them out of one project.
+- A gist in `~/.repld/gists` is now served as a skill the model can load on its own (`disable-model-invocation: false`), in every project, where it was `/`-menu only. A project's own gists stay menu only. A `SKILL.md` or `__repld_skill__` sets it either way; `--user-gists` (above) is the way to keep them out of one project.
 
 - `repld gist list` prints the linkable section as one line of names per project; `repld gist list --linkable` shows the described rows it printed before. With many projects registered the section ran to hundreds of lines.
 - `repld gist list` describes each gist by its docstring summary, as the linkable section already did, and falls back to the first class's signature only when there is none. A package gist no longer reads as whichever class came first, and a gist of plain functions no longer has an empty row.
 
 ### Fixed
 
+- `# gistlint: ignore=tool-name` never suppressed anything: the comment was read only up to the hyphen. Rule names with a hyphen (`tool-name`, the new `skill-fields`) are now matched whole.
 - `repld gist rm NAME` on a gist that is not a link (a clone from `gist add owner/repo`, or any gist in `./gists` or `~/.repld/gists`) says what it is and where, and that `rm` only unlinks; it said only "not linked".
 - `repld gist add NAME` for a name no project has registered suggests the closest registered names instead of printing every known project path.
 - `repld gist lint NAME` exits 1, not 2, for a name that does not resolve (unknown, or outside `./gists` under `--local`), like the other verbs' not-found; 2 stays a usage error.
