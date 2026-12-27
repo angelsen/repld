@@ -3318,10 +3318,8 @@ It turns a pattern you repeated in exec into an API, an MCP tool and a skill.
   `uv add` is the other route.
 - Network and browser work is `async def`. Module-level state resets on
   reload: keep what must survive an edit in `__main__`, and what must
-  survive a restart in `repld_init.py` (run at every boot; the kernel stays
-  up whatever it does). A raise in it is the boot cell's traceback, read in
-  `repld log`, and the boot still pushes `init_loaded`; `init_error` comes
-  only from a file that cannot be read or one still running after 30 s.
+  survive a restart in `repld_init.py` (run at every boot; a failure pushes
+  `init_error`, and the kernel stays up).
 - `import repld` and use `repld.browser`, `repld.notify`, `repld.defer`;
   keep it inside the one function that needs it if the gist may be linked
   into a project that runs it outside a kernel.

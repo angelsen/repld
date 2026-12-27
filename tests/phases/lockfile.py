@@ -509,6 +509,7 @@ def phase_5_init(_kernel: Kernel) -> None:
             "X = 42\n"
             "async def _bg():\n"
             "    await asyncio.sleep(0.05)\n"
+            "await asyncio.sleep(0)\n"
             "bg = asyncio.create_task(_bg())\n"
             "print('bootstrap loaded, X=', X)\n"
         )
@@ -527,6 +528,11 @@ def phase_5_init(_kernel: Kernel) -> None:
                 )
             finally:
                 b.close()
+            log = _repld(tmp, "log", "-n", "200").stdout
+            assert_true(
+                "repld_init.py loaded" in log and "repld_init.py raised" not in log,
+                "a clean bootstrap pushes init_loaded",
+            )
             print("  ✓ repld_init.py auto-detected on a hand-started kernel")
 
             # 2. The regression guard: `repld restart` goes through
@@ -560,6 +566,10 @@ def phase_5_init(_kernel: Kernel) -> None:
             assert_true(
                 "intentional bootstrap boom" in log,
                 "the bootstrap traceback reached the event log",
+            )
+            assert_true(
+                "repld_init.py raised:" in log and "repld_init.py loaded" not in log,
+                "a raise pushes init_error, not init_loaded",
             )
             # Bindings made before the raise survive — it's a normal cell.
             assert_true("1" in _exec(tmp, "print(X)"), "pre-raise bindings kept")

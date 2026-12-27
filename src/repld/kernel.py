@@ -1266,17 +1266,28 @@ def _run_init_file(path: Path, loop: asyncio.AbstractEventLoop) -> None:
     except Exception:
         tb = traceback.format_exc()
         sys.stderr.write(f"\033[31m[repld] {path.name} raised:\n{tb}\033[0m\n")
-        _push(
-            f"[repld] {path.name} raised: {tb.rstrip()}\n"
-            "Bootstrap and gist rules: /repld:gists (or read skill://gists/SKILL.md)",
-            "init_error",
-            file=str(path),
-        )
+        _push_init_error(path, tb)
+        return
+    # `_run_cell` records the cell's own raise on the task rather than raising,
+    # and `runtime.run_cell` has already written its traceback to the task's output.
+    task = tasks.get(task_id)
+    if task is not None and task["exception"] is not None:
+        _push_init_error(path, tasks.preview_since(task, 0)[0])
         return
     # Only ever emitted when a bootstrap actually ran. On a bridge-spawned
     # kernel this is the only sign that `__main__` arrived pre-populated;
     # nobody watched it boot.
     _push(f"[repld] {path.name} loaded", "init_loaded", file=str(path))
+
+
+def _push_init_error(path: Path, tb: str) -> None:
+    """Push `init_error` for the bootstrap at `path`, its traceback and the rules pointer."""
+    _push(
+        f"[repld] {path.name} raised: {tb.rstrip()}\n"
+        "Bootstrap and gist rules: /repld:gists (or read skill://gists/SKILL.md)",
+        "init_error",
+        file=str(path),
+    )
 
 
 # ---------------------------------------------------------------------------
