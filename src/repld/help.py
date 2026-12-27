@@ -2788,10 +2788,9 @@ you can inspect it live.
 
   # repld_init.py — boot your service inside the kernel
   from myapp.server import create_app
-  import asyncio
 
   app = create_app()
-  runner = asyncio.create_task(app.start())
+  runner = defer(app.start(), "server")   # create_task raises here: no loop
   print(f"server running, app and runner in __main__")
 
 Now from exec (agent or human):

@@ -8,7 +8,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- `repld bridge --user-gists none` (or `--user-gists NAME,NAME`) in a project's MCP entry keeps the other `~/.repld/gists` gists out of what that session is told: no skill, no line in the server instructions, no `_tool_*` MCP tools and no `repld://gists/NAME` resource. It limits context only; the kernel still imports any of them, and a session without the flag is unaffected. A kernel already running from an earlier version ignores it until `repld restart`.
+- `repld bridge --user-gists none` (or `--user-gists NAME,NAME`) in a project's MCP entry keeps the other `~/.repld/gists` gists out of what that session is told: no skill, no line in the server instructions, and no `_tool_*` MCP tools. It limits context only; the kernel still imports any of them, and a session without the flag is unaffected. A kernel already running from an earlier version ignores it until `repld restart`.
 
 - `__repld_skill__ = {...}` in a gist with no `SKILL.md` sets its skill's frontmatter from Python: `description`, `when_to_use`, `disable-model-invocation`, `user-invocable`, `argument-hint`, `arguments`, and the skill's body under `"body"`. It is how a single-file gist opts in to, or out of, being loaded by the model, and says what to do with the arguments of `/repld:NAME ...`. `repld gist lint` has a `skill-fields` rule for a key with no effect (one Claude Code ignores on an MCP skill, `name`, an unknown one), a value of the wrong type (a bool for the two switches, a string for the rest), and a `__repld_skill__` beside a `SKILL.md`; such an entry is not served.
 
@@ -17,11 +17,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- repld's docs are four skills the model loads when a subject comes up: `/repld:exec` (cells, tasks, gates, background work), `/repld:browser`, `/repld:peers` and `/repld:gists` (writing and shipping gists). Each is a short body naming its files (`skill://exec/reference.md`, `skill://browser/methods.md`, ...), which hold the help topics and guides. The server instructions are an index of one paragraph per subject pointing at its skill; `exec`, `get_task` and `cancel` are marked to load up front (`anthropic/alwaysLoad`); the browser tools' descriptions, and the `loop_blocked`, `init_error` and `awaiting_human` pushes, name the skill file that explains them. Reading a `skill://browser/` doc starts the kernel, as reading the browser guide did. The `repld://docs/*` and `repld://help/*` resources are still served.
+- repld's docs are four skills the model loads when a subject comes up: `/repld:exec` (cells, tasks, gates, background work), `/repld:browser`, `/repld:peers` and `/repld:gists` (writing and shipping gists). Each is a short body naming its files (`skill://exec/reference.md`, `skill://browser/methods.md`, ...), which hold the help topics and guides. The server instructions are an index of one paragraph per subject pointing at its skill; `exec`, `get_task` and `cancel` are marked to load up front (`anthropic/alwaysLoad`); the browser tools' descriptions, and the `loop_blocked`, `init_error` and `awaiting_human` pushes, name the skill file that explains them. Reading a `skill://browser/` doc starts the kernel, as reading the browser guide did.
 
 - A gist's skill serves its generated API as the file `api.md`, and its `SKILL.md` ends with one line naming it, instead of an appended `## API` section. A package's own `api.md` is served in its place.
 
-- The server instructions name the gist tools by count and owning gist, held to one short line, instead of listing every tool (the client lists them already). When every gist line does not fit, the gist listing names the gists instead of dropping the ones past the room, and ends with how many more and that each is a `repld://gists/NAME` resource. A gist-heavy project no longer pushes the doc pointers past Claude Code's 4,096-character cut.
+- The server instructions name the gist tools by count and owning gist, held to one short line, instead of listing every tool (the client lists them already). When every gist line does not fit, the gist listing names the gists instead of dropping the ones past the room, and ends with how many more and that each one's API is `skill://<name>/api.md`. A gist-heavy project no longer pushes the doc pointers past Claude Code's 4,096-character cut.
 
 - A gist in `~/.repld/gists` is now served as a skill the model can load on its own (`disable-model-invocation: false`), in every project, where it was `/`-menu only. A project's own gists stay menu only. A `SKILL.md` or `__repld_skill__` sets it either way; `--user-gists` (above) is the way to keep them out of one project.
 
@@ -30,6 +30,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The exec guide's `repld_init.py` example started its server with `asyncio.create_task`, which raises "no running event loop" in a bootstrap with no top-level `await`; it uses `defer(app.start(), "server")`.
 - A `repld_init.py` that raises now pushes `init_error` with its traceback. It pushed `init_loaded`, the traceback only in `repld log`.
 - `# gistlint: ignore=tool-name` never suppressed anything: the comment was read only up to the hyphen. Rule names with a hyphen (`tool-name`, the new `skill-fields`) are now matched whole.
 - `repld gist rm NAME` on a gist that is not a link (a clone from `gist add owner/repo`, or any gist in `./gists` or `~/.repld/gists`) says what it is and where, and that `rm` only unlinks; it said only "not linked".
@@ -40,6 +41,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 
+- **Breaking: the `repld://docs/*`, `repld://help/*` and `repld://gists/{name}` resources are gone, with no alias.** The same text is a skill file, read as a resource or loaded with the skill:
+  - `repld://docs/guide` is `skill://exec/guide.md` (cells, tasks, the loop, `repld_init.py`) and `skill://gists/conventions.md` (writing gists);
+  - `repld://docs/browser` is `skill://browser/guide.md`, `repld://docs/browser-internals` is `skill://browser/internals.md`;
+  - `repld://docs/peers` is `skill://peers/guide.md`;
+  - `repld://docs/playbook` is `skill://gists/playbook.md`, `repld://docs/production` is `skill://gists/production.md`;
+  - `repld://help/exec` is `skill://exec/reference.md`, `repld://help/gates` is `skill://exec/gates.md`, `repld://help/browser` is `skill://browser/methods.md`, `repld://help/peers` is `skill://peers/reference.md`, `repld://help/gists` is `skill://gists/reference.md` (in a shell, `repld help <topic>` as before);
+  - `repld://gists/NAME` is `skill://NAME/api.md` (an `_` in the name reads as `-`), and `resources/list` no longer names one entry per gist, nor `resources/templates/list` a template.
+
+  A read of any of them is refused (`-32002`), and a bridge with no kernel refuses it without starting one. `repld://browser/*` and `repld://gists/_registry` are unchanged. `repld gist lint` names the two gists whose API is now served nowhere: `docstring`, a public gist with no module docstring summary (it serves no skill), and `skill-name`, a gist named `exec`, `browser`, `peers` or `gists` (repld's own skills take the name).
 - The `/repld:docs` skill, replaced by the four subject skills. `docs` is no longer a reserved name: a gist called `docs` now gets its skill, and `exec`, `browser`, `peers` and `gists` are reserved instead.
 
 ## [0.28.0] - 2026-12-22
