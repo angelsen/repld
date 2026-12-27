@@ -34,12 +34,13 @@ Checks:
              gist served model-invocable with no description of its own is
              held to `skill-description` on its docstring summary, which is
              then what the model is shown.
-  docstring  A public gist with no module docstring summary and no
-             `__repld_skill__` description: it serves no skill, so its API
-             (`skill://<name>/api.md`) is served nowhere.
-  skill-name A public gist named after one of repld's own skills
-             (`help.BUILTIN_SKILLS`), which take the name first, so the gist
-             serves no skill and no API.
+  docstring  A public gist `skills.build_skills` serves no skill for, having
+             no description (`__repld_skill__`, a package's `SKILL.md`) and no
+             module docstring summary, so its API (`skill://<name>/api.md`) is
+             served nowhere.
+  skill-name A public gist whose name breaks the skill naming rule, or is one
+             of repld's own skills (`help.BUILTIN_SKILLS`, which take the name
+             first), so the gist serves no skill and no API.
 
 A package gist is linted file by file; its `__init__.py`'s `__repld_deps__`
 covers every submodule.
@@ -49,8 +50,9 @@ code) is checked too, mostly for what an agent writes when the generated
 skill is too thin:
   skill-name         A frontmatter `name` other than the directory's (the
                      served name is always the directory's), or a directory
-                     whose name, or a same-named module beside it, keeps the
-                     skill from being served at all.
+                     whose name (invalid, or one of repld's own skills for a
+                     skill with no code), or a same-named module beside it,
+                     keeps the skill from being served at all.
   skill-description  No `description`, one that never says when to use the
                      skill ("Use when ...", here or in `when_to_use`), or one
                      past the served limit.
@@ -606,34 +608,41 @@ def _check_served_summary(
 def _check_served_skill(
     path: Path, tree: ast.Module, ignores: dict[int, set[str]]
 ) -> list[Finding]:
-    """A finding when a public gist serves no skill, and so no `api.md`: its name is one of repld's own skills (`skill-name`), or nothing describes it (`docstring`)."""
+    """A finding when a public gist serves no skill, and so no `api.md`: its name is invalid or one of repld's own skills (`skill-name`), or nothing describes it (`docstring`)."""
     gists_dir = gists.gists_dir_of(path)
     name = gists.gist_name(path)
     if gists.gist_in_dir(gists_dir, name) != path or name.startswith("_"):
         return []
     line = tree.body[0].lineno if tree.body else 1
     served = skills.skill_name(name)
-    if served in {b.name for b in _help.BUILTIN_SKILLS}:
+    if served is None or served in {b.name for b in _help.BUILTIN_SKILLS}:
         if _is_ignored(line, "skill-name", ignores):
             return []
-        msg = (
-            f"'{served}' is one of repld's own skills, so this gist serves no skill "
-            "and its API is served nowhere: rename the gist"
+        why, fix = (
+            ("is not a valid skill name", "to lowercase letters, digits and single _")
+            if served is None
+            else ("is one of repld's own skills", "")
         )
+        msg = (
+            f"'{served or name}' {why}, so this gist serves no skill and its API is "
+            f"served nowhere: rename the gist {fix}"
+        ).rstrip()
         return [Finding(path, line, "skill-name", msg)]
-    has_skill_md = (path.parent / skills.SKILL_FILE).is_file()
-    stated = gist_api.skill_fields(tree).get("description")
-    if (path.name == "__init__.py" and has_skill_md) or (
-        isinstance(stated, str) and stated
-    ):
+    root = path.parent if path.name == "__init__.py" else None
+    try:
+        skill = skills._build_skill(name, path, root, menu_only=True)
+    except OSError, UnicodeDecodeError:
         return []
-    if gist_api._parse_summary(ast.get_docstring(tree)):
+    if skill is not None or _is_ignored(line, "docstring", ignores):
         return []
-    if _is_ignored(line, "docstring", ignores):
-        return []
+    described = (
+        "no module docstring summary and no SKILL.md description"
+        if root is not None and (root / skills.SKILL_FILE).is_file()
+        else "no module docstring summary"
+    )
     msg = (
-        "no module docstring summary, so this gist serves no skill and its API is "
-        f"served nowhere (no skill://{served or name}/api.md): open the file with a "
+        f"{described}, so this gist serves no skill and its API is "
+        f"served nowhere (no skill://{served}/api.md): open the file with a "
         "docstring whose first sentence says what the gist is"
     )
     return [Finding(path, line, "docstring", msg)]
@@ -717,6 +726,12 @@ def _check_skill_name(
     if gist.startswith("_"):
         msg = f"'{gist}' is private (leading _), so this skill is never served"
         return [Finding(skill_md, 1, "skill-name", msg)]
+    if entry is None and served in {b.name for b in _help.BUILTIN_SKILLS}:
+        msg = (
+            f"'{served}' is one of repld's own skills, so this skill is never served: "
+            "rename the directory"
+        )
+        return [Finding(skill_md, 1, "skill-name", msg)]
     if served is None:
         # A package gist's directory must stay an importable name.
         allowed = "single _" if entry is not None else "single _ or -"
@@ -753,6 +768,12 @@ def _check_skill_description(
             msg = (
                 "no description, so this skill is never served: add `description:` "
                 'saying what it does, then "Use when ..." naming the requests it fits'
+            )
+        elif not skills._build_description(entry):
+            msg = (
+                "no description and no module docstring summary, so this skill is "
+                "never served: add `description:` saying what it does, then "
+                '"Use when ..." naming the requests it fits'
             )
         else:
             msg = (

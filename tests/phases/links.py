@@ -41,6 +41,7 @@ def phase_12_gist_links(kernel: Kernel) -> None:
     _lint_skill_rules()
     _lint_served_summary()
     _lint_served_skill()
+    _lint_unserved_skill_shapes()
     _first_sight_dep_scan()
     _lint_scope()
     _registry_summary_already_here_check()
@@ -987,6 +988,72 @@ def _lint_served_skill() -> None:
     print(
         "  ✓ gist lint: docstring and skill-name on a gist that serves no skill; "
         "a skill description alone serves one"
+    )
+
+
+def _lint_unserved_skill_shapes() -> None:
+    """A package with a `SKILL.md` and no description or docstring, an invalid name, and a code-free dir named like a built-in skill: each served no skill, each named by lint."""
+    with _scratch_gists("repld-link-unserved-shapes-") as src:
+        pkg = src / "bare_pkg"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("X = 1\n")
+        (pkg / "SKILL.md").write_text("---\nuser-invocable: true\n---\nBody.\n")
+        (src / "BadName.py").write_text('"""Has a summary."""\n')
+        builtin_dir = src / "exec"
+        builtin_dir.mkdir()
+        (builtin_dir / "SKILL.md").write_text(
+            "---\ndescription: Mine. Use when x.\n---\nBody.\n"
+        )
+        found = {
+            label: [
+                (f.rule, f.message)
+                for f in gist_lint.lint_paths([path])
+                if f.rule in ("docstring", "skill-name", "skill-description")
+            ]
+            for label, path in {
+                "bare_pkg": pkg / "__init__.py",
+                "BadName": src / "BadName.py",
+                "exec": builtin_dir / "SKILL.md",
+            }.items()
+        }
+        b = Bridge(src.parent)
+        try:
+            listed = b.call("skills/list", {}, timeout=30)["result"]["skills"]
+        finally:
+            b.close()
+    served = {s["uri"]: s["frontmatter"].get("description") for s in listed}
+    assert_true(
+        "skill://bare-pkg/SKILL.md" not in served
+        and not any("badname" in u.lower() for u in served),
+        f"neither the bare package nor BadName is served ({sorted(served)})",
+    )
+    assert_true(
+        served.get("skill://exec/SKILL.md") != "Mine. Use when x.",
+        "a code-free exec dir does not replace the built-in skill",
+    )
+    assert_eq(
+        sorted(rule for rule, _ in found["bare_pkg"]),
+        ["docstring", "skill-description"],
+        f"the bare package: docstring and skill-description ({found['bare_pkg']})",
+    )
+    assert_true(
+        all("never served" in m or "serves no skill" in m for _, m in found["bare_pkg"])
+        and not any("summary is served" in m for _, m in found["bare_pkg"]),
+        f"the bare package's findings say it is not served ({found['bare_pkg']})",
+    )
+    assert_eq(
+        [rule for rule, _ in found["BadName"]],
+        ["skill-name"],
+        "a gist with an invalid skill name",
+    )
+    assert_eq(
+        [rule for rule, _ in found["exec"]],
+        ["skill-name"],
+        "a code-free dir named like a built-in skill",
+    )
+    print(
+        "  ✓ gist lint: a bare package with a SKILL.md, BadName.py and a code-free "
+        "exec dir, none served, each named"
     )
 
 
