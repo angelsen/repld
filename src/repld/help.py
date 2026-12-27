@@ -92,7 +92,7 @@ _PLAYBOOK = (
 
 
 # ---------------------------------------------------------------------------
-# PLAYBOOK (skill://gists/playbook.md resource — workflow methodology)
+# PLAYBOOK (skill://gists/playbook.md: workflow methodology)
 # ---------------------------------------------------------------------------
 
 PLAYBOOK = """\
@@ -249,7 +249,7 @@ or plain data transforms.
 """
 
 # ---------------------------------------------------------------------------
-# PRODUCTION (skill://gists/production.md resource — graduation guide)
+# PRODUCTION (skill://gists/production.md: graduation guide)
 # ---------------------------------------------------------------------------
 
 PRODUCTION = """\
@@ -414,7 +414,7 @@ Same core function, different framework. Data in, data out.
 """
 
 # ---------------------------------------------------------------------------
-# BROWSER_GUIDE (skill://browser/guide.md resource — comprehensive browser reference)
+# BROWSER_GUIDE (skill://browser/guide.md: comprehensive browser reference)
 # ---------------------------------------------------------------------------
 
 BROWSER_GUIDE = """\
@@ -1130,7 +1130,7 @@ Captchas (reCAPTCHA v2/v3, hCaptcha, Turnstile, Arkose):
 
 HTTP Basic/Digest auth (a 401 with WWW-Authenticate):
   Only intercepted on a tab with Fetch enabled (get()/open(), or explicit
-  capture — see "Network body capture" in skill://browser/internals.md); a watch()-attached tab always
+  capture, see "Network body capture" in skill://browser/internals.md); a watch()-attached tab always
   shows Chrome's credentials prompt. With no pre-arm the challenge follows
   the tab's claim: inside an agent action, or on a taken tab, it is
   cancelled outright — a clean failed request, never a guessed login; with
@@ -2150,7 +2150,7 @@ Tab (async unless noted):
   tab.cdp(method, **params)                               → dict
   tab.screencast(handler, **opts)                         → Screencast (stream repaints to handler(Frame); acked per frame, never stored; sc.stop())
 
-Tab — pin + gate bridge (see skill://browser/guide.md for pill lifecycle + heartbeat detail):
+Tab: pin + gate bridge (see skill://browser/guide.md for pill lifecycle + heartbeat detail):
   tab.pin(reason="", guard_unload=True)  → None  inject pill + guard (guard_unload=False for dev-loop tabs); idempotent
   tab.unpin()                            → None  remove pill + guard
   tab.confirm(prompt, **kw)              → bool  gate routed to pill UI

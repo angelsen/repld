@@ -1611,14 +1611,17 @@ def _build_resources() -> list[dict]:
     return list(STATIC_RESOURCES) + (list(_BROWSER_RESOURCES) if _has_browser() else [])
 
 
-def listing_state() -> tuple[tuple, tuple]:
-    """Cheap fingerprints of what `tools/list` and `resources/list` would say.
+def listing_state() -> tuple[tuple, tuple, tuple]:
+    """Cheap fingerprints of what `tools/list`, `resources/list` and the instructions' gist listing would say.
 
     Import-free, unlike `refresh_gist_tools`: `scan_tools` imports the owning
     gist, which must not happen on the poller's thread. A gist file's mtime
     stands in for its inferred schema, so an edit to a tool's signature changes it.
+    The third part moves only `kernel.cache`, whose instructions list every gist.
     """
-    return tool_listing_state(), (_has_browser(),)
+    from . import gists
+
+    return tool_listing_state(), (_has_browser(),), tuple(gists.scan())
 
 
 def tool_listing_state() -> tuple:
@@ -1641,7 +1644,7 @@ def tool_listing_state() -> tuple:
 def build_discovery_cache() -> dict:
     """Build the instructions, tools and resources for `kernel.cache`.
 
-    Same composition `discover`/`_tools_list`/`_resources_list` produce,
+    Same composition `discover`, `_tools_list` and `resources/list` produce,
     called once at boot so the bridge can answer MCP discovery methods without
     a live kernel (see `kernel._write_cache`).
     """
