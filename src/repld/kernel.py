@@ -1491,6 +1491,12 @@ def _boot_runtime(sock_path: Path, display: bool) -> None:
     # Before gists and `repld_init.py`: every user cell runs guarded from byte 1.
     killguard.install()
 
+    # The project's own packages import in every kernel, not only one run as
+    # `python -m repld`; first, as `-m` puts it, so the gist dirs land before it.
+    cwd = os.getcwd()
+    if cwd not in sys.path:
+        sys.path.insert(0, cwd)
+
     # 2c. Set up gist directories on sys.path with auto-reload.
     from . import gists as _gists
 

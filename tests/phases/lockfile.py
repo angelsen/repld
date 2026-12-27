@@ -702,7 +702,7 @@ def phase_5_init(_kernel: Kernel) -> None:
 
 
 def _init_guide_example(tmp: Path) -> None:
-    """The `repld_init.py` example `GUIDE_EXEC` teaches boots a spawned kernel:
+    """The `repld_init.py` example `GUIDE_EXEC` teaches boots a hand-started and a `repld start` kernel alike:
     `init_loaded`, one task labelled `server` in `repld tasks`, and `runner` its id, a str."""
     from repld import help as help_mod
 
@@ -727,29 +727,42 @@ def _init_guide_example(tmp: Path) -> None:
         "def create_app() -> App:\n"
         "    return App()\n"
     )
-    # `repld start` spawns `python -m repld`, which puts the project dir on
-    # `sys.path` for `myapp`; a hand-started `repld` console script does not.
-    started = _repld(tmp, "start")
-    assert_eq(started.returncode, 0, f"repld start ({started.stderr!r})")
     try:
-        ran = _repld(tmp, "exec", "print(type(runner).__name__)")
-        assert_eq(ran.stdout.strip(), "str", f"runner is a str ({ran.stderr!r})")
-        log = _repld(tmp, "log", "-n", "200").stdout
-        assert_true(
-            "repld_init.py loaded" in log and "repld_init.py raised" not in log,
-            f"the guide's example pushes init_loaded ({log[-500:]!r})",
+        k = Kernel(tmp)
+        try:
+            _check_guide_example(tmp, "hand-started")
+        finally:
+            k.stop()
+        started = _repld(tmp, "start")
+        assert_eq(started.returncode, 0, f"repld start ({started.stderr!r})")
+        try:
+            _check_guide_example(tmp, "repld start")
+        finally:
+            _repld(tmp, "stop")
+        print(
+            "  ✓ GUIDE_EXEC's repld_init.py example boots its server as a task, "
+            "hand-started and under repld start"
         )
-        listed = json.loads(_repld(tmp, "tasks", "--json").stdout)["tasks"]
-        assert_eq(
-            [t["label"] for t in listed if t["label"]],
-            ["server"],
-            "one task, labelled server",
-        )
-        print("  ✓ GUIDE_EXEC's repld_init.py example boots its server as a task")
     finally:
-        _repld(tmp, "stop")
         shutil.rmtree(tmp / "myapp", ignore_errors=True)
         (tmp / "repld_init.py").unlink()
+
+
+def _check_guide_example(tmp: Path, how: str) -> None:
+    """The guide's bootstrap ran clean in the kernel up at *tmp*, started *how*."""
+    ran = _repld(tmp, "exec", "print(type(runner).__name__)")
+    assert_eq(ran.stdout.strip(), "str", f"{how}: runner is a str ({ran.stderr!r})")
+    log = _repld(tmp, "log", "-n", "200").stdout
+    assert_true(
+        "repld_init.py loaded" in log and "repld_init.py raised" not in log,
+        f"{how}: the guide's example pushes init_loaded ({log[-500:]!r})",
+    )
+    listed = json.loads(_repld(tmp, "tasks", "--json").stdout)["tasks"]
+    assert_eq(
+        [t["label"] for t in listed if t["label"]],
+        ["server"],
+        f"{how}: one task, labelled server",
+    )
 
 
 def _init_tool_cached(tmp: Path) -> None:
