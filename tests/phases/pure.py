@@ -298,6 +298,11 @@ def _format_args() -> None:
         "x=...",
         "a default past the limit is cut to ...",
     )
+    assert_eq(
+        fmt("def f(cfg={\n 'a': 1,\n 'b': [2, 3],\n}, s=\"l1\\nl2\"): ..."),
+        "cfg={'a': 1, 'b': [2, 3]}, s='l1\\nl2'",
+        "a multi-line default and an escaped newline render on one line",
+    )
     assert_eq(fmt("def f(): ..."), "", "no args")
     with tempfile.TemporaryDirectory() as d:
         gist = Path(d) / "spring.py"

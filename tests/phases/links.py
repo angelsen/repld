@@ -999,6 +999,21 @@ def _lint_unserved_skill_shapes() -> None:
         (pkg / "__init__.py").write_text("X = 1\n")
         (pkg / "SKILL.md").write_text("---\nuser-invocable: true\n---\nBody.\n")
         (src / "BadName.py").write_text('"""Has a summary."""\n')
+        long_name = "g" * 70
+        invalid = ("a__b", "trail_", long_name)
+        for name in invalid:
+            (src / f"{name}.py").write_text('"""Has a summary."""\n')
+        user = src.parent / "user_gists"
+        (user / "peers").mkdir(parents=True)
+        (user / "peers" / "SKILL.md").write_text(
+            "---\ndescription: Mine. Use when x.\n---\nBody.\n"
+        )
+        with unittest.mock.patch("repld.paths.global_gists_dir", return_value=user):
+            peers_found = [
+                (f.rule, f.message)
+                for f in gist_lint.lint_paths([user / "peers" / "SKILL.md"])
+                if f.rule == "skill-name"
+            ]
         builtin_dir = src / "exec"
         builtin_dir.mkdir()
         (builtin_dir / "SKILL.md").write_text(
@@ -1014,6 +1029,7 @@ def _lint_unserved_skill_shapes() -> None:
                 "bare_pkg": pkg / "__init__.py",
                 "BadName": src / "BadName.py",
                 "exec": builtin_dir / "SKILL.md",
+                **{name: src / f"{name}.py" for name in invalid},
             }.items()
         }
         b = Bridge(src.parent)
@@ -1026,6 +1042,10 @@ def _lint_unserved_skill_shapes() -> None:
         "skill://bare-pkg/SKILL.md" not in served
         and not any("badname" in u.lower() for u in served),
         f"neither the bare package nor BadName is served ({sorted(served)})",
+    )
+    assert_true(
+        not any(f"skill://{n.replace('_', '-')}/SKILL.md" in served for n in invalid),
+        f"no invalid name is served ({sorted(served)})",
     )
     assert_true(
         served.get("skill://exec/SKILL.md") != "Mine. Use when x.",
@@ -1051,9 +1071,20 @@ def _lint_unserved_skill_shapes() -> None:
         ["skill-name"],
         "a code-free dir named like a built-in skill",
     )
+    for name in invalid:
+        assert_true(
+            [rule for rule, _ in found[name]] == ["skill-name"]
+            and "not a valid skill name" in found[name][0][1],
+            f"{name}.py: skill-name, not a valid skill name ({found[name]})",
+        )
+    assert_true(
+        len(peers_found) == 1 and "repld's own skills" in peers_found[0][1],
+        f"a user-scope code-free peers dir: skill-name, repld's own ({peers_found})",
+    )
     print(
-        "  ✓ gist lint: a bare package with a SKILL.md, BadName.py and a code-free "
-        "exec dir, none served, each named"
+        "  ✓ gist lint: a bare package with a SKILL.md, BadName.py, a__b.py, trail_.py, "
+        "a 70-character name and a code-free exec dir, none served, each named; "
+        "a user-scope peers dir named as repld's own"
     )
 
 

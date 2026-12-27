@@ -299,6 +299,52 @@ def _spawned_kernel_owns_overlay(tmp: Path) -> None:
         )
 
 
+def _started_kernel_imports_project(tmp: Path) -> None:
+    """A kernel `repld start` spawns in a project with a `./.venv` imports the project's own modules."""
+    from repld import paths
+
+    proj = tmp / "importproj"
+    proj.mkdir()
+    if _make_venv(proj, python="3.14") is None:
+        print("  ⚠ uv can't build a 3.14 project venv — skipping project import check")
+        return
+    (proj / "mymod.py").write_text("X = 1\n")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in (bind.SENTINEL, "VIRTUAL_ENV", "REPLD_SOCKET", "UV_RUN_RECURSION_DEPTH")
+    }
+    repld = [str(Path(sys.executable).parent / "repld"), "--project", str(proj)]
+    try:
+        started = subprocess.run(
+            [*repld, "start"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        assert_eq(started.returncode, 0, f"repld start succeeded ({started.stderr!r})")
+        assert_true(
+            paths.lock_for(paths.socket_path(proj)).exists(), "the kernel is up"
+        )
+        ran = subprocess.run(
+            [*repld, "exec", "import mymod; print(mymod.X)"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert_eq(ran.stdout.strip(), "1", f"mymod imports ({ran.stderr!r})")
+        print("  ✓ a `repld start` kernel bound to ./.venv imports the project's mymod")
+    finally:
+        subprocess.run(
+            [*repld, "stop"], env=env, capture_output=True, timeout=60, check=False
+        )
+
+
 def phase_16_venv_binding(_kernel: Kernel) -> None:
     tmp = Path(tempfile.mkdtemp(prefix="repld-venv-"))
     orig_cwd = os.getcwd()
@@ -565,6 +611,7 @@ def phase_16_venv_binding(_kernel: Kernel) -> None:
         _systemd_spawn_live(tmp)
         _stop_restart_race(tmp)
         _spawned_kernel_owns_overlay(tmp)
+        _started_kernel_imports_project(tmp)
     finally:
         os.chdir(orig_cwd)
         if orig_virtual_env is None:

@@ -554,7 +554,8 @@ def _listing_changes_by_kind(b: Bridge, gists_dir: Path) -> None:
     """A tool-less gist's rename or summary edit moves only `kernel.cache`'s
     instructions and their parts, no `resources/list_changed`; dropping `browser` sends one
     `tools/list_changed` and one `resources/list_changed`, leaving the cache's
-    resources the registry alone."""
+    and `resources/list`'s resources the registry alone and `repld://browser/tabs`
+    `-32002`; restoring it sends one of each again and serves all five."""
     tools_changed = "notifications/tools/list_changed"
     resources_changed = "notifications/resources/list_changed"
     cache = paths.cache_for(paths.socket_path(gists_dir.parent))
@@ -604,13 +605,41 @@ def _listing_changes_by_kind(b: Bridge, gists_dir: Path) -> None:
                 break
             time.sleep(0.2)
         assert_eq(uris, registry, "kernel.cache's resources with no browser")
+        assert_eq(_listed_uris(b), registry, "resources/list with no browser")
+        assert_eq(
+            _read_error(b, "repld://browser/tabs"),
+            -32002,
+            "repld://browser/tabs with no browser",
+        )
     finally:
         b.exec("browser = _smoke_saved_browser\ndel _smoke_saved_browser")
-        _drain(b, (tools_changed, resources_changed), 6.0)
+        restored = _drain(b, (tools_changed, resources_changed), 6.0)
+    assert_eq(
+        sorted(restored),
+        [resources_changed, tools_changed],
+        "restoring browser sends one of each list_changed",
+    )
+    listed = _listed_uris(b)
+    assert_eq(len(listed), 5, f"resources/list with browser back ({listed})")
+    assert_eq(
+        _read_error(b, "repld://browser/tabs"), None, "repld://browser/tabs reads again"
+    )
     print(
         "  ✓ a tool-less gist's rename and summary edit move only the cached "
-        "instructions; dropping browser sends one of each list_changed"
+        "instructions; dropping browser sends one of each list_changed and lists "
+        "the registry alone, tabs -32002; restoring it sends one of each again, "
+        "lists 5, tabs reads"
     )
+
+
+def _listed_uris(b: Bridge) -> list[str]:
+    """The uris `resources/list` names, in its order."""
+    return [r["uri"] for r in b.call("resources/list", {})["result"]["resources"]]
+
+
+def _read_error(b: Bridge, uri: str) -> int | None:
+    """The JSON-RPC error code a `resources/read` of *uri* answers, or None for a read."""
+    return b.call("resources/read", {"uri": uri}).get("error", {}).get("code")
 
 
 def _drain(b: Bridge, methods: tuple[str, ...], seconds: float) -> list[str]:

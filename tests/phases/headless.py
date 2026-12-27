@@ -589,7 +589,14 @@ def _stale_cached_resources_refused(tmp: Path) -> None:
                     core_schemas.REGISTRY_RESOURCE["uri"] in uris,
                     f"{flags or 'plain'}: the registry is still listed from the cache",
                 )
-                for uri in [*stale, "repld://browser/nonsense"]:
+                unserved = [
+                    "repld://browser/nonsense",
+                    "repld://browser/tabs/",
+                    "REPLD://browser/tabs",
+                    "repld://browser/tabs?x=1",
+                    " repld://browser/tabs",
+                ]
+                for uri in [*stale, *unserved]:
                     resp = b.call("resources/read", {"uri": uri}, timeout=10)
                     assert_eq(
                         resp.get("error", {}).get("code"),
@@ -605,7 +612,7 @@ def _stale_cached_resources_refused(tmp: Path) -> None:
         print(
             "  ✓ a stale cached repld://docs or repld://gists address: unlisted "
             "(plain and --user-gists none), -32002, no spawn; "
-            "repld://browser/nonsense the same"
+            "repld://browser/nonsense and four near-misses of tabs the same"
         )
     finally:
         cache_path.write_text(original)
