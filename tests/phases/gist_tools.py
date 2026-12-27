@@ -11,7 +11,7 @@ from pathlib import Path
 
 from harness import Bridge, Kernel, assert_eq, assert_true, content_text
 
-from repld import paths
+from repld import core_schemas, paths
 
 
 def phase_9_gist_tools(kernel: Kernel) -> None:
@@ -34,6 +34,7 @@ def phase_9_gist_tools(kernel: Kernel) -> None:
         _tool_input_validation(b, gists_dir)
         _reserved_tool_names(b, gists_dir)
         _list_changed(b, gists_dir)
+        _listing_changes_by_kind(b, gists_dir)
         _imported_on_loop(b, gists_dir)
         _sync_handler_defers(b, gists_dir)
         _package_gist(b, gists_dir)
@@ -547,6 +548,106 @@ def _list_changed(b: Bridge, gists_dir: Path) -> None:
     print(
         "  ✓ tools/list_changed on gist tool add and remove, kernel.cache kept in step"
     )
+
+
+def _listing_changes_by_kind(b: Bridge, gists_dir: Path) -> None:
+    """A tool-less gist's rename or summary edit moves only `kernel.cache`'s
+    instructions and their parts, no `resources/list_changed`; dropping `browser` sends one
+    `tools/list_changed` and one `resources/list_changed`, leaving the cache's
+    resources the registry alone."""
+    tools_changed = "notifications/tools/list_changed"
+    resources_changed = "notifications/resources/list_changed"
+    cache = paths.cache_for(paths.socket_path(gists_dir.parent))
+    _drain(b, (tools_changed, resources_changed), 3.0)
+    first = gists_dir / "smoke_quiet.py"
+    renamed = gists_dir / "smoke_hushed.py"
+    _write(first, '"""Smoketest quiet gist."""\n')
+    try:
+        assert_true(
+            _cache_instructions_say(cache, "smoke_quiet"), "cache names the new gist"
+        )
+        _drain(b, (tools_changed, resources_changed), 3.0)
+        first.rename(renamed)
+        assert_true(
+            _cache_instructions_say(cache, "smoke_hushed"),
+            "kernel.cache's instructions carry the renamed gist",
+        )
+        _write(renamed, '"""Smoketest hushed summary."""\n')
+        assert_true(
+            _cache_instructions_say(cache, "Smoketest hushed summary", part="gists"),
+            "kernel.cache's instruction parts carry the edited summary",
+        )
+        assert_eq(
+            _drain(b, (resources_changed,), 6.0),
+            [],
+            "a tool-less gist's rename and summary edit send no resources/list_changed",
+        )
+    finally:
+        first.unlink(missing_ok=True)
+        renamed.unlink(missing_ok=True)
+
+    _drain(b, (tools_changed, resources_changed), 3.0)
+    content_text(b.exec("_smoke_saved_browser = browser\ndel browser"))
+    try:
+        seen = _drain(b, (tools_changed, resources_changed), 6.0)
+        assert_eq(
+            sorted(seen),
+            [resources_changed, tools_changed],
+            "deleting browser sends one of each list_changed",
+        )
+        registry = [core_schemas.REGISTRY_RESOURCE["uri"]]
+        deadline = time.monotonic() + 6.0
+        uris: list[str] = []
+        while time.monotonic() < deadline:
+            uris = [r["uri"] for r in json.loads(cache.read_text())["resources"]]
+            if uris == registry:
+                break
+            time.sleep(0.2)
+        assert_eq(uris, registry, "kernel.cache's resources with no browser")
+    finally:
+        b.exec("browser = _smoke_saved_browser\ndel _smoke_saved_browser")
+        _drain(b, (tools_changed, resources_changed), 6.0)
+    print(
+        "  ✓ a tool-less gist's rename and summary edit move only the cached "
+        "instructions; dropping browser sends one of each list_changed"
+    )
+
+
+def _drain(b: Bridge, methods: tuple[str, ...], seconds: float) -> list[str]:
+    """The methods of every notification in *methods* that arrives over *seconds*."""
+    seen: list[str] = []
+    deadline = time.monotonic() + seconds
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            m = b.wait_notification(
+                "", where=lambda n: n.get("method") in methods, timeout=left
+            )
+        except TimeoutError:
+            break
+        seen.append(m["method"])
+    return seen
+
+
+def _cache_instructions_say(
+    cache: Path, text: str, *, part: str | None = None, timeout: float = 6.0
+) -> bool:
+    """Whether `kernel.cache`'s instructions, or their `instruction_parts[part]`, come to contain *text* within *timeout*.
+
+    A crowded gist listing names gists without their summaries, so a summary
+    is looked for in the `gists` part.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        cached = json.loads(cache.read_text())
+        said = (
+            cached["instructions"]
+            if part is None
+            else cached["instruction_parts"][part]
+        )
+        if text in json.dumps(said):
+            return True
+        time.sleep(0.2)
+    return False
 
 
 def _imported_on_loop(b: Bridge, gists_dir: Path) -> None:

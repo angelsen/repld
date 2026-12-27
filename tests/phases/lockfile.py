@@ -589,6 +589,8 @@ def phase_5_init(_kernel: Kernel) -> None:
         # 5. A tool gist the bootstrap writes is in the boot-time kernel.cache.
         _init_tool_cached(tmp)
 
+        _init_guide_example(tmp)
+
         # 6. The flag is gone, not silently ignored.
         rc = _repld(tmp, "--init", "repld_init.py")
         assert_true(rc.returncode != 0, "--init is rejected, not accepted as a no-op")
@@ -697,6 +699,57 @@ def phase_5_init(_kernel: Kernel) -> None:
             k.stop()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _init_guide_example(tmp: Path) -> None:
+    """The `repld_init.py` example `GUIDE_EXEC` teaches boots a spawned kernel:
+    `init_loaded`, one task labelled `server` in `repld tasks`, and `runner` its id, a str."""
+    from repld import help as help_mod
+
+    lines = help_mod.GUIDE_EXEC.splitlines()
+    start = next(
+        i
+        for i, line in enumerate(lines)
+        if "boot your service inside the kernel" in line
+    )
+    end = next(i for i in range(start, len(lines)) if lines[i] and lines[i][:2] != "  ")
+    (tmp / "repld_init.py").write_text(
+        "\n".join(line.removeprefix("  ") for line in lines[start:end]) + "\n"
+    )
+    (tmp / "myapp").mkdir()
+    (tmp / "myapp" / "__init__.py").write_text("")
+    (tmp / "myapp" / "server.py").write_text(
+        "import asyncio\n\n\n"
+        "class App:\n"
+        "    async def start(self) -> None:\n"
+        "        while True:\n"
+        "            await asyncio.sleep(0.1)\n\n\n"
+        "def create_app() -> App:\n"
+        "    return App()\n"
+    )
+    # `repld start` spawns `python -m repld`, which puts the project dir on
+    # `sys.path` for `myapp`; a hand-started `repld` console script does not.
+    started = _repld(tmp, "start")
+    assert_eq(started.returncode, 0, f"repld start ({started.stderr!r})")
+    try:
+        ran = _repld(tmp, "exec", "print(type(runner).__name__)")
+        assert_eq(ran.stdout.strip(), "str", f"runner is a str ({ran.stderr!r})")
+        log = _repld(tmp, "log", "-n", "200").stdout
+        assert_true(
+            "repld_init.py loaded" in log and "repld_init.py raised" not in log,
+            f"the guide's example pushes init_loaded ({log[-500:]!r})",
+        )
+        listed = json.loads(_repld(tmp, "tasks", "--json").stdout)["tasks"]
+        assert_eq(
+            [t["label"] for t in listed if t["label"]],
+            ["server"],
+            "one task, labelled server",
+        )
+        print("  ✓ GUIDE_EXEC's repld_init.py example boots its server as a task")
+    finally:
+        _repld(tmp, "stop")
+        shutil.rmtree(tmp / "myapp", ignore_errors=True)
+        (tmp / "repld_init.py").unlink()
 
 
 def _init_tool_cached(tmp: Path) -> None:

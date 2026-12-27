@@ -563,6 +563,36 @@ def _bridge_served_tools(tmp: Path) -> None:
         b.close()
 
 
+def _stale_cached_resources_refused(tmp: Path) -> None:
+    """A deleted address a `kernel.cache` still lists is `-32002` from a cold bridge, which starts no kernel for it."""
+    stop_kernel_at(tmp)
+    cache_path = paths.cache_for(paths.socket_path(tmp))
+    original = cache_path.read_text()
+    cached = json.loads(original)
+    stale = ["repld://docs/guide", "repld://gists/userg"]
+    cached["resources"] += [
+        {"uri": uri, "name": uri, "mimeType": "text/markdown"} for uri in stale
+    ]
+    cache_path.write_text(json.dumps(cached))
+    b = Bridge(tmp)
+    try:
+        _handshake(b)
+        for uri in stale:
+            resp = b.call("resources/read", {"uri": uri}, timeout=10)
+            assert_eq(
+                resp.get("error", {}).get("code"), -32002, f"{uri} read from the cache"
+            )
+        assert_true(
+            not lock_path_for(tmp).exists(), "a stale cached address spawned no kernel"
+        )
+        print(
+            "  ✓ a stale cached repld://docs or repld://gists address: -32002, no spawn"
+        )
+    finally:
+        b.close()
+        cache_path.write_text(original)
+
+
 def _lazy_discovery_from_cache(tmp: Path) -> None:
     """No kernel running: discovery is served from `kernel.cache`, not by
     spawning one. A real `tools/call` still spawns and reconciles via
@@ -1518,6 +1548,7 @@ def phase_15_headless(_kernel: Kernel) -> None:
         _skills_served_cold()
         _user_gists_flag()
         _bridge_served_tools(tmp)
+        _stale_cached_resources_refused(tmp)
         _lazy_discovery_from_cache(tmp)
         _cold_jsonrpc_edges(tmp)
         _bridge_tool_bypass_error(tmp)

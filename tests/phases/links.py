@@ -942,7 +942,7 @@ def _lint_served_skill() -> None:
         "nodoc": "X = 1\n",
         "blank": '"""\n"""\nX = 1\n',
         "documented": '"""Weather lookups."""\n',
-        "own_desc": '__repld_skill__ = {"description": "W. Use when y."}\n',
+        "skilldesc": '__repld_skill__ = {"description": "W. Use when y."}\n',
         "ignored": "X = 1  # gistlint: ignore=docstring\n",
         "_private": "X = 1\n",
         "exec": '"""Runs things."""\n',
@@ -961,6 +961,17 @@ def _lint_served_skill() -> None:
             )
             for name in sources
         }
+        b = Bridge(src.parent)
+        try:
+            listed = b.call("skills/list", {}, timeout=30)["result"]["skills"]
+        finally:
+            b.close()
+    served = {s["uri"]: s["frontmatter"].get("description") for s in listed}
+    assert_eq(
+        served.get("skill://skilldesc/SKILL.md"),
+        "W. Use when y.",
+        "a gist with only a __repld_skill__ description is served as a skill",
+    )
     assert_eq(
         {name: rules for name, rules in found.items() if rules},
         {
@@ -973,7 +984,10 @@ def _lint_served_skill() -> None:
         },
         "only a public gist with no summary, or one named like a built-in skill",
     )
-    print("  ✓ gist lint: docstring and skill-name on a gist that serves no skill")
+    print(
+        "  ✓ gist lint: docstring and skill-name on a gist that serves no skill; "
+        "a skill description alone serves one"
+    )
 
 
 def _first_sight_dep_scan() -> None:

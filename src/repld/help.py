@@ -1231,7 +1231,7 @@ Never navigate an iframe directly — it destroys the embedded session.
 """
 
 # ---------------------------------------------------------------------------
-# BROWSER_INTERNALS (skill://browser/internals.md resource)
+# BROWSER_INTERNALS (skill://browser/internals.md)
 # ---------------------------------------------------------------------------
 
 BROWSER_INTERNALS = """\
@@ -2289,8 +2289,9 @@ Discovery (what each field says, and where it is shown):
   Module docstring summary (the first line, continued to the end of that
     sentence): the gist's line in the server instructions (cut to 70
     characters), the first line of its api.md, `repld gist list`, and the
-    skill description when none is set. A public gist with none serves no
-    skill and so no api.md (lint: docstring).
+    skill description when none is set. A public gist with neither a summary
+    nor a skill description serves no skill and so no api.md (lint:
+    docstring).
   __repld_help__ = "...": replaces the summary in the instructions line,
     read from the imported module only, so it
     shows once the kernel has imported the gist.
