@@ -271,25 +271,57 @@ def _format_args() -> None:
         return gist_api._format_args(fn.args, skip_self=skip_self)
 
     assert_eq(
-        fmt("def f(a, b: int, c=1): ..."), "a, b: int, c=", "defaults align right"
+        fmt("def f(a, b: int, c=1): ..."), "a, b: int, c=1", "defaults align right"
     )
     assert_eq(
         fmt("def f(a, /, b=2, *, k, o: str = 'x'): ..."),
-        "a, b=, *, k, o: str=",
+        "a, b=2, *, k, o: str = 'x'",
         "posonly + kwonly",
     )
     assert_eq(
         fmt("def f(*args, k=None, **kw): ..."),
-        "*args, k=, **kw",
+        "*args, k=None, **kw",
         "vararg replaces bare *",
     )
     assert_eq(
         fmt("def f(self, x=1): ...", skip_self=True),
-        "x=",
+        "x=1",
         "skip_self keeps default alignment",
     )
+    assert_eq(
+        fmt("def f(spring_factor: float = 1.5, datum: str = DATUM, n=-1): ..."),
+        "spring_factor: float = 1.5, datum: str = DATUM, n=-1",
+        "a default's source text, a name included",
+    )
+    assert_eq(
+        fmt(f"def f(x={list(range(30))!r}): ..."),
+        "x=...",
+        "a default past the limit is cut to ...",
+    )
     assert_eq(fmt("def f(): ..."), "", "no args")
-    print("  ✓ gist_api._format_args: positional, keyword-only, variadic, skip_self")
+    with tempfile.TemporaryDirectory() as d:
+        gist = Path(d) / "spring.py"
+        gist.write_text(
+            '"""Springs."""\n'
+            "class Spring:\n"
+            "    def __init__(self, k: float = 2.0): ...\n"
+            "def settle(spring_factor: float = 1.5, *, datum: str = 'WGS84'): ...\n"
+        )
+        api = gist_api.format_api(gist, "spring")
+        assert_true(
+            "Spring(k: float = 2.0)" in api
+            and "settle(spring_factor: float = 1.5, *, datum: str = 'WGS84')" in api,
+            f"api.md names each default {api!r}",
+        )
+        assert_eq(
+            gist_api.signature_for_path(gist),
+            "Spring(k: float = 2.0)",
+            "the instructions' constructor line names its default",
+        )
+    print(
+        "  ✓ gist_api._format_args: positional, keyword-only, variadic, skip_self, "
+        "defaults as source text in api.md and the instructions"
+    )
 
 
 def _ws_ping_policy() -> None:

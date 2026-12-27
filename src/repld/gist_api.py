@@ -22,6 +22,8 @@ from pathlib import Path
 _parse_cache: dict[str, tuple[float, ast.Module | None]] = {}
 _surface_cache: dict[str, tuple[tuple[float | None, ...], ast.Module]] = {}
 _SENTENCE_END = re.compile(r"[.!?:](?=\s|$)")
+# A default longer than this renders as `...`: a signature line stays one line.
+_DEFAULT_MAX = 40
 
 
 def _parse(path: Path) -> ast.Module | None:
@@ -256,38 +258,42 @@ def _format_function(
 
 
 def _format_args(args: ast.arguments, skip_self: bool = False) -> str:
-    """Compact argument string: names, annotations and `=` for defaults."""
-    parts: list[str] = []
+    """Compact argument string: names, annotations and each default's source text, a long one cut to `...`."""
     pos_args = args.posonlyargs + args.args
+    defaults: list[ast.expr | None] = [None] * (len(pos_args) - len(args.defaults))
+    defaults += args.defaults
+    positional = list(zip(pos_args, defaults, strict=True))
     if skip_self:
-        pos_args = pos_args[1:]
-    first_default = len(pos_args) - len(args.defaults)
-
-    for i, arg in enumerate(pos_args):
-        s = arg.arg
-        if arg.annotation:
-            s += f": {ast.unparse(arg.annotation)}"
-        if i >= first_default:
-            s += "="
-        parts.append(s)
+        positional = positional[1:]
+    parts = [_format_param(a, d) for a, d in positional]
 
     if args.vararg:
         parts.append(f"*{args.vararg.arg}")
     elif args.kwonlyargs:
         parts.append("*")
 
-    for arg, default in zip(args.kwonlyargs, args.kw_defaults):
-        s = arg.arg
-        if arg.annotation:
-            s += f": {ast.unparse(arg.annotation)}"
-        if default is not None:
-            s += "="
-        parts.append(s)
+    parts.extend(
+        _format_param(a, d)
+        for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True)
+    )
 
     if args.kwarg:
         parts.append(f"**{args.kwarg.arg}")
 
     return ", ".join(parts)
+
+
+def _format_param(arg: ast.arg, default: ast.expr | None) -> str:
+    """One parameter as `name`, `name: T`, `name=default` or `name: T = default`."""
+    text = arg.arg
+    if arg.annotation:
+        text += f": {ast.unparse(arg.annotation)}"
+    if default is None:
+        return text
+    value = ast.unparse(default)
+    if len(value) > _DEFAULT_MAX:
+        value = "..."
+    return f"{text} = {value}" if arg.annotation else f"{text}={value}"
 
 
 def _param_records(args: ast.arguments) -> list[dict]:

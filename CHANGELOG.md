@@ -32,6 +32,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The exec guide's `repld_init.py` example started its server with `asyncio.create_task`, which raises "no running event loop" in a bootstrap with no top-level `await`; it uses `defer(app.start(), "server")`.
 - A `repld_init.py` that raises now pushes `init_error` with its traceback. It pushed `init_loaded`, the traceback only in `repld log`.
+- A gist's `api.md` and the instructions' constructor lines show each parameter's default (`spring_factor: float = 1.5`), a long one as `...`; they showed a bare `=` (`spring_factor: float=`), so a model reading a gist's API could not tell what a default was.
 - `# gistlint: ignore=tool-name` never suppressed anything: the comment was read only up to the hyphen. Rule names with a hyphen (`tool-name`, the new `skill-fields`) are now matched whole.
 - `repld gist rm NAME` on a gist that is not a link (a clone from `gist add owner/repo`, or any gist in `./gists` or `~/.repld/gists`) says what it is and where, and that `rm` only unlinks; it said only "not linked".
 - `repld gist add NAME` for a name no project has registered suggests the closest registered names instead of printing every known project path.
