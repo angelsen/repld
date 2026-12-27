@@ -448,7 +448,14 @@ class Bridge:
                 tools = core_schemas.strip_output_schemas(tools)
             return self._complete({"tools": tools})
         if method == "resources/list":
-            resources = cache["resources"] if cache else core_schemas.STATIC_RESOURCES
+            resources = core_schemas.STATIC_RESOURCES
+            if cache:
+                # An older kernel's cache may list addresses since deleted.
+                resources = [
+                    r
+                    for r in cache["resources"]
+                    if r.get("uri") in core_schemas.KERNEL_RESOURCE_URIS
+                ]
             return self._complete({"resources": resources})
         return self._complete({"resourceTemplates": []})
 

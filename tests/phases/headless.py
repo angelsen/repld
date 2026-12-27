@@ -564,7 +564,7 @@ def _bridge_served_tools(tmp: Path) -> None:
 
 
 def _stale_cached_resources_refused(tmp: Path) -> None:
-    """A deleted address a `kernel.cache` still lists, or an unknown `repld://browser/` one, is `-32002` from a cold bridge, which starts no kernel for it."""
+    """A cold bridge lists no deleted address a `kernel.cache` still names, and reads it, or an unknown `repld://browser/` one, as `-32002` with no kernel started."""
     stop_kernel_at(tmp)
     cache_path = paths.cache_for(paths.socket_path(tmp))
     original = cache_path.read_text()
@@ -579,6 +579,16 @@ def _stale_cached_resources_refused(tmp: Path) -> None:
             b = Bridge(tmp, *flags)
             try:
                 _handshake(b)
+                listed = b.call("resources/list", {}, timeout=10)["result"]
+                uris = {r["uri"] for r in listed["resources"]}
+                assert_true(
+                    not uris & set(stale),
+                    f"{flags or 'plain'}: a stale cached address is not listed ({sorted(uris)})",
+                )
+                assert_true(
+                    core_schemas.REGISTRY_RESOURCE["uri"] in uris,
+                    f"{flags or 'plain'}: the registry is still listed from the cache",
+                )
                 for uri in [*stale, "repld://browser/nonsense"]:
                     resp = b.call("resources/read", {"uri": uri}, timeout=10)
                     assert_eq(
@@ -593,8 +603,8 @@ def _stale_cached_resources_refused(tmp: Path) -> None:
             finally:
                 b.close()
         print(
-            "  ✓ a stale cached repld://docs or repld://gists address: "
-            "-32002, no spawn (plain and --user-gists none); "
+            "  ✓ a stale cached repld://docs or repld://gists address: unlisted "
+            "(plain and --user-gists none), -32002, no spawn; "
             "repld://browser/nonsense the same"
         )
     finally:
