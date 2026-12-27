@@ -566,7 +566,9 @@ def _skill_pointers_served() -> None:
     for path in sorted(src.rglob("*.py")):
         text = path.read_text()
         mod = str(path.relative_to(src))
-        deleted += [f"{mod}: {m}" for m in re.findall(r"repld://(?:docs|help)\S*", text)]
+        deleted += [
+            f"{mod}: {m}" for m in re.findall(r"repld://(?:docs|help)\S*", text)
+        ]
         for uri in re.findall(r"skill://[\w.-]+/[\w./-]*[\w]", text):
             if not uri.startswith(("skill://<", "skill://{")):
                 named.setdefault(uri, mod)

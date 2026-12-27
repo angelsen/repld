@@ -590,7 +590,9 @@ def phase_8_gist_resources(kernel: Kernel) -> None:
             assert_eq(resp["error"]["data"], {"uri": uri}, "and names the uri")
         resp = b.call("resources/read", {})
         assert_eq(resp["error"]["code"], -32602, "a missing uri is invalid params")
-        print("  ✓ warm: the deleted doc and gist addresses -> -32002, no uri -> -32602")
+        print(
+            "  ✓ warm: the deleted doc and gist addresses -> -32002, no uri -> -32602"
+        )
         _old_uris_cold()
 
         # scan_deps survives a dep whose dotted parent is missing —

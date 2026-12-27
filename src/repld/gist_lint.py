@@ -623,9 +623,9 @@ def _check_served_skill(
         return [Finding(path, line, "skill-name", msg)]
     has_skill_md = (path.parent / skills.SKILL_FILE).is_file()
     stated = gist_api.skill_fields(tree).get("description")
-    if (
-        path.name == "__init__.py" and has_skill_md
-    ) or (isinstance(stated, str) and stated):
+    if (path.name == "__init__.py" and has_skill_md) or (
+        isinstance(stated, str) and stated
+    ):
         return []
     if gist_api._parse_summary(ast.get_docstring(tree)):
         return []

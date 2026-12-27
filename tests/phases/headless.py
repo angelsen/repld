@@ -362,7 +362,7 @@ def _user_gists_flag() -> None:
     ).stdout.strip()
     env: dict[str, str | None] = {"HOME": str(home), "UV_CACHE_DIR": cache}
 
-    def told(b: Bridge) -> tuple[dict, list[str], str, list[str]]:
+    def told(b: Bridge) -> tuple[dict, list[str], str]:
         listed = b.call("skills/list", {}, timeout=10)["result"]["skills"]
         skills = {
             s["frontmatter"]["name"]: s["frontmatter"]["disable-model-invocation"]
@@ -419,9 +419,7 @@ def _user_gists_flag() -> None:
             "unless its __repld_skill__ says otherwise",
         )
         assert_true(
-            "usr_ping" not in tools
-            and "usr_tool" not in text
-            and "usr_keep" in text,
+            "usr_ping" not in tools and "usr_tool" not in text and "usr_keep" in text,
             f"{when}: tools and instructions leave the hidden gist out ({tools!r})",
         )
 

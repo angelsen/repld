@@ -1608,9 +1608,7 @@ def _build_tools() -> list[dict]:
 
 def _build_resources() -> list[dict]:
     """Build the full resource list for `resources/list`."""
-    return list(STATIC_RESOURCES) + (
-        list(_BROWSER_RESOURCES) if _has_browser() else []
-    )
+    return list(STATIC_RESOURCES) + (list(_BROWSER_RESOURCES) if _has_browser() else [])
 
 
 def listing_state() -> tuple[tuple, tuple]:

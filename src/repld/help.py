@@ -1892,7 +1892,9 @@ def _gist_listing(gists: list[tuple[str, str]], room: int) -> str | None:
     # Not repld://gists/_registry: it lists only gists some project has imported.
     more = " ...and {n} more, each a skill with its API at skill://<name>/api.md"
     if room < len(lead) + len(more.format(n=len(gists))):
-        return f"Gists: {len(gists)}, each a skill with its API at skill://<name>/api.md."
+        return (
+            f"Gists: {len(gists)}, each a skill with its API at skill://<name>/api.md."
+        )
     return lead + _fit_names([name for name, _ in gists], room - len(lead), more)
 
 

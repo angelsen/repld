@@ -482,7 +482,9 @@ class Bridge:
         Any other URI is refused here, so a stale address never starts a kernel.
         """
         uri = params.get("uri")
-        if isinstance(uri, str) and uri.startswith("skill://"):
+        if not isinstance(uri, str):
+            raise _RpcError(-32602, "resources/read needs a string uri")
+        if uri.startswith("skill://"):
             return self._read_skill(uri)
         if not _is_kernel_resource(uri):
             raise _RpcError(-32002, f"unknown resource: {uri}", {"uri": uri})
@@ -1115,11 +1117,10 @@ def _load_skills(user_gists: frozenset[str] | None) -> dict:
     return skills.build_skills(paths.gist_dirs(), linked, user_gists)
 
 
-def _is_kernel_resource(uri: object) -> bool:
+def _is_kernel_resource(uri: str) -> bool:
     """Whether a kernel serves `uri`: the gist registry or a `repld://browser/` resource."""
-    return isinstance(uri, str) and (
-        uri == core_schemas.REGISTRY_RESOURCE["uri"]
-        or uri.startswith("repld://browser/")
+    return uri == core_schemas.REGISTRY_RESOURCE["uri"] or uri.startswith(
+        "repld://browser/"
     )
 
 
