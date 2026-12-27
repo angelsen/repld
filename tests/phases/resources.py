@@ -1,4 +1,4 @@
-"""Phase 8: Gist resources — resources/list includes gists, resources/read returns API.
+"""Phase 8: a gist's API as its skill's api.md, the deleted doc addresses refused, doc drift.
 
 Also the two doc-drift guards, which split by who wrote the doc rather than by
 what they check.
@@ -216,39 +216,13 @@ def phase_8_doc_surfaces(_kernel: Kernel) -> None:
 
 
 def phase_8_help_resources(_kernel: Kernel) -> None:
-    """Every help topic is a listed resource, and every doc URI has text.
+    """Every help topic and doc constant is a file of exactly one built-in skill.
 
-    `core_schemas.DOC_RESOURCES` is hand-written (the bridge must not parse
-    `help.py` to list it), so nothing but this stops a new topic shipping
-    with no resource, or an entry naming a constant or topic that is gone.
+    The skills are the only address the docs have, so a topic or constant in
+    no skill is served nowhere.
     """
     import repld.help as h
-    from repld import core_schemas as cs
 
-    assert_eq(
-        sorted(cs.DOC_HELP_TOPICS.values()),
-        sorted(h._TOPICS),
-        "one repld://help/<topic> resource per topic",
-    )
-    assert_eq(
-        sorted(cs.DOC_HELP_TOPICS),
-        sorted(f"repld://help/{t}" for t in cs.DOC_HELP_TOPICS.values()),
-        "a topic resource's URI names its topic",
-    )
-    uris = [r["uri"] for r in cs.DOC_RESOURCES]
-    assert_eq(
-        sorted(uris),
-        sorted([*cs.DOC_HELP_ATTRS, *cs.DOC_HELP_TOPICS]),
-        "every doc resource has exactly one source in help.py",
-    )
-    empty = [u for u in uris if not h.resolve_doc(u)]
-    assert_eq(empty, [], "every doc resource resolves to text")
-    print(
-        f"  ✓ {len(uris)} doc resources resolve, {len(cs.DOC_HELP_TOPICS)} from topics"
-    )
-
-    # Each topic and doc constant is a file of exactly one built-in skill, so
-    # the skills carry everything the repld:// addresses do.
     homes: dict[int, list[str]] = {}
     for b in h.BUILTIN_SKILLS:
         for rel, text in b.files.items():
@@ -271,7 +245,6 @@ def phase_8_help_resources(_kernel: Kernel) -> None:
         {},
         "every topic and doc constant is one built-in skill file",
     )
-    assert_eq(h.GUIDE, h.GUIDE_EXEC + h.GUIDE_GISTS, "the guide is its two halves")
     print(
         f"  ✓ {len(sources)} topics and doc constants each live in one built-in skill"
     )
@@ -521,13 +494,15 @@ def phase_8_site_signatures(_kernel: Kernel) -> None:
     )
 
 
+_OLD_DOC_URIS = ("repld://docs/guide", "repld://help/exec", "repld://gists/test_api")
+
+
 def phase_8_gist_resources(kernel: Kernel) -> None:
-    """resources/list includes one entry per gist; resources/read repld://gists/{name} works."""
+    """A gist's API is its skill's `api.md`; the deleted doc and gist addresses are refused, warm and cold."""
     b = Bridge(kernel.cwd)
     try:
         b.handshake()
 
-        # Write a gist with a class so introspect() has something to parse
         gists_dir = kernel.cwd / "gists"
         gists_dir.mkdir(exist_ok=True)
         gist_file = gists_dir / "test_api.py"
@@ -550,76 +525,31 @@ def phase_8_gist_resources(kernel: Kernel) -> None:
             "        self.name = value\n"
         )
 
-        # resources/list includes the gist as a concrete entry
-        resp = b.call("resources/list")
-        resources = resp["result"]["resources"]
-        by_uri = {r["uri"]: r for r in resources}
-        gist_entry = by_uri.get("repld://gists/test_api")
-        assert_true(
-            gist_entry is not None,
-            f"resources/list contains repld://gists/test_api (got URIs: {list(by_uri)!r})",
-        )
-        assert gist_entry is not None
-        assert_eq(gist_entry["name"], "test_api", "gist resource name")
-        assert_eq(
-            gist_entry["description"],
-            "Test API gist for smoketest.",
-            "gist resource description = first docstring line",
-        )
-        assert_eq(gist_entry["mimeType"], "text/plain", "gist resource mimeType")
-        print(
-            f"  ✓ resources/list includes gist: {gist_entry['name']!r} — {gist_entry['description']!r}"
-        )
-
-        # Browser resources still listed
+        listed = [r["uri"] for r in b.call("resources/list")["result"]["resources"]]
         for required in (
             "repld://browser/tabs",
             "repld://browser/network",
             "repld://browser/console",
+            "repld://gists/_registry",
         ):
-            assert_true(required in by_uri, f"resources/list contains {required}")
-        print("  ✓ resources/list still includes browser resources")
-
-        # Cross-project registry resource is listed and readable
-        assert_true(
-            "repld://gists/_registry" in by_uri,
-            "resources/list contains repld://gists/_registry",
-        )
-        resp = b.call("resources/read", {"uri": "repld://gists/_registry"})
-        reg_text = resp["result"]["contents"][0]["text"]
+            assert_true(required in listed, f"resources/list contains {required}")
+        stale = [u for u in listed if u.startswith(("repld://docs/", "repld://help/"))]
+        stale += [u for u in listed if u == "repld://gists/test_api"]
+        assert_eq(stale, [], "resources/list names no deleted address")
+        templates = b.call("resources/templates/list")["result"]["resourceTemplates"]
+        assert_eq(templates, [], "resources/templates/list names no template")
+        reg_text = _read_text(b, "repld://gists/_registry")
         assert_true(
             "registry" in reg_text.lower(),
             f"registry resource read returns text (got {reg_text[:60]!r})",
         )
-        print("  ✓ repld://gists/_registry listed + readable")
+        print("  ✓ resources/list: browser and _registry, no doc or gist address")
 
-        # resources/templates/list advertises the gist URI shape — what tells a
-        # client the pattern exists before any concrete gist has been listed.
-        resp = b.call("resources/templates/list")
-        templates = resp["result"]["resourceTemplates"]
-        assert_eq(
-            [t["uriTemplate"] for t in templates],
-            ["repld://gists/{name}"],
-            "resources/templates/list advertises the gist template",
-        )
-        print("  ✓ resources/templates/list: repld://gists/{name}")
-
-        # resources/read for the gist
-        resp = b.call(
-            "resources/read",
-            {"uri": "repld://gists/test_api"},
-        )
-        contents = resp["result"]["contents"]
+        text = _read_text(b, "skill://test-api/api.md")
         assert_true(
-            len(contents) == 1,
-            f"resources/read returns 1 content item (got {len(contents)})",
+            "Widget" in text and "ping" in text,
+            f"api.md has the class and method (got {text!r})",
         )
-        text = contents[0]["text"]
-        assert_true(
-            "Widget" in text, f"introspect output contains class name (got {text!r})"
-        )
-        assert_true("ping" in text, f"introspect output contains method (got {text!r})")
-        assert_true(contents[0]["mimeType"] == "text/plain", "mimeType is text/plain")
         assert_true(
             ".label -> str" in text and ".label(" not in text,
             f"property listed as attribute, no call parens (got {text!r})",
@@ -629,10 +559,8 @@ def phase_8_gist_resources(kernel: Kernel) -> None:
             1,
             f"property listed once, setter not duplicated (got {text!r})",
         )
-        print(f"  ✓ resources/read repld://gists/test_api:\n{text}")
+        print("  ✓ skill://test-api/api.md is the gist's API")
 
-        # A package gist lists under its directory name and reads with what its
-        # `__init__.py` re-exports from a submodule.
         pkg = gists_dir / "test_pkg"
         pkg.mkdir()
         try:
@@ -647,92 +575,23 @@ def phase_8_gist_resources(kernel: Kernel) -> None:
                 '    """Build one."""\n'
                 "    return Gadget(size)\n"
             )
-            listed = {
-                r["uri"]: r for r in b.call("resources/list")["result"]["resources"]
-            }
-            entry = listed.get("repld://gists/test_pkg")
-            assert_true(
-                entry is not None, f"package gist listed (got {list(listed)!r})"
-            )
-            assert entry is not None
-            assert_eq(entry["description"], "Test package gist.", "package description")
-            resp = b.call("resources/read", {"uri": "repld://gists/test_pkg"})
-            text = resp["result"]["contents"][0]["text"]
+            text = _read_text(b, "skill://test-pkg/api.md")
             for want in ("from test_pkg import Thing", "Thing(size: int)", "make(size"):
                 assert_true(
                     want in text, f"package surface has {want!r} (got {text!r})"
                 )
-            print("  ✓ package gist listed and read with its re-exported surface")
+            print("  ✓ a package gist's api.md has its re-exported surface")
         finally:
             shutil.rmtree(pkg, ignore_errors=True)
 
-        # Unknown gist → MCP error
-        resp = b.call(
-            "resources/read",
-            {"uri": "repld://gists/nonexistent_xyz"},
-        )
-        assert_true("error" in resp, f"unknown gist returns error (got {resp!r})")
-        assert_eq(resp["error"]["code"], -32002, "unknown gist is resource-not-found")
-        resp = b.call("resources/read", {"uri": "repld://nope"})
-        assert_eq(resp["error"]["code"], -32002, "unknown URI is resource-not-found")
-        assert_eq(resp["error"]["data"], {"uri": "repld://nope"}, "and names the uri")
+        for uri in (*_OLD_DOC_URIS, "repld://nope"):
+            resp = b.call("resources/read", {"uri": uri})
+            assert_eq(resp.get("error", {}).get("code"), -32002, f"{uri} is refused")
+            assert_eq(resp["error"]["data"], {"uri": uri}, "and names the uri")
         resp = b.call("resources/read", {})
         assert_eq(resp["error"]["code"], -32602, "a missing uri is invalid params")
-        print("  ✓ unknown gist / URI → -32002, missing uri → -32602")
-
-        # Malformed gist → MCP error pointing at the syntax error, like a linter
-        broken_file = gists_dir / "test_broken.py"
-        broken_file.write_text("def oops(:\n")
-        try:
-            resp = b.call(
-                "resources/read",
-                {"uri": "repld://gists/test_broken"},
-            )
-            assert_true("error" in resp, f"malformed gist returns error (got {resp!r})")
-            msg = resp["error"]["message"]
-            assert_true(
-                "syntax error at line 1" in msg,
-                f"error names the gist and line (got {msg!r})",
-            )
-            print(f"  ✓ malformed gist → MCP error: {msg!r}")
-        finally:
-            broken_file.unlink()
-
-        # Doc resources return FULL text — not the 4KB spill preview
-        # (resources are on-demand pulls; only >64KB falls back to spill).
-        resp = b.call("resources/read", {"uri": "repld://docs/guide"})
-        doc = resp["result"]["contents"][0]
-        assert_true(
-            len(doc["text"]) > 4096,
-            f"docs/guide returned full text, not preview ({len(doc['text'])} bytes)",
-        )
-        assert_true(
-            "[full output:" not in doc["text"],
-            "docs/guide has no spill marker",
-        )
-        assert_eq(doc["mimeType"], "text/plain", "docs/guide mimeType")
-        print(f"  ✓ repld://docs/guide read in full ({len(doc['text'])} bytes)")
-
-        resp = b.call("resources/read", {"uri": "repld://docs/peers"})
-        doc = resp["result"]["contents"][0]
-        assert_true(
-            len(doc["text"]) > 4096 and "[full output:" not in doc["text"],
-            f"docs/peers returned full text ({len(doc['text'])} bytes)",
-        )
-        assert_true("peers.get" in doc["text"], "docs/peers is the peers guide")
-        print(f"  ✓ repld://docs/peers read in full ({len(doc['text'])} bytes)")
-
-        for uri, marker in (
-            ("repld://help/gates", "await ask("),
-            ("repld://docs/browser-internals", "=== Settle loop ==="),
-        ):
-            resp = b.call("resources/read", {"uri": uri})
-            doc = resp["result"]["contents"][0]
-            assert_true(
-                marker in doc["text"] and "[full output:" not in doc["text"],
-                f"{uri} served in full by the kernel",
-            )
-            print(f"  ✓ {uri} read in full ({len(doc['text'])} bytes)")
+        print("  ✓ warm: the deleted doc and gist addresses -> -32002, no uri -> -32602")
+        _old_uris_cold()
 
         # scan_deps survives a dep whose dotted parent is missing —
         # find_spec("no_such_parent.sub") raises, _is_importable must swallow it
@@ -753,3 +612,26 @@ def phase_8_gist_resources(kernel: Kernel) -> None:
 
     finally:
         b.close()
+
+
+def _old_uris_cold() -> None:
+    """A cold bridge refuses the deleted addresses itself, starts no kernel for them, and lists none of them."""
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="repld-olduri-"))
+    (tmp / "gists").mkdir()
+    (tmp / "gists" / "test_api.py").write_text('"""Cold gist."""\n')
+    b = Bridge(tmp)
+    try:
+        b.handshake()
+        for uri in _OLD_DOC_URIS:
+            resp = b.call("resources/read", {"uri": uri})
+            assert_eq(resp.get("error", {}).get("code"), -32002, f"cold: {uri} refused")
+        listed = [r["uri"] for r in b.call("resources/list")["result"]["resources"]]
+        assert_eq(listed, ["repld://gists/_registry"], "cold resources/list")
+        templates = b.call("resources/templates/list")["result"]["resourceTemplates"]
+        assert_eq(templates, [], "cold resources/templates/list")
+        assert_eq(_kernels_in(tmp), [], "no kernel started for a deleted address")
+    finally:
+        b.close()
+        stop_kernel_at(tmp)
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("  ✓ cold: the deleted addresses refused and unlisted, no kernel started")

@@ -64,7 +64,7 @@ Every public gist is also a [skill](https://code.claude.com/docs/en/skills), ser
 
 - the frontmatter: a handwritten `gists/<name>/SKILL.md`'s, or else a description from the module docstring's summary;
 - that file's body, the judgment the tool schemas can't carry;
-- the gist's API, as `repld://gists/<name>` shows it.
+- a line naming `api.md`, the gist's API, served beside it as `skill://<name>/api.md`.
 
 ```bash
 repld gist new --skill myapp   # gists/myapp/__init__.py + gists/myapp/SKILL.md

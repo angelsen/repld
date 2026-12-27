@@ -1,43 +1,30 @@
 """Canonical user-facing docs for repld.
 
-`build_instructions()` composes the MCP server instructions dynamically
-based on kernel state (browser connected? which gists available?). `OVERVIEW`
-and `_TOPICS` back the `repld help` command / `browser.help()`. Four surfaces
-at different depths, not duplicate content — Topics are terse signature
-cheat-sheets, MCP resources are prose (rationale, quirks, internals). Where a
-Topic and a resource cover the same API, the Topic stays signature-only and
-points at the resource for behavior/internals (e.g. "browser" topic's pin +
-gate bridge → BROWSER_GUIDE) rather than restating it. One sanctioned
-exception: GUIDE's `== Builtins ==` section recaps the injected builtins so
-the guide reads standalone; keep it in sync with `_EXEC_MODEL`. The surfaces:
+`build_instructions()` composes the MCP server instructions from kernel state
+(browser connected? which gists?). `OVERVIEW` and `_TOPICS` back `repld help`
+and `browser.help()`. The surfaces sit at different depths and do not repeat
+each other: a topic is a terse signature cheat-sheet, a doc constant is prose
+(rationale, quirks, internals), and where both cover one API the topic points
+at the prose rather than restating it. One sanctioned exception: GUIDE_EXEC's
+`== Builtins ==` recaps the injected builtins so it reads standalone; keep it
+in sync with `_EXEC_MODEL`.
 
-  INSTRUCTIONS (dynamic)  → behavioral model for the agent (terse, always loaded)
-  Tool descriptions       → per-tool what + gotchas (lives in protocol.py)
-  Topics                  → pure API reference for the human user
-  MCP resources           → on-demand docs, one constant each:
-      GUIDE          (repld://docs/guide)      working guide — patterns + conventions
-      BROWSER_GUIDE  (repld://docs/browser)    browser behavior beyond the topic's
-                                               one-liners; need not name every method
-      BROWSER_INTERNALS (repld://docs/browser-internals)  capture, settle, recovery
-      PLAYBOOK       (repld://docs/playbook)   workflow methodology:
-                                               interactive → gist → trigger → production
-      PRODUCTION     (repld://docs/production) graduation guide:
-                                               gist → FastMCP/FastAPI with wiring examples
-      PEERS_GUIDE    (repld://docs/peers)      kernel-to-kernel calls: peers, stubs, identity
-  Each topic is also served as repld://help/<topic>;
-  `resolve_doc` is the one reader behind every doc URI.
-  Subject skills          -> `BUILTIN_SKILLS`: /repld:exec, browser, peers and
-                             gists, each a short body of rules whose files are
-                             the topics and doc constants above (GUIDE split
-                             into GUIDE_EXEC and GUIDE_GISTS); the instructions
-                             name one per subject
+  Instructions (always loaded)  the behavioural model, an index of the skills
+  Tool descriptions             per-tool what and gotchas (core_schemas.py, protocol.py)
+  Subject skills (on relevance) `BUILTIN_SKILLS`: /repld:exec, browser, peers,
+                                gists, each a short body of rules
+  Skill files (on demand)       `skill://<skill>/<file>.md`, the topics and doc
+                                constants: GUIDE_EXEC, GUIDE_GISTS, BROWSER_GUIDE
+                                (behaviour beyond the methods topic; need not
+                                name every method), BROWSER_INTERNALS, PLAYBOOK,
+                                PRODUCTION, PEERS_GUIDE
 """
 
 from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import cli_args, core_schemas
+from . import cli_args
 from .state import read_lock
 
 # ---------------------------------------------------------------------------
@@ -105,7 +92,7 @@ _PLAYBOOK = (
 
 
 # ---------------------------------------------------------------------------
-# PLAYBOOK (repld://docs/playbook resource — workflow methodology)
+# PLAYBOOK (skill://gists/playbook.md resource — workflow methodology)
 # ---------------------------------------------------------------------------
 
 PLAYBOOK = """\
@@ -186,7 +173,7 @@ or plain data transforms.
   worker regardless of its own --tools flag or working directory — a
   missing restriction fails silent, not loud.
 
-  Spawning it without blocking the kernel's loop: repld://docs/guide,
+  Spawning it without blocking the kernel's loop: skill://exec/guide.md,
   "Dispatching a subprocess".
 
 == The portable unit: the gist ==
@@ -202,9 +189,9 @@ or plain data transforms.
     fastapi                 # imports gists for production endpoints
     inngest                 # calls gists as durable step functions
 
-  How the file is laid out so the wiring sheds cleanly: repld://docs/production,
+  How the file is laid out so the wiring sheds cleanly: skill://gists/production.md,
   "The two-layer pattern". A stage that lives in another project's kernel is
-  called in place through peers, not copied: repld://docs/peers.
+  called in place through peers, not copied: skill://peers/guide.md.
 
 == Human gates ==
 
@@ -257,12 +244,12 @@ or plain data transforms.
   Never skip phases. Never design the pipeline before doing the work.
   The workflow reveals itself through repetition.
 
-  Read repld://docs/production for concrete wiring patterns when
+  Read skill://gists/production.md for concrete wiring patterns when
   graduating gists to FastMCP or FastAPI.
 """
 
 # ---------------------------------------------------------------------------
-# PRODUCTION (repld://docs/production resource — graduation guide)
+# PRODUCTION (skill://gists/production.md resource — graduation guide)
 # ---------------------------------------------------------------------------
 
 PRODUCTION = """\
@@ -270,7 +257,7 @@ Graduating gists to production
 
 A gist is a plain Python file that runs in repld during prototyping. The same
 code runs in production — FastMCP, FastAPI, or any framework. This guide shows
-how to wire it; repld://docs/playbook covers when a gist is ready to graduate.
+how to wire it; skill://gists/playbook.md covers when a gist is ready to graduate.
 
 == The two-layer pattern ==
 
@@ -333,7 +320,7 @@ Where the env var comes from depends on context:
   - CI/deploy: platform secrets (Fly.io, Railway, etc.)
 
 The kernel reads .env once, at boot, and never overrides a variable that is
-already set: repld://docs/guide, "Secrets and .env", has the reload rules.
+already set: skill://exec/guide.md, "Secrets and .env", has the reload rules.
 
 For browser-auth APIs — no token at all. The browser session IS the
 credential. Use the fetch= callable pattern above.
@@ -349,7 +336,7 @@ credential. Use the fetch= callable pattern above.
     repld + Chrome.
     Production deps: uv add repld-tool[browser,http]
     Or leave it in its kernel and call it from the other project as a peer,
-    with nothing vendored: repld://docs/peers.
+    with nothing vendored: skill://peers/guide.md.
 
   Hybrid (token + browser fallback):
     Token auth when available, browser fallback when not. The fetch=
@@ -427,16 +414,16 @@ Same core function, different framework. Data in, data out.
 """
 
 # ---------------------------------------------------------------------------
-# BROWSER_GUIDE (repld://docs/browser resource — comprehensive browser reference)
+# BROWSER_GUIDE (skill://browser/guide.md resource — comprehensive browser reference)
 # ---------------------------------------------------------------------------
 
 BROWSER_GUIDE = """\
 repld browser — comprehensive guide
 
-Every method in one line each is repld://help/browser: read that for the
+Every method in one line each is skill://browser/methods.md: read that for the
 method list and signatures.  This guide is the non-obvious behavior and the
 workflow patterns on top of it; read it instead of diving into source code.
-How it works underneath: repld://docs/browser-internals.
+How it works underneath: skill://browser/internals.md.
 
 == Behavior recap ==
 
@@ -596,7 +583,7 @@ on an already-attached tab still reports the original attach's value.
 
 == Tab API: beyond the one-liners ==
 
-Every method and its signature is one line in repld://help/browser.  An entry
+Every method and its signature is one line in skill://browser/methods.md.  An entry
 here exists only where the behaviour needs more than that line; a method with
 no entry does what its line says.
 
@@ -690,7 +677,7 @@ no entry does what its line says.
       same-process cross-origin iframe; a tree stopping flat at a bare Iframe
       leaf is that gap, and mode='ax' (no refs) is the retry.  Both modes
       cross out-of-process iframes.  Why: "Tree across frames" in
-      repld://docs/browser-internals.
+      skill://browser/internals.md.
       at=(x, y) / 'x,y' hit-tests that point instead (ignores mode) and
       returns a small elided tree rooted at the nearest meaningful ancestor
       of the hit, with real [ref=eN] handles.  It always also captures a
@@ -790,7 +777,7 @@ Cross-origin navigation: pin broken, pushes pin_lost channel, heartbeat exits.
 
 == Tab queries (sync, DuckDB-backed) ==
 
-Signatures: repld://help/browser.  since= on network/console/sse/lifecycle is
+Signatures: skill://browser/methods.md.  since= on network/console/sse/lifecycle is
 epoch seconds: pass time.time().  The underlying CDP clocks differ (epoch s /
 epoch ms / monotonic); the conversion is done for you.
 
@@ -1143,7 +1130,7 @@ Captchas (reCAPTCHA v2/v3, hCaptcha, Turnstile, Arkose):
 
 HTTP Basic/Digest auth (a 401 with WWW-Authenticate):
   Only intercepted on a tab with Fetch enabled (get()/open(), or explicit
-  capture — see "Network body capture" in repld://docs/browser-internals); a watch()-attached tab always
+  capture — see "Network body capture" in skill://browser/internals.md); a watch()-attached tab always
   shows Chrome's credentials prompt. With no pre-arm the challenge follows
   the tab's claim: inside an agent action, or on a taken tab, it is
   cancelled outright — a clean failed request, never a guessed login; with
@@ -1176,7 +1163,7 @@ push meta, not at a fixed location. On a connect(url=) browser it is
 == Internals ==
 
 Body capture, the settle loop, session recovery, reconnect and retirement, tab
-crash and the event store: read repld://docs/browser-internals.
+crash and the event store: read skill://browser/internals.md.
 
 == Workflow patterns ==
 
@@ -1244,13 +1231,13 @@ Never navigate an iframe directly — it destroys the embedded session.
 """
 
 # ---------------------------------------------------------------------------
-# BROWSER_INTERNALS (repld://docs/browser-internals resource)
+# BROWSER_INTERNALS (skill://browser/internals.md resource)
 # ---------------------------------------------------------------------------
 
 BROWSER_INTERNALS = """\
 repld browser internals
 
-How the browser layer behaves underneath the API in repld://docs/browser.
+How the browser layer behaves underneath the API in skill://browser/guide.md.
 
 === Network body capture ===
 
@@ -1420,7 +1407,7 @@ discovered via DOM.getFrameOwner and their trees inlined.
 """
 
 
-# repld://docs/peers: kernel-to-kernel calls. Keep the API lines in sync with
+# skill://peers/guide.md: kernel-to-kernel calls. Keep the API lines in sync with
 # peer.py and with _TOPICS["peers"]; phase 8 checks both against the real classes.
 PEERS_GUIDE = """\
 repld peers: call another project's kernel
@@ -1749,7 +1736,7 @@ or have the callee notify() its own sessions.
 Live objects do not cross; return the data, or a path to it.
 
 A callee that must answer with no kernel running is not a peer: graduate the
-gist to its own service, repld://docs/production.
+gist to its own service, skill://gists/production.md.
 
 == Reference ==
 
@@ -1901,11 +1888,11 @@ def _gist_listing(gists: list[tuple[str, str]], room: int) -> str | None:
     full = "\n".join(["Available gists:", *(line for _, line in gists)])
     if len(full) <= room:
         return full
-    lead = "Available gists (import by name; repld://gists/{name} is one's API): "
+    lead = "Available gists (import by name; API: skill://<name>/api.md, _ as -): "
     # Not repld://gists/_registry: it lists only gists some project has imported.
-    more = " ...and {n} more, each listed as a repld://gists/{{name}} resource"
+    more = " ...and {n} more, each a skill with its API at skill://<name>/api.md"
     if room < len(lead) + len(more.format(n=len(gists))):
-        return f"Gists: {len(gists)}, each listed as a repld://gists/{{name}} resource."
+        return f"Gists: {len(gists)}, each a skill with its API at skill://<name>/api.md."
     return lead + _fit_names([name for name, _ in gists], room - len(lead), more)
 
 
@@ -2161,7 +2148,7 @@ Tab (async unless noted):
   tab.cdp(method, **params)                               → dict
   tab.screencast(handler, **opts)                         → Screencast (stream repaints to handler(Frame); acked per frame, never stored; sc.stop())
 
-Tab — pin + gate bridge (see repld://docs/browser for pill lifecycle + heartbeat detail):
+Tab — pin + gate bridge (see skill://browser/guide.md for pill lifecycle + heartbeat detail):
   tab.pin(reason="", guard_unload=True)  → None  inject pill + guard (guard_unload=False for dev-loop tabs); idempotent
   tab.unpin()                            → None  remove pill + guard
   tab.confirm(prompt, **kw)              → bool  gate routed to pill UI
@@ -2296,17 +2283,17 @@ Discovery (what each field says, and where it is shown):
   The docstring summary says what the gist is; the skill description says
   when to load it; the skill body holds judgment (which tool for which job,
   what to check first, what to avoid); files hold depth (the skill's api.md,
-  repld://gists/NAME, files beside a package's SKILL.md).
+  files beside a package's SKILL.md).
   Module docstring summary (the first line, continued to the end of that
     sentence): the gist's line in the server instructions (cut to 70
-    characters), its repld://gists/NAME resource (description and first
-    line), `repld gist list`, and the skill description when none is set.
-  __repld_help__ = "...": replaces the summary in the instructions line and
-    the resource description, read from the imported module only, so it
+    characters), the first line of its api.md, `repld gist list`, and the
+    skill description when none is set. A public gist with none serves no
+    skill and so no api.md (lint: docstring).
+  __repld_help__ = "...": replaces the summary in the instructions line,
+    read from the imported module only, so it
     shows once the kernel has imported the gist.
   __repld_usage__ = "app = await App.connect()": the import line in the
-    instructions and at the head of repld://gists/NAME (so in the skill's
-    api.md too), and the hint a NameError on `app` prints.
+    instructions and at the head of the skill's api.md, and the hint a NameError on `app` prints.
   Skill description (SKILL.md frontmatter or __repld_skill__): the skill
     listing only, never the instructions. End it with "Use when ...": a
     ~/.repld/gists gist the model loads on its own is linted for one, the
@@ -2357,7 +2344,7 @@ Tool registration:
 
 Packages:
   A gist can be a directory, gists/NAME/__init__.py with submodules beside it;
-  in one dir it wins over a NAME.py. Its surface (listing, repld://gists/NAME,
+  in one dir it wins over a NAME.py. Its surface (listing, api.md,
   tools) is what __init__.py defines plus what it re-exports with
   `from .sub import Name` (or `*`), so a _tool_* re-exported that way is a tool.
   __repld_deps__ in __init__.py covers every submodule. Editing any file in
@@ -2391,7 +2378,7 @@ Skills:
   those names serves none.
   Needs Claude Code 2.1.331 or later; `claude -p` and the Agent SDK list no
   MCP skills: there a gist is found through the server instructions' gist
-  listing (every line when they fit, else the names) and repld://gists/{name}.
+  listing (every line when they fit, else the names) and skill://<name>/api.md.
   Live, with no restart or /mcp reconnect: a gist linked mid-session lists its
   _tool_* tools and skill at once, and a SKILL.md edit is served after one
   refused Skill call ("changed since it was listed"): invoke it again.
@@ -2439,7 +2426,9 @@ Linting:
   else reports one), tool-name (a _tool_* named like a built-in, or with a
   name outside what MCP and Claude Code accept), skill-fields (a
   __repld_skill__ key with no effect, a value that is not a scalar literal,
-  or one beside a SKILL.md).
+  or one beside a SKILL.md), docstring (no module docstring summary, so no
+  skill and no api.md), skill-name (a gist named exec, browser, peers or
+  gists: repld's own skills take the name, so it serves none).
   A handwritten SKILL.md: skill-name (a name: other than the directory's, or
   a directory name that is never served), skill-description (none, or no
   "Use when ..."), skill-tools (the tools restated one per line, or a tool
@@ -2600,7 +2589,7 @@ repld gist stub <peer> <gist>[.fn,...] [--as NAME] [--global] [--start] [--force
 repld gist stub --check [NAME...]      typed async shims; --check reports drift (exit 1)
 
 Resolution, errors, identity, cold peers, remote peers, stubs and the security note:
-repld://docs/peers.
+skill://peers/guide.md.
 """,
 }
 
@@ -2612,14 +2601,6 @@ def _reference() -> str:
         "skill://<skill>/SKILL.md as a resource; its Files list names the rest. "
         f"In a shell: `repld help <topic>`, topics: {', '.join(sorted(_TOPICS))}."
     )
-
-
-def resolve_doc(uri: str) -> str:
-    """The text behind a doc resource URI; `KeyError` for a URI `core_schemas` does not list."""
-    attr = core_schemas.DOC_HELP_ATTRS.get(uri)
-    if attr is not None:
-        return globals()[attr]
-    return _TOPICS[core_schemas.DOC_HELP_TOPICS[uri]]
 
 
 # The exec part of GUIDE (`skill://exec/guide.md`); its `== Builtins ==`
@@ -2705,7 +2686,7 @@ needed, other tickers and cells keep running while it's in flight:
   out, err = await proc.communicate()
 
 What a dispatched claude -p should be granted (and why --strict-mcp-config is
-always passed): repld://docs/playbook, "Dispatched reasoning".
+always passed): skill://gists/playbook.md, "Dispatched reasoning".
 
 Pass start_new_session=True for a child you may later signal as a group: the
 kernel refuses os.kill / os.killpg aimed at its own process group
@@ -2869,7 +2850,7 @@ Injected into __main__:
   peers                        find and call other projects' kernels:
                                await peers.get("voice-api").call("gist.fn", ...)
                                runs it in THEIR kernel, returns JSON. Read
-                               repld://docs/peers before using it.
+                               skill://peers/guide.md before using it.
   peer_caller()                inside a call another kernel made to this one:
                                who asked (kernel, Claude session, call chain);
                                None otherwise.
@@ -2971,9 +2952,9 @@ browser is lazy-injected into __main__. Connects to Chrome on first use
 Use exec with the browser object for multi-step operations (fetch, filter,
 iterate). Use browser MCP tools for quick one-off inspections.
 
-Read repld://help/browser for every method in one line each,
-repld://docs/browser for behavior and workflow patterns (API discovery,
-building clients, multi-tab gists), and repld://docs/browser-internals for
+Read skill://browser/methods.md for every method in one line each,
+skill://browser/guide.md for behavior and workflow patterns (API discovery,
+building clients, multi-tab gists), and skill://browser/internals.md for
 the settle loop, body capture, session recovery and the DuckDB event store.
 
 """
@@ -2982,7 +2963,7 @@ the settle loop, body capture, session recovery and the DuckDB event store.
 GUIDE_GISTS = """\
 == Gists ==
 
-See repld://help/gists (`repld help gists`) for the full API reference (paths,
+See skill://gists/reference.md (`repld help gists`) for the full API reference (paths,
 tool registration, packages, skills, dependencies, cross-project links).
 
 Gists wrap anything into a callable API — web apps via the browser, databases,
@@ -3009,7 +2990,7 @@ repld help gists.
 
 Introspection is AST-based on the gist's source (a package's __init__.py plus
 the submodules it re-exports from): inherited methods and an
-inherited __init__ are INVISIBLE in repld://gists/{name}. When subclassing a
+inherited __init__ are INVISIBLE in its api.md. When subclassing a
 library class, define an explicit __init__ and thin documented wrappers for
 the methods agents should discover; list the rest in the class docstring.
 
@@ -3135,11 +3116,9 @@ When a gist might graduate to production (FastMCP, FastAPI), keep two layers:
 core logic as pure async functions at the top of the file, with no
 `import repld`, and the repld wiring (typed _tool_* functions) at the bottom.
 
-Read repld://docs/production for the pattern in full (the fetch= callable for
+Read skill://gists/production.md for the pattern in full (the fetch= callable for
 browser-auth APIs included), wiring examples and scaffolding steps.
 """
-
-GUIDE = GUIDE_EXEC + GUIDE_GISTS
 
 
 # ---------------------------------------------------------------------------

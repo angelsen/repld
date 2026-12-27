@@ -507,12 +507,12 @@ def _instruction_budget() -> None:
         listing is not None
         and len(listing) <= 300
         and "gist0" in listing
-        and "more, each listed as a repld://gists/{name} resource" in listing,
+        and "more, each a skill with its API at skill://<name>/api.md" in listing,
         f"a long gist list falls back to names with a pointer to the rest {listing!r}",
     )
     short = h._gist_listing(rows, 80) or ""
     assert_true(
-        len(short) <= 80 and "60" in short and "repld://gists/{name}" in short,
+        len(short) <= 80 and "60" in short and "skill://<name>/api.md" in short,
         f"no room for a name still leaves a pointer that fits {short!r}",
     )
     assert_eq(h._gist_listing([], 600), None, "no gists, no listing")
@@ -549,7 +549,7 @@ def _instruction_budget() -> None:
 
 
 def _skill_pointers_served() -> None:
-    """Every `skill://` URI the instructions, tool descriptions or push texts name is served."""
+    """Every `skill://` URI named in `src/repld` is served, and no `repld://docs` or `repld://help` address is left."""
     import re
     from pathlib import Path
 
@@ -562,15 +562,20 @@ def _skill_pointers_served() -> None:
     }
     src = Path(__file__).resolve().parents[2] / "src" / "repld"
     named: dict[str, str] = {}
-    for mod in ("help.py", "core_schemas.py", "protocol.py", "kernel.py", "gates.py"):
-        for uri in re.findall(r"skill://[\w.-]+/[\w./-]*[\w]", (src / mod).read_text()):
+    deleted: list[str] = []
+    for path in sorted(src.rglob("*.py")):
+        text = path.read_text()
+        mod = str(path.relative_to(src))
+        deleted += [f"{mod}: {m}" for m in re.findall(r"repld://(?:docs|help)\S*", text)]
+        for uri in re.findall(r"skill://[\w.-]+/[\w./-]*[\w]", text):
             if not uri.startswith(("skill://<", "skill://{")):
                 named.setdefault(uri, mod)
+    assert_eq(deleted, [], "no repld://docs or repld://help address is left in src")
     missing = {u: m for u, m in named.items() if u not in served}
     assert_eq(missing, {}, "every skill:// pointer resolves to a served file")
     assert_true(len(named) >= 10, f"the scan found the pointers ({len(named)})")
     print(
-        f"  ✓ skills: all {len(named)} skill:// pointers in instructions/tools/pushes are served"
+        f"  ✓ skills: all {len(named)} skill:// pointers in src/repld are served, no deleted address"
     )
 
 

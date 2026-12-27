@@ -4,7 +4,7 @@ Checks:
   shape      Public functions/methods returning dict/list/Any should say
              what comes back in the docstring's summary (`gist_api._parse_summary`:
              the first line, continued to a sentence end), marked with an
-             `->` (the convention in `repld://docs/guide` is
+             `->` (the convention in `skill://gists/conventions.md` is
              `-> {key, ...}` or `-> [{key, ...}]`, but the check only
              requires the arrow; prose like `-> the new record's id` is
              fine).
@@ -34,6 +34,12 @@ Checks:
              gist served model-invocable with no description of its own is
              held to `skill-description` on its docstring summary, which is
              then what the model is shown.
+  docstring  A public gist with no module docstring summary and no
+             `__repld_skill__` description: it serves no skill, so its API
+             (`skill://<name>/api.md`) is served nowhere.
+  skill-name A public gist named after one of repld's own skills
+             (`help.BUILTIN_SKILLS`), which take the name first, so the gist
+             serves no skill and no API.
 
 A package gist is linted file by file; its `__init__.py`'s `__repld_deps__`
 covers every submodule.
@@ -70,6 +76,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import gist_api, gist_deps, gist_links, gists, paths, skills
+from . import help as _help
 
 _IGNORE_RE = re.compile(r"#\s*gistlint:\s*ignore=([\w,-]+)")
 # `__main__` is not in `stdlib_module_names` but every process has one;
@@ -147,6 +154,7 @@ def lint_file(path: Path) -> list[Finding]:
     findings.extend(_check_tool_names(path, tree, ignores))
     findings.extend(_check_skill_fields(path, tree, ignores))
     findings.extend(_check_served_summary(path, tree, ignores))
+    findings.extend(_check_served_skill(path, tree, ignores))
     return findings
 
 
@@ -593,6 +601,42 @@ def _check_served_summary(
         "or set a `__repld_skill__` description"
     )
     return [Finding(path, line, "skill-description", msg)]
+
+
+def _check_served_skill(
+    path: Path, tree: ast.Module, ignores: dict[int, set[str]]
+) -> list[Finding]:
+    """A finding when a public gist serves no skill, and so no `api.md`: its name is one of repld's own skills (`skill-name`), or nothing describes it (`docstring`)."""
+    gists_dir = gists.gists_dir_of(path)
+    name = gists.gist_name(path)
+    if gists.gist_in_dir(gists_dir, name) != path or name.startswith("_"):
+        return []
+    line = tree.body[0].lineno if tree.body else 1
+    served = skills.skill_name(name)
+    if served in {b.name for b in _help.BUILTIN_SKILLS}:
+        if _is_ignored(line, "skill-name", ignores):
+            return []
+        msg = (
+            f"'{served}' is one of repld's own skills, so this gist serves no skill "
+            "and its API is served nowhere: rename the gist"
+        )
+        return [Finding(path, line, "skill-name", msg)]
+    has_skill_md = (path.parent / skills.SKILL_FILE).is_file()
+    stated = gist_api.skill_fields(tree).get("description")
+    if (
+        path.name == "__init__.py" and has_skill_md
+    ) or (isinstance(stated, str) and stated):
+        return []
+    if gist_api._parse_summary(ast.get_docstring(tree)):
+        return []
+    if _is_ignored(line, "docstring", ignores):
+        return []
+    msg = (
+        "no module docstring summary, so this gist serves no skill and its API is "
+        f"served nowhere (no skill://{served or name}/api.md): open the file with a "
+        "docstring whose first sentence says what the gist is"
+    )
+    return [Finding(path, line, "docstring", msg)]
 
 
 def _check_body_length(body: str) -> list[tuple[str, str]]:

@@ -61,7 +61,7 @@ def _autospawn_and_heal() -> None:
         names = [t["name"] for t in b.call("tools/list")["result"]["tools"]]
         assert_true("exec" in names and "repld_restart" in names, "static tools/list")
         b.call("resources/list")
-        b.call("resources/read", {"uri": "repld://docs/guide"})
+        b.call("resources/read", {"uri": "skill://exec/guide.md"})
         assert_true(not lock_path_for(tmp).exists(), "discovery started no kernel")
         print(
             "  ✓ front, cold: discover, lists, a doc and a subscription start no kernel"
@@ -404,11 +404,10 @@ def _user_gists_flag() -> None:
             )
         tools = b.call("tools/list", {}, timeout=30)["result"]["tools"]
         text = b.call("server/discover", {}, timeout=30)["result"]["instructions"]
-        res = b.call("resources/list", {}, timeout=30)["result"]["resources"]
-        return skills, [t["name"] for t in tools], text, [r["uri"] for r in res]
+        return skills, [t["name"] for t in tools], text
 
     def check_filtered(b: Bridge, when: str) -> None:
-        skills, tools, text, uris = told(b)
+        skills, tools, text = told(b)
         assert_eq(
             {
                 n: v
@@ -422,11 +421,8 @@ def _user_gists_flag() -> None:
         assert_true(
             "usr_ping" not in tools
             and "usr_tool" not in text
-            and "usr_keep" in text
-            and "repld://gists/usr_tool" not in uris
-            and "repld://gists/usr_keep" in uris,
-            f"{when}: tools, instructions and resources leave the hidden gist out "
-            f"({tools!r} {uris!r})",
+            and "usr_keep" in text,
+            f"{when}: tools and instructions leave the hidden gist out ({tools!r})",
         )
 
     flagged = Bridge(tmp, "--user-gists", "usr_keep,usr_quiet", env=env)
@@ -440,12 +436,11 @@ def _user_gists_flag() -> None:
         )
         check_filtered(flagged, "kernel up")
         _handshake(plain)
-        skills, tools, text, uris = told(plain)
+        skills, tools, text = told(plain)
         assert_true(
             skills.get("usr-tool") is False
             and "usr_ping" in tools
-            and "usr_tool" in text
-            and "repld://gists/usr_tool" in uris,
+            and "usr_tool" in text,
             f"a session without the flag is told of every user gist ({tools!r})",
         )
         flagged.close()
@@ -627,22 +622,15 @@ def _lazy_discovery_from_cache(tmp: Path) -> None:
         finally:
             scripted.close()
 
-        resp = b.call("resources/read", {"uri": "repld://docs/guide"}, timeout=10)
-        text = resp["result"]["contents"][0]["text"]
-        assert_true(len(text) > 1000, f"static doc served in full ({len(text)} bytes)")
-        assert_true(
-            not lock_path_for(tmp).exists(), "doc resource read did not spawn a kernel"
-        )
-        resp = b.call("resources/read", {"uri": "repld://help/gates"}, timeout=10)
+        resp = b.call("resources/read", {"uri": "skill://exec/gates.md"}, timeout=10)
         assert_true(
             "await ask(" in resp["result"]["contents"][0]["text"],
-            "a help topic resource is served by the bridge alone",
+            "a help topic's skill file is served by the bridge alone",
         )
         assert_true(
-            not lock_path_for(tmp).exists(),
-            "topic resource read did not spawn a kernel",
+            not lock_path_for(tmp).exists(), "a skill file read did not spawn a kernel"
         )
-        print("  ✓ tools/list + resources/read(docs) served from cache, no spawn")
+        print("  ✓ tools/list from cache and a skill file read, no spawn")
 
         # Neither a liveness probe nor a genuinely unknown method may cost a
         # kernel. `ping` gets a real `{}` from the bridge itself (the bridge is
@@ -677,11 +665,6 @@ def _lazy_discovery_from_cache(tmp: Path) -> None:
         print(
             f"  ✓ reading the browser skill's guide spawned a kernel (pid {lock['pid']}) "
             "and fired list_changed"
-        )
-        resp = b.call("resources/read", {"uri": "repld://docs/browser"}, timeout=40)
-        assert_true(
-            len(resp["result"]["contents"][0]["text"]) > 1000,
-            "browser doc served in full by the spawned kernel",
         )
 
         resp = b.exec("print('post-cache spawn')", call_timeout=40)

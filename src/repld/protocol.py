@@ -23,15 +23,11 @@ from . import ipc
 from .browser_dispatch import BrowserDispatchMixin
 from .core_schemas import (
     CORE_TOOLS,
-    DOC_HELP_ATTRS,
-    DOC_HELP_TOPICS,
     PEER_CALL_METHOD,
     PEER_INSPECT_METHOD,
     PEER_LIST_METHOD,
-    RESOURCE_TEMPLATES,
     STATIC_RESOURCES,
     check_arguments,
-    drop_hidden_resources,
     drop_hidden_tools,
     format_spill_pointer,
     strip_output_schemas,
@@ -44,9 +40,6 @@ from .core_schemas import (
 )
 from .core_schemas import (
     tool_error as _tool_error,
-)
-from .core_schemas import (
-    wire as _wire,
 )
 from .help import build_instructions as _build_instructions
 from .kernel_context import KernelContext
@@ -882,9 +875,9 @@ class Dispatcher(BrowserDispatchMixin):
         if method == "tools/call":
             return self._tools_call(rid, params, session)
         if method == "resources/list":
-            return self._resources_list(rid, _parse_hidden(params))
+            return _response(rid, {"resources": _build_resources()})
         if method == "resources/templates/list":
-            return _response(rid, {"resourceTemplates": RESOURCE_TEMPLATES})
+            return _response(rid, {"resourceTemplates": []})
         if method == "resources/read":
             return self._read_resource(rid, params)
         reply = self._handle_bare(method, rid, params, session)
@@ -1187,32 +1180,16 @@ class Dispatcher(BrowserDispatchMixin):
     # Resource dispatch
     # ------------------------------------------------------------------
 
-    def _resources_list(self, rid, hidden: frozenset[str] = frozenset()) -> dict:
-        """Return the resource catalogue, gist resources included, less those of the gists in *hidden*."""
-        return _response(
-            rid, {"resources": drop_hidden_resources(_build_resources(), hidden)}
-        )
-
     def _read_resource(self, rid, params: dict) -> dict:
         """Resolve a `repld://` URI and return its text content."""
         uri = params.get("uri")
         if not isinstance(uri, str):
             return _error(rid, -32602, "resources/read needs a string uri")
+        reader = self._RESOURCE_DISPATCH.get(uri)
+        if reader is None:
+            return _error(rid, -32002, f"unknown resource: {uri}", {"uri": uri})
         try:
-            # help.py is imported here rather than at module scope so it
-            # stays a read-time cost.
-            reader = self._RESOURCE_DISPATCH.get(uri)
-            if uri in DOC_HELP_ATTRS or uri in DOC_HELP_TOPICS:
-                from . import help as _help
-
-                text = _help.resolve_doc(uri)
-            elif reader is not None:
-                text = reader(self)
-            elif uri.startswith("repld://gists/"):
-                name = uri.removeprefix("repld://gists/")
-                text = self._resource_gist(name)
-            else:
-                return _error(rid, -32002, f"unknown resource: {uri}", {"uri": uri})
+            text = reader(self)
             if len(text) <= _RESOURCE_MAX_BYTES:
                 content = text
                 mime = _RESOURCE_MIMETYPES.get(uri, "text/plain")
@@ -1269,12 +1246,6 @@ class Dispatcher(BrowserDispatchMixin):
         if not result:
             return "(no controls found on attached tabs)"
         return json.dumps(result, indent=2)
-
-    def _resource_gist(self, name: str) -> str:
-        """Return the introspection text for one gist."""
-        from . import gists
-
-        return gists.introspect(name)
 
     def _resource_registry(self) -> str:
         """Return the gist registry summary."""
@@ -1637,21 +1608,9 @@ def _build_tools() -> list[dict]:
 
 def _build_resources() -> list[dict]:
     """Build the full resource list for `resources/list`."""
-    from . import gists
-
-    resources = _wire(STATIC_RESOURCES) + (
+    return list(STATIC_RESOURCES) + (
         list(_BROWSER_RESOURCES) if _has_browser() else []
     )
-    for name, doc in gists.scan():
-        resources.append(
-            {
-                "uri": f"repld://gists/{name}",
-                "name": name,
-                "description": doc,
-                "mimeType": "text/plain",
-            }
-        )
-    return resources
 
 
 def listing_state() -> tuple[tuple, tuple]:
@@ -1661,9 +1620,7 @@ def listing_state() -> tuple[tuple, tuple]:
     gist, which must not happen on the poller's thread. A gist file's mtime
     stands in for its inferred schema, so an edit to a tool's signature changes it.
     """
-    from . import gists
-
-    return tool_listing_state(), (_has_browser(), tuple(gists.scan()))
+    return tool_listing_state(), (_has_browser(),)
 
 
 def tool_listing_state() -> tuple:

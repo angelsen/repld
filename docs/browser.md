@@ -3,7 +3,7 @@
 Design spec for the browser extra, written before it was built and kept for its
 rationale — why the event store is DuckDB, why one WebSocket per port, why
 `click` is a builtin rather than a `tab.js` call. It is **not** the API
-reference: the shipped surface is `repld help browser` / `repld://docs/browser`
+reference: the shipped surface is `repld help browser` / `skill://browser/guide.md`
 (and the [Browser API page](https://angelsen.github.io/repld/docs/reference/browser/)),
 which are generated from and checked against the code. Where this document and
 those disagree, those are right.

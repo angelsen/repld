@@ -166,7 +166,7 @@ def _gist_new(argv: list[str]) -> int:
     print(f"  1. Edit {path}: rename the example tool, add your logic")
     print("  2. Core functions at top (portable), repld wiring at bottom (shed later)")
     print("  3. Tools appear in tools/list automatically on next MCP call")
-    print("  4. Read repld://docs/production when ready to graduate")
+    print("  4. Read skill://gists/production.md when ready to graduate")
     return 0
 
 
@@ -1223,7 +1223,7 @@ _GIST_COMMANDS = {
         "stub <peer> <gist>[.fn,...] | --check [name...]",
         "generate typed async shims for a peer kernel's gist",
         (
-            "The shim forwards each call to the peer (see repld://docs/peers), so\n"
+            "The shim forwards each call to the peer (see skill://peers/guide.md), so\n"
             "its dependencies stay in the peer's own venv.\n"
             "<peer> is a project path, a live kernel's name, or host:target for\n"
             "one on another machine (reached over ssh, here and by the stub).\n"

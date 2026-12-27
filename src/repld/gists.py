@@ -873,7 +873,7 @@ def import_hint(name: str) -> str:
     'import gigahost' when there is no public class/usage to show.
 
     Shared by `build_instructions()` and `introspect()` so the always-loaded
-    instructions and the on-demand `repld://gists/{name}` resource can't
+    instructions and the on-demand `api.md` of the gist's skill can't
     show different (or no) import advice for the same gist.
     """
     path = _find_gist(name)

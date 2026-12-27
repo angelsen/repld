@@ -136,27 +136,27 @@ reqs = tab.network(url="*api*")
 			<NudgeCard
 				when="Before browser work"
 				say={'"Read the browser guide first"'}
-				uri="repld://docs/browser"
+				uri="skill://browser/guide.md"
 			/>
 			<NudgeCard
 				when="Before writing a gist"
 				say={'"Read the guide before you start"'}
-				uri="repld://docs/guide"
+				uri="skill://gists/conventions.md"
 			/>
 			<NudgeCard
 				when="Before using an existing gist"
 				say={'"Check the gist API first"'}
-				uri="repld://gists/{name}"
+				uri="skill://{name}/api.md"
 			/>
 			<NudgeCard
 				when="Before designing automation"
 				say={'"Read the playbook"'}
-				uri="repld://docs/playbook"
+				uri="skill://gists/playbook.md"
 			/>
 			<NudgeCard
 				when="Before graduating to production"
 				say={'"Read the production guide"'}
-				uri="repld://docs/production"
+				uri="skill://gists/production.md"
 			/>
 		</div>
 	</Section>
@@ -185,7 +185,7 @@ reqs = tab.network(url="*api*")
 					<p class="msg-label">Claude</p>
 					<p>I'll read the browser guide first, then attach to your tab and map the API.</p>
 					<div class="msg-code">
-						<pre><span class="dim"># reads repld://docs/browser</span>
+						<pre><span class="dim"># reads skill://browser/guide.md</span>
 <span class="dim"># reads repld://gists/_registry</span>
 tab = await browser.get("*directory.example.com*")
 <span class="dim"># discovers search, company, financials endpoints</span>

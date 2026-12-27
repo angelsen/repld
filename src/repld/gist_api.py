@@ -7,7 +7,7 @@ Imports nothing from repld, so it sits underneath the `gists`/`gist_deps`/
 reach them as `gists._parse` / `gists._dunder_value` (the documented cycle
 contract).
 
-Consumers: `repld://gists/{name}`, the MCP `instructions`, `repld gist list`,
+Consumers: a gist skill's `api.md`, the MCP `instructions`, `repld gist list`,
 `peer/list` (via `functions_for_path`), `repld gist stub` (via `_parse` and
 `_dunder_value`). A package gist's surface is read through `surface_tree`.
 """
@@ -411,7 +411,7 @@ def import_hint_for_path(path: Path, name: str) -> str:
 
     Examples: 'from gigahost import Gigahost; gh = Gigahost.from_env()' or
     'import gigahost' when there is no public class/usage to show. Shared by
-    the instructions, `repld://gists/{name}` and a gist's skill, so none of
+    the instructions and a gist's skill and its `api.md`, so none of
     them can show different import advice for the same gist.
     """
     sig = signature_for_path(path)

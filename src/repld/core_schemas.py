@@ -6,12 +6,6 @@ uses the same dicts as its fallback when no kernel has ever run in this
 project and no `kernel.cache` exists yet to answer from. Keeping one copy
 here is what lets both sides agree on the schema without the bridge
 importing `protocol.py` and pulling in the kernel's dependency chain.
-
-`DOC_RESOURCES` entries carry a `_help_attr` (a `help.py` constant) or a
-`_help_topic` (a `help._TOPICS` key) alongside the wire fields: both sides
-serve the same docs out of `help.py`, so riding the source on the entry keeps
-adding a doc to one edit instead of three across three modules. It is stripped
-before the dict goes on the wire (`wire()`).
 """
 
 import json
@@ -74,13 +68,6 @@ def drop_hidden_tools(
 ) -> list[dict]:
     """*tools* without the gist tools whose gist (*owners*, tool name to gist) is in *hidden*."""
     return [t for t in tools if owners.get(t["name"]) not in hidden]
-
-
-def drop_hidden_resources(resources: list[dict], hidden: Collection[str]) -> list[dict]:
-    """*resources* without the `repld://gists/{name}` entry of each gist in *hidden*."""
-    return [
-        r for r in resources if r["uri"].removeprefix("repld://gists/") not in hidden
-    ]
 
 
 def strip_output_schemas(tools: list[dict]) -> list[dict]:
@@ -230,110 +217,11 @@ CORE_TOOLS: list[dict] = [
 ]
 
 
-# -- Doc resources -----------------------------------------------------------
+# -- Resources ---------------------------------------------------------------
 
-DOC_RESOURCES: list[dict] = [
-    {
-        "uri": "repld://docs/guide",
-        "name": "repld-guide",
-        "description": "Working guide: execution model, gist patterns, conventions. Read before writing gists.",
-        "mimeType": "text/plain",
-        "_help_attr": "GUIDE",
-    },
-    {
-        "uri": "repld://docs/browser",
-        "name": "repld-browser",
-        "description": "Browser guide: getting tabs, the Tab API with its behavior, tab modes, dialogs, file choosers, selectors, workflow patterns. Read before driving a browser.",
-        "mimeType": "text/plain",
-        "_help_attr": "BROWSER_GUIDE",
-    },
-    {
-        "uri": "repld://docs/playbook",
-        "name": "repld-playbook",
-        "description": (
-            "Workflow methodology: prototype interactive, extract gists,"
-            " wire triggers, production. Read before designing automation."
-        ),
-        "mimeType": "text/plain",
-        "_help_attr": "PLAYBOOK",
-    },
-    {
-        "uri": "repld://docs/production",
-        "name": "repld-production",
-        "description": "Graduation guide: move gists to FastMCP or FastAPI with the two-layer pattern, .env secrets, and concrete wiring examples.",
-        "mimeType": "text/plain",
-        "_help_attr": "PRODUCTION",
-    },
-    {
-        "uri": "repld://docs/peers",
-        "name": "repld-peers",
-        "description": "Kernel-to-kernel calls: await another project's kernel as a service (peers.get, call, errors, identity, stubs). Read before calling another kernel.",
-        "mimeType": "text/plain",
-        "_help_attr": "PEERS_GUIDE",
-    },
-    {
-        "uri": "repld://docs/browser-internals",
-        "name": "repld-browser-internals",
-        "description": "How the browser layer works: body capture, the settle loop, session recovery, reconnect and retirement, tab crash, the DuckDB event store. Read when a browser call behaves unexpectedly.",
-        "mimeType": "text/plain",
-        "_help_attr": "BROWSER_INTERNALS",
-    },
-    {
-        "uri": "repld://help/exec",
-        "name": "repld-help-exec",
-        "description": "Cheat-sheet (`repld help exec`): exec, defer, every, get_task, cancel and every channel push kind. Read to identify a push or check a signature.",
-        "mimeType": "text/plain",
-        "_help_topic": "exec",
-    },
-    {
-        "uri": "repld://help/browser",
-        "name": "repld-help-browser",
-        "description": "Cheat-sheet (`repld help browser`): every Tab and Browser method, one line each. The cheap first read; repld://docs/browser has the behavior.",
-        "mimeType": "text/plain",
-        "_help_topic": "browser",
-    },
-    {
-        "uri": "repld://help/gists",
-        "name": "repld-help-gists",
-        "description": "Cheat-sheet (`repld help gists`): paths, reload rules, _tool_* registration, packages, skills, __repld_deps__, lint, fetch and cross-project links. Read before writing or editing a gist.",
-        "mimeType": "text/plain",
-        "_help_topic": "gists",
-    },
-    {
-        "uri": "repld://help/gates",
-        "name": "repld-help-gates",
-        "description": "Cheat-sheet (`repld help gates`): ask, confirm, choose, form, the surfaces that answer them, notify and session ids. Read before putting a human in the loop.",
-        "mimeType": "text/plain",
-        "_help_topic": "gates",
-    },
-    {
-        "uri": "repld://help/peers",
-        "name": "repld-help-peers",
-        "description": "Cheat-sheet (`repld help peers`): the peers API and its errors, one line each. repld://docs/peers has the rules.",
-        "mimeType": "text/plain",
-        "_help_topic": "peers",
-    },
-]
-
-# URI to where `help.py` holds that doc's text: a module attribute, or a key
-# of `help._TOPICS`. The kernel (`protocol._read_resource`) and the bridge
-# (`bridge._static_docs`) test membership here and read through
-# `help.resolve_doc`; neither imports help.py eagerly, since a bridge that
-# never serves a doc should not pay to parse it.
-DOC_HELP_ATTRS: dict[str, str] = {
-    r["uri"]: r["_help_attr"] for r in DOC_RESOURCES if "_help_attr" in r
-}
-DOC_HELP_TOPICS: dict[str, str] = {
-    r["uri"]: r["_help_topic"] for r in DOC_RESOURCES if "_help_topic" in r
-}
-
-# The cross-project gist registry. Advertised unconditionally by both sides,
-# but *not* a doc: there is no help.py attribute behind it (the kernel renders
-# it from the registry file), so it sits beside DOC_RESOURCES rather than in
-# it, which would put a bogus entry in DOC_HELP_ATTRS. It belongs in this
-# module for the reason everything else here does: `resources/list` has two
-# authors, and this was declared only in `protocol.py`, so a session starting
-# with no kernel and no cache was never told the resource existed.
+# The cross-project gist registry, rendered by the kernel from the registry
+# file. Declared here because `resources/list` has two authors: a session
+# starting with no kernel and no cache must still be told it exists.
 REGISTRY_RESOURCE: dict = {
     "uri": "repld://gists/_registry",
     "name": "gist-registry",
@@ -343,23 +231,7 @@ REGISTRY_RESOURCE: dict = {
 
 # Every resource both sides advertise unconditionally. What the bridge serves
 # as its cold fallback, and what the kernel builds its live list on top of.
-STATIC_RESOURCES: list[dict] = [*DOC_RESOURCES, REGISTRY_RESOURCE]
-
-# `resources/templates/list` has the same two authors as everything else here.
-# Loaded gists are still enumerated concretely in `resources/list` (a client
-# that never expands templates keeps working); the template is what tells a
-# cold session the URI *shape* exists before any kernel has listed a gist.
-RESOURCE_TEMPLATES: list[dict] = [
-    {
-        "uriTemplate": "repld://gists/{name}",
-        "name": "gist-api",
-        "description": (
-            "Introspected API of a loaded gist: constructor signatures, "
-            "methods, docstrings. `name` is the gist's module name."
-        ),
-        "mimeType": "text/plain",
-    }
-]
+STATIC_RESOURCES: list[dict] = [REGISTRY_RESOURCE]
 
 
 # -- Argument validation -----------------------------------------------------
@@ -424,11 +296,6 @@ _JSON_TYPES: dict[str, type] = {
     "array": list,
     "null": type(None),
 }
-
-
-def wire(resources: list[dict]) -> list[dict]:
-    """Strip internal `_`-prefixed keys so a resource dict is MCP-clean."""
-    return [{k: v for k, v in r.items() if not k.startswith("_")} for r in resources]
 
 
 # -- JSON-RPC envelopes ------------------------------------------------------

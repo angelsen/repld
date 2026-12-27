@@ -85,8 +85,6 @@ SKILLS_CACHE = {"ttlMs": 60_000, "cacheScope": "public"}
 # starts the kernel, whose `list_changed` then delivers them.
 _SPAWNING_DOCS = frozenset(
     {
-        "repld://docs/browser",
-        "repld://help/browser",
         "skill://browser/guide.md",
         "skill://browser/methods.md",
         "skill://browser/internals.md",
@@ -450,14 +448,9 @@ class Bridge:
                 tools = core_schemas.strip_output_schemas(tools)
             return self._complete({"tools": tools})
         if method == "resources/list":
-            resources = (
-                cache["resources"]
-                if cache
-                else core_schemas.wire(core_schemas.STATIC_RESOURCES)
-            )
-            resources = core_schemas.drop_hidden_resources(resources, hidden)
+            resources = cache["resources"] if cache else core_schemas.STATIC_RESOURCES
             return self._complete({"resources": resources})
-        return self._complete({"resourceTemplates": core_schemas.RESOURCE_TEMPLATES})
+        return self._complete({"resourceTemplates": []})
 
     def _hidden(self) -> list[str]:
         """The user-scope gists `--user-gists` keeps from this session, by name."""
@@ -484,21 +477,16 @@ class Bridge:
         return self._complete({"skill": entry, **SKILLS_CACHE})
 
     def _read_resource(self, params: dict) -> dict:
-        """`resources/read`: a skill file or static doc with no kernel, anything else from a kernel, started if need be."""
+        """`resources/read`: a skill file from disk, a kernel resource from a kernel started if need be.
+
+        Any other URI is refused here, so a stale address never starts a kernel.
+        """
         uri = params.get("uri")
         if isinstance(uri, str) and uri.startswith("skill://"):
             return self._read_skill(uri)
-        try:
-            return self._complete(self._kernel("resources/read", {"uri": uri}))
-        except _KernelGone:
-            pass
-        text = None if uri in _SPAWNING_DOCS else _static_docs().get(str(uri))
-        if text is None:
-            found = self._kernel("resources/read", {"uri": uri}, spawn=True)
-            return self._complete(found)
-        mime = {r["uri"]: r["mimeType"] for r in core_schemas.STATIC_RESOURCES}
-        contents = [{"uri": uri, "mimeType": mime.get(uri, "text/plain"), "text": text}]
-        return self._complete({"contents": contents})
+        if not _is_kernel_resource(uri):
+            raise _RpcError(-32002, f"unknown resource: {uri}", {"uri": uri})
+        return self._complete(self._kernel("resources/read", {"uri": uri}, spawn=True))
 
     def _read_skill(self, uri: str) -> dict:
         """One skill file's content, read from disk; a browser doc's read also starts the kernel."""
@@ -1127,20 +1115,12 @@ def _load_skills(user_gists: frozenset[str] | None) -> dict:
     return skills.build_skills(paths.gist_dirs(), linked, user_gists)
 
 
-_static_docs_cache: dict[str, str] | None = None
-
-
-def _static_docs() -> dict[str, str]:
-    """The doc resources, constants imported from `help.py` on first read."""
-    global _static_docs_cache
-    if _static_docs_cache is None:
-        from . import help as _help
-
-        _static_docs_cache = {
-            uri: _help.resolve_doc(uri)
-            for uri in (*core_schemas.DOC_HELP_ATTRS, *core_schemas.DOC_HELP_TOPICS)
-        }
-    return _static_docs_cache
+def _is_kernel_resource(uri: object) -> bool:
+    """Whether a kernel serves `uri`: the gist registry or a `repld://browser/` resource."""
+    return isinstance(uri, str) and (
+        uri == core_schemas.REGISTRY_RESOURCE["uri"]
+        or uri.startswith("repld://browser/")
+    )
 
 
 def _client_caps(params: dict) -> dict:

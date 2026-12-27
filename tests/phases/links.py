@@ -40,6 +40,7 @@ def phase_12_gist_links(kernel: Kernel) -> None:
     _lint_unreadable_file()
     _lint_skill_rules()
     _lint_served_summary()
+    _lint_served_skill()
     _first_sight_dep_scan()
     _lint_scope()
     _registry_summary_already_here_check()
@@ -933,6 +934,46 @@ def _lint_served_summary() -> None:
     print(
         "  ✓ gist lint: skill-description on a user-scope gist's served docstring summary"
     )
+
+
+def _lint_served_skill() -> None:
+    """`docstring` and `skill-name` on a public gist that serves no skill, so no `api.md`."""
+    sources = {
+        "nodoc": "X = 1\n",
+        "blank": '"""\n"""\nX = 1\n',
+        "documented": '"""Weather lookups."""\n',
+        "own_desc": '__repld_skill__ = {"description": "W. Use when y."}\n',
+        "ignored": "X = 1  # gistlint: ignore=docstring\n",
+        "_private": "X = 1\n",
+        "exec": '"""Runs things."""\n',
+        "browser": '"""Browses."""\n',
+        "peers": '"""Peers."""\n',
+        "gists": '"""Gists."""\n',
+    }
+    with _scratch_gists("repld-link-unserved-") as src:
+        for name, text in sources.items():
+            (src / f"{name}.py").write_text(text)
+        found = {
+            name: sorted(
+                f.rule
+                for f in gist_lint.lint_file(src / f"{name}.py")
+                if f.rule in ("docstring", "skill-name")
+            )
+            for name in sources
+        }
+    assert_eq(
+        {name: rules for name, rules in found.items() if rules},
+        {
+            "nodoc": ["docstring"],
+            "blank": ["docstring"],
+            "exec": ["skill-name"],
+            "browser": ["skill-name"],
+            "peers": ["skill-name"],
+            "gists": ["skill-name"],
+        },
+        "only a public gist with no summary, or one named like a built-in skill",
+    )
+    print("  ✓ gist lint: docstring and skill-name on a gist that serves no skill")
 
 
 def _first_sight_dep_scan() -> None:

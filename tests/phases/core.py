@@ -321,8 +321,8 @@ def _phase_3_discover(b: Bridge) -> None:
     assert_eq(info["name"], "repld", "serverInfo names repld")
     assert_true("exec" in found["instructions"], "discover carries instructions")
     assert_true(b.call("resources/list")["result"]["resources"], "resources/list")
-    guide = b.call("resources/read", {"uri": "repld://docs/guide"})["result"]
-    assert_true(guide["contents"][0]["text"], "resources/read serves a doc")
+    guide = b.call("resources/read", {"uri": "skill://exec/guide.md"})["result"]
+    assert_true(guide["contents"][0]["text"], "resources/read serves a skill file")
     assert_eq(b.call("ping")["error"]["code"], -32601, "ping is no method here")
     print(
         "  ✓ initialize and a stale version refused; discover, lists and a doc served"

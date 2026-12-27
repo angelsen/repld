@@ -10,7 +10,7 @@ handwritten frontmatter decides either way, and so does a gist with no
 `SKILL.md` through a `__repld_skill__ = {...}` of the same fields, with the
 body under `"body"`. The served
 `SKILL.md` is the frontmatter, the handwritten body and one line naming
-`api.md`, the gist's API as `repld://gists/{name}` shows it, served beside it
+`api.md`, the gist's API (`gist_api.format_api`), served beside it
 unless the package has an `api.md` of its own. Skills are files, so the
 bridge answers `skills/list`, `skills/get` and `skill://` reads from disk
 with no kernel.
