@@ -233,6 +233,40 @@ REGISTRY_RESOURCE: dict = {
 # as its cold fallback, and what the kernel builds its live list on top of.
 STATIC_RESOURCES: list[dict] = [REGISTRY_RESOURCE]
 
+# Listed by a kernel only while `browser` is in its `__main__`.
+BROWSER_RESOURCES: list[dict] = [
+    {
+        "uri": "repld://browser/tabs",
+        "name": "browser-tabs",
+        "description": "Currently attached browser tabs with target IDs, URLs, and titles.",
+        "mimeType": "text/plain",
+    },
+    {
+        "uri": "repld://browser/network",
+        "name": "browser-network",
+        "description": "Network requests captured across all attached browser tabs.",
+        "mimeType": "text/plain",
+    },
+    {
+        "uri": "repld://browser/console",
+        "name": "browser-console",
+        "description": "Console messages captured across all attached browser tabs.",
+        "mimeType": "text/plain",
+    },
+    {
+        "uri": "repld://browser/controls",
+        "name": "browser-controls",
+        "description": "Controls exposed by window.controls on attached tabs: actions with param schemas, properties, state.",
+        "mimeType": "application/json",
+    },
+]
+
+# Every URI a kernel can serve: the bridge refuses any other without starting
+# one, and drops any other from a cached `resources/list`.
+KERNEL_RESOURCE_URIS: frozenset[str] = frozenset(
+    r["uri"] for r in STATIC_RESOURCES + BROWSER_RESOURCES
+)
+
 
 # -- Argument validation -----------------------------------------------------
 

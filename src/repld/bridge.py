@@ -486,7 +486,7 @@ class Bridge:
             raise _RpcError(-32602, "resources/read needs a string uri")
         if uri.startswith("skill://"):
             return self._read_skill(uri)
-        if not _is_kernel_resource(uri):
+        if uri not in core_schemas.KERNEL_RESOURCE_URIS:
             raise _RpcError(-32002, f"unknown resource: {uri}", {"uri": uri})
         return self._complete(self._kernel("resources/read", {"uri": uri}, spawn=True))
 
@@ -1115,13 +1115,6 @@ def _load_skills(user_gists: frozenset[str] | None) -> dict:
         links = {}
     linked = {name: Path(p) for name, p in links.items()}
     return skills.build_skills(paths.gist_dirs(), linked, user_gists)
-
-
-def _is_kernel_resource(uri: str) -> bool:
-    """Whether a kernel serves `uri`: the gist registry or a `repld://browser/` resource."""
-    return uri == core_schemas.REGISTRY_RESOURCE["uri"] or uri.startswith(
-        "repld://browser/"
-    )
 
 
 def _client_caps(params: dict) -> dict:

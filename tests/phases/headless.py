@@ -564,7 +564,7 @@ def _bridge_served_tools(tmp: Path) -> None:
 
 
 def _stale_cached_resources_refused(tmp: Path) -> None:
-    """A deleted address a `kernel.cache` still lists is `-32002` from a cold bridge, which starts no kernel for it."""
+    """A deleted address a `kernel.cache` still lists, or an unknown `repld://browser/` one, is `-32002` from a cold bridge, which starts no kernel for it."""
     stop_kernel_at(tmp)
     cache_path = paths.cache_for(paths.socket_path(tmp))
     original = cache_path.read_text()
@@ -574,22 +574,30 @@ def _stale_cached_resources_refused(tmp: Path) -> None:
         {"uri": uri, "name": uri, "mimeType": "text/markdown"} for uri in stale
     ]
     cache_path.write_text(json.dumps(cached))
-    b = Bridge(tmp)
     try:
-        _handshake(b)
-        for uri in stale:
-            resp = b.call("resources/read", {"uri": uri}, timeout=10)
-            assert_eq(
-                resp.get("error", {}).get("code"), -32002, f"{uri} read from the cache"
-            )
-        assert_true(
-            not lock_path_for(tmp).exists(), "a stale cached address spawned no kernel"
-        )
+        for flags in ((), ("--user-gists", "none")):
+            b = Bridge(tmp, *flags)
+            try:
+                _handshake(b)
+                for uri in [*stale, "repld://browser/nonsense"]:
+                    resp = b.call("resources/read", {"uri": uri}, timeout=10)
+                    assert_eq(
+                        resp.get("error", {}).get("code"),
+                        -32002,
+                        f"{uri} read by a cold bridge",
+                    )
+                assert_true(
+                    not lock_path_for(tmp).exists(),
+                    "an address no kernel serves spawned no kernel",
+                )
+            finally:
+                b.close()
         print(
-            "  ✓ a stale cached repld://docs or repld://gists address: -32002, no spawn"
+            "  ✓ a stale cached repld://docs or repld://gists address: "
+            "-32002, no spawn (plain and --user-gists none); "
+            "repld://browser/nonsense the same"
         )
     finally:
-        b.close()
         cache_path.write_text(original)
 
 

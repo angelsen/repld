@@ -22,6 +22,7 @@ import __main__
 from . import ipc
 from .browser_dispatch import BrowserDispatchMixin
 from .core_schemas import (
+    BROWSER_RESOURCES,
     CORE_TOOLS,
     PEER_CALL_METHOD,
     PEER_INSPECT_METHOD,
@@ -814,40 +815,13 @@ def _apply_annotations() -> None:
 
 _apply_annotations()
 
-_BROWSER_RESOURCES = [
-    {
-        "uri": "repld://browser/tabs",
-        "name": "browser-tabs",
-        "description": "Currently attached browser tabs with target IDs, URLs, and titles.",
-        "mimeType": "text/plain",
-    },
-    {
-        "uri": "repld://browser/network",
-        "name": "browser-network",
-        "description": "Network requests captured across all attached browser tabs.",
-        "mimeType": "text/plain",
-    },
-    {
-        "uri": "repld://browser/console",
-        "name": "browser-console",
-        "description": "Console messages captured across all attached browser tabs.",
-        "mimeType": "text/plain",
-    },
-    {
-        "uri": "repld://browser/controls",
-        "name": "browser-controls",
-        "description": "Controls exposed by window.controls on attached tabs: actions with param schemas, properties, state.",
-        "mimeType": "application/json",
-    },
-]
-
 # resources/read returns full text: resources are on-demand pulls, unlike
 # exec output. The cap only guards the unbounded producers (browser network/
 # console dumps); everything above it falls back to the spill preview.
 _RESOURCE_MAX_BYTES = 64 * 1024
 _REFRESH_WAIT_SECONDS = 30.0
 _RESOURCE_MIMETYPES = {
-    r["uri"]: r["mimeType"] for r in STATIC_RESOURCES + _BROWSER_RESOURCES
+    r["uri"]: r["mimeType"] for r in STATIC_RESOURCES + BROWSER_RESOURCES
 }
 
 
@@ -1608,7 +1582,7 @@ def _build_tools() -> list[dict]:
 
 def _build_resources() -> list[dict]:
     """Build the full resource list for `resources/list`."""
-    return list(STATIC_RESOURCES) + (list(_BROWSER_RESOURCES) if _has_browser() else [])
+    return list(STATIC_RESOURCES) + (list(BROWSER_RESOURCES) if _has_browser() else [])
 
 
 def listing_state() -> tuple[tuple, tuple, tuple]:
