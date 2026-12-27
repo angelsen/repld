@@ -82,8 +82,8 @@ _BROWSER_MODEL = (
 
 _GISTS_MODEL = (
     "Gists: ~/.repld/gists/ and ./gists/ are on sys.path and reload on "
-    "re-import; import one by name. A gist's API is skill://<name>/api.md "
-    "(`_` in the name as `-`). Writing or changing a gist (MCP tools, "
+    "re-import; import one by name. A gist with a skill has its API at "
+    "skill://<name>/api.md (`_` in the name as `-`). Writing or changing a gist (MCP tools, "
     "dependencies, packages, skills, lint, linking another project's): "
     "/repld:gists (or read skill://gists/SKILL.md)."
 )
@@ -3318,14 +3318,17 @@ It turns a pattern you repeated in exec into an API, an MCP tool and a skill.
   `uv add` is the other route.
 - Network and browser work is `async def`. Module-level state resets on
   reload: keep what must survive an edit in `__main__`, and what must
-  survive a restart in `repld_init.py` (run at every boot; a failure pushes
-  `init_error`, and the kernel stays up).
+  survive a restart in `repld_init.py` (run at every boot; the kernel stays
+  up whatever it does). A raise in it is the boot cell's traceback, read in
+  `repld log`, and the boot still pushes `init_loaded`; `init_error` comes
+  only from a file that cannot be read or one still running after 30 s.
 - `import repld` and use `repld.browser`, `repld.notify`, `repld.defer`;
   keep it inside the one function that needs it if the gist may be linked
   into a project that runs it outside a kernel.
-- Every public gist is also a skill, `/repld:NAME`: a description ending
-  "Use when ..." (SKILL.md or `__repld_skill__`) and a body with the
-  judgment the schemas cannot carry. Its API is the file `api.md`.
+- A public gist with a docstring summary or a skill description is also a
+  skill, `/repld:NAME`: a description ending "Use when ..." (SKILL.md or
+  `__repld_skill__`) and a body with the judgment the schemas cannot carry.
+  Its API is that skill's file `api.md`.
 - `repld gist lint NAME` before calling it done.
 
 ## Common mistakes

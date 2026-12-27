@@ -153,6 +153,7 @@ from phases.lockfile import (
 from phases.peers import phase_19_peers
 from phases.pure import phase_2_pure
 from phases.resources import (
+    phase_8_browser_skill_spawn,
     phase_8_doc_surfaces,
     phase_8_gist_resources,
     phase_8_help_resources,
@@ -289,6 +290,7 @@ PHASES = {
         phase_8_site_signatures(k),
         phase_8_help_resources(k),
         phase_8_gist_resources(k),
+        phase_8_browser_skill_spawn(k),
     ),
     9: phase_9_gist_tools,
     10: phase_10_every,

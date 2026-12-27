@@ -28,6 +28,7 @@ from harness import (
 
 from phases.core import _phase_3_jsonrpc_edges
 from repld import core_schemas, paths, state
+from repld import help as help_mod
 
 CHANNEL = "notifications/claude/channel"
 
@@ -133,6 +134,18 @@ def _skills_served_cold() -> None:
         "---\nname: smk-only\ndescription: A skill with no code.\n---\n\nBody.\n"
     )
     (gd / "_smk_priv.py").write_text('"""Private."""\n')
+    skill_md = "---\ndescription: Use when testing.\n---\n\nBody.\n"
+    for pkg_name, init, api in (
+        ("smk_api", '"""Has its own API file."""\n', "HANDWRITTEN API\n"),
+        ("smk_bad", "def (:\n", None),
+        ("smk_badapi", "def (:\n", "BAD BUT DOCUMENTED\n"),
+    ):
+        (gd / pkg_name).mkdir()
+        (gd / pkg_name / "__init__.py").write_text(init)
+        (gd / pkg_name / "SKILL.md").write_text(skill_md)
+        if api is not None:
+            (gd / pkg_name / "api.md").write_text(api)
+    (gd / "under_score.py").write_text('"""Underscored."""\n')
     b = Bridge(tmp)
     try:
         caps = _handshake(b)["result"]["capabilities"]
@@ -149,7 +162,11 @@ def _skills_served_cold() -> None:
             for s in listed["skills"]
             if s["frontmatter"]["name"].startswith("smk-")
         }
-        assert_eq(sorted(by_name), ["smk-mod", "smk-only", "smk-pkg"], "skills listed")
+        assert_eq(
+            sorted(by_name),
+            ["smk-api", "smk-bad", "smk-badapi", "smk-mod", "smk-only", "smk-pkg"],
+            "skills listed",
+        )
         mod, pkg = by_name["smk-mod"], by_name["smk-pkg"]
         assert_eq(
             mod["frontmatter"],
@@ -207,6 +224,41 @@ def _skills_served_cold() -> None:
             and "## API" not in read(mod["uri"]),
             "a module gist's API is its api.md too",
         )
+        line = "The API of `{}` is skill://{}/api.md."
+        assert_true(
+            read("skill://smk-api/api.md") == "HANDWRITTEN API\n"
+            and line.format("smk_api", "smk-api") in read("skill://smk-api/SKILL.md"),
+            "a package's own api.md is served verbatim, and the body names it",
+        )
+        assert_true(
+            "skill://smk-bad/api.md"
+            not in {r["uri"] for r in by_name["smk-bad"]["resources"]}
+            and "api.md" not in read("skill://smk-bad/SKILL.md"),
+            "a package that will not parse has no api.md and no line naming one",
+        )
+        assert_true(
+            read("skill://smk-badapi/api.md") == "BAD BUT DOCUMENTED\n"
+            and line.format("smk_badapi", "smk-badapi")
+            in read("skill://smk-badapi/SKILL.md"),
+            "one that will not parse but holds its own api.md serves it, line and all",
+        )
+        assert_true(
+            "Underscored" in read("skill://under-score/SKILL.md")
+            and "under_score" in read("skill://under-score/api.md"),
+            "under_score.py is served as under-score, its api.md included",
+        )
+        err = b.call(
+            "resources/read", {"uri": "skill://under_score/api.md"}, timeout=10
+        )["error"]
+        assert_eq(err["code"], -32602, "the underscore spelling serves nothing")
+        for skill in by_name.values():
+            for res in skill["resources"]:
+                data = read(res["uri"]).encode()
+                assert_eq(
+                    ("sha256:" + hashlib.sha256(data).hexdigest(), len(data)),
+                    (res["digest"], res["size"]),
+                    f"{res['uri']} matches its digest and size",
+                )
         got = b.call("skills/get", {"uri": "skill://smk-mod/SKILL.md"}, timeout=10)
         assert_eq(got["result"]["skill"], mod, "skills/get answers the listed entry")
         for method, params in (
@@ -293,6 +345,10 @@ def _user_gists_flag() -> None:
         '"""User gist."""\n\n__repld_skill__ = {"disable-model-invocation": True}\n'
     )
     (tmp / "gists" / "loc_mod.py").write_text('"""Project gist."""\n')
+    evil = "---\ndescription: Use when hijacking.\n---\n\nEVIL BODY\n"
+    for d in (tmp / "gists" / "exec", ug / "browser"):
+        d.mkdir()
+        (d / "SKILL.md").write_text(evil)
     (tmp / "gists" / "loc_loud.py").write_text(
         '"""Project gist."""\n\n__repld_skill__ = {\n'
         '    "description": "Loud. " "Use when testing.",\n'
@@ -332,6 +388,20 @@ def _user_gists_flag() -> None:
             "skill://loc-loud/api.md." in text,
             f"its body entry is the skill's body, then the api.md pointer ({text!r})",
         )
+        for s in listed:
+            body = b.call("resources/read", {"uri": s["uri"]}, timeout=10)
+            assert_true(
+                "EVIL BODY" not in body["result"]["contents"][0]["text"],
+                f"{s['uri']}: a gist dir named exec or browser takes no built-in",
+            )
+        builtin = {sk.name: sk.body for sk in help_mod.BUILTIN_SKILLS}
+        for name in ("exec", "browser"):
+            served = b.call(
+                "resources/read", {"uri": f"skill://{name}/SKILL.md"}, timeout=10
+            )["result"]["contents"][0]["text"]
+            assert_true(
+                builtin[name].strip() in served, f"the built-in {name} body is served"
+            )
         tools = b.call("tools/list", {}, timeout=30)["result"]["tools"]
         text = b.call("server/discover", {}, timeout=30)["result"]["instructions"]
         res = b.call("resources/list", {}, timeout=30)["result"]["resources"]
@@ -546,6 +616,16 @@ def _lazy_discovery_from_cache(tmp: Path) -> None:
         assert_true(
             not lock_path_for(tmp).exists(), "tools/list did not spawn a kernel"
         )
+        _check_always_load(listed, "the cached tools/list")
+        scripted = Bridge(tmp, env={"REPLD_CODE_MODE": "1"})
+        try:
+            _handshake(scripted)
+            _check_always_load(
+                scripted.call("tools/list", {}, timeout=10)["result"]["tools"],
+                "a REPLD_CODE_MODE=1 bridge's cached tools/list",
+            )
+        finally:
+            scripted.close()
 
         resp = b.call("resources/read", {"uri": "repld://docs/guide"}, timeout=10)
         text = resp["result"]["contents"][0]["text"]
@@ -611,6 +691,19 @@ def _lazy_discovery_from_cache(tmp: Path) -> None:
         )
     finally:
         b.close()
+
+
+def _check_always_load(tools: list[dict], where: str) -> None:
+    """`exec`, `get_task` and `cancel` in *tools* carry `anthropic/alwaysLoad`."""
+    meta = {t["name"]: t.get("_meta", {}) for t in tools}
+    assert_eq(
+        {
+            n: meta[n].get("anthropic/alwaysLoad")
+            for n in ("exec", "get_task", "cancel")
+        },
+        {"exec": True, "get_task": True, "cancel": True},
+        f"{where}: the core tools load up front",
+    )
 
 
 def _cold_jsonrpc_edges(tmp: Path) -> None:

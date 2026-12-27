@@ -17,11 +17,22 @@ actually accumulated, and two of its three rules describe code that raises.
 """
 
 import ast
+import json
+import os
 import pathlib
 import re
 import shutil
+import tempfile
+import time
 
-from harness import Bridge, Kernel, assert_eq, assert_true
+from harness import (
+    Bridge,
+    Kernel,
+    assert_eq,
+    assert_true,
+    lock_path_for,
+    stop_kernel_at,
+)
 
 # Attribute reference in prose: `tab.click`, `browser.watch`. Lowercase-only so
 # it can't match a class (`Tab.foo`) or a sentence that happens to end in the
@@ -263,6 +274,141 @@ def phase_8_help_resources(_kernel: Kernel) -> None:
     assert_eq(h.GUIDE, h.GUIDE_EXEC + h.GUIDE_GISTS, "the guide is its two halves")
     print(
         f"  ✓ {len(sources)} topics and doc constants each live in one built-in skill"
+    )
+
+
+def phase_8_browser_skill_spawn(_kernel: Kernel) -> None:
+    """Reading a `skill://browser/` doc starts the kernel once and announces its
+    lists once; with a kernel up it announces nothing, and a socket the kernel
+    can never bind still gets the file back inside the spawn wait."""
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="repld-bskill-"))
+    try:
+        _browser_read_cold(tmp)
+        _browser_read_warm(tmp)
+    finally:
+        stop_kernel_at(tmp)
+        shutil.rmtree(tmp, ignore_errors=True)
+    _browser_read_unbindable()
+
+
+def _read_text(b: Bridge, uri: str, timeout: float = 10) -> str:
+    """The text of one `resources/read` of *uri*."""
+    resp = b.call("resources/read", {"uri": uri}, timeout=timeout)
+    return resp["result"]["contents"][0]["text"]
+
+
+def _drain(b: Bridge, seconds: float) -> list[str]:
+    """The methods of every notification stashed or arriving within *seconds*."""
+    got = [m.get("method", "") for m in b._notifs]
+    b._notifs.clear()
+    deadline = time.monotonic() + seconds
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            got.append(b.inbox.get(timeout=left).get("method", ""))
+        except Exception:
+            break
+    return got
+
+
+def _kernels_in(cwd: pathlib.Path) -> list[int]:
+    """Pids of the repld processes whose cwd is *cwd*."""
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            cmd = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
+            here = os.readlink(f"/proc/{pid}/cwd")
+        except OSError:
+            continue
+        if b"-m\0repld" in cmd and b"bridge" not in cmd and here == str(cwd):
+            found.append(int(pid))
+    return found
+
+
+def _kernel_pid(cwd: pathlib.Path) -> int:
+    """The pid in *cwd*'s `kernel.lock`, once it is written."""
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        try:
+            return json.loads(lock_path_for(cwd).read_text())["pid"]
+        except OSError, ValueError, KeyError:
+            time.sleep(0.1)
+    raise AssertionError(f"no kernel.lock for {cwd}")
+
+
+_LISTS = (
+    "notifications/tools/list_changed",
+    "notifications/resources/list_changed",
+)
+
+
+def _browser_read_cold(tmp: pathlib.Path) -> None:
+    """A fresh project, no `kernel.cache`: the first browser read spawns one kernel and both lists change once."""
+    b = Bridge(tmp)
+    try:
+        b.handshake()
+        text = _read_text(b, "skill://browser/guide.md", timeout=40)
+        assert_true(len(text) > 1000, "the browser guide is returned")
+        pid = _kernel_pid(tmp)
+        seen = _drain(b, 6)
+        assert_eq(
+            [seen.count(m) for m in _LISTS], [1, 1], f"each list changes once ({seen})"
+        )
+        assert_eq(_kernels_in(tmp), [pid], "exactly one kernel was spawned")
+        assert_true(
+            len(_read_text(b, "skill://browser/methods.md")) > 1000,
+            "a second browser read is served",
+        )
+        assert_eq(_kernel_pid(tmp), pid, "the second read keeps the kernel")
+        assert_eq(_drain(b, 2), [], "the second read sends no notification")
+    finally:
+        b.close()
+    print(
+        "  ✓ skill://browser/guide.md cold: one kernel, each list_changed once; "
+        "a second read changes nothing"
+    )
+
+
+def _browser_read_warm(tmp: pathlib.Path) -> None:
+    """With the kernel up and a cell run, a browser read sends no `list_changed` and keeps the pid."""
+    b = Bridge(tmp)
+    try:
+        b.handshake()
+        b.exec("1", call_timeout=30)
+        pid = _kernel_pid(tmp)
+        _drain(b, 1)
+        _read_text(b, "skill://browser/internals.md")
+        assert_eq(
+            [m for m in _drain(b, 2) if m in _LISTS],
+            [],
+            "a warm read announces nothing",
+        )
+        assert_eq(_kernel_pid(tmp), pid, "and keeps the kernel")
+    finally:
+        b.close()
+    print("  ✓ skill://browser/internals.md warm: no list_changed, same kernel")
+
+
+def _browser_read_unbindable() -> None:
+    """A `--socket` under a directory nobody can write still gets the browser file, inside 6 s."""
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="repld-bskill-ro-"))
+    ro = tmp / "ro"
+    ro.mkdir(mode=0o500)
+    b = Bridge(tmp, "--socket", str(ro / "k.sock"))
+    try:
+        b.handshake()
+        start = time.monotonic()
+        text = _read_text(b, "skill://browser/guide.md", timeout=20)
+        took = time.monotonic() - start
+        assert_true(len(text) > 1000, "the full file comes back")
+        assert_true(took < 6, f"inside 6 s ({took:.1f} s)")
+    finally:
+        b.close()
+        for pid in _kernels_in(tmp):
+            os.kill(pid, 15)
+        ro.chmod(0o700)
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(
+        f"  ✓ skill://browser/guide.md with an unbindable socket: served in {took:.1f} s"
     )
 
 

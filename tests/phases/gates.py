@@ -374,6 +374,12 @@ def _input_required(kernel: Kernel) -> None:
             f"repld gate answer {gate_id}" in push["params"]["content"],
             "a deferred gate's push names the answer command",
         )
+        assert_true(
+            push["params"]["content"]
+            .rstrip()
+            .endswith("Gates and their answer routes: skill://exec/gates.md"),
+            f"and ends naming skill://exec/gates.md ({push['params']['content']!r})",
+        )
         polled = b.call("tasks/get", {"taskId": task_id})["result"]
         assert_eq(polled["status"], "working", "and it is no input of the cell's task")
         _gate_cli(kernel, "answer", gate_id, "x")
