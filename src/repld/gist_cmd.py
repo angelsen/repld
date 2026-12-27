@@ -16,11 +16,19 @@ from . import cli_args, gist_git, paths
 from .core_schemas import PEER_LIST_METHOD
 
 _GIST_TEMPLATE = '''\
-"""{name}: TODO one-line description."""
+"""{name}: TODO what it is, in 70 characters. Use when TODO the requests it fits."""
 
 from typing import Annotated
 
 # __repld_deps__ = ["httpx>=0.27"]  # uncomment to auto-install at boot
+
+# The skill's frontmatter and body, with no SKILL.md beside this file; a
+# description here replaces the docstring summary as the skill's.
+# __repld_skill__ = {{
+#     "description": "TODO what it does. Use when TODO the requests it fits.",
+#     "disable-model-invocation": True,  # / menu only; ~/.repld/gists defaults to False
+#     "body": "TODO which tool for which job, what to check first, what to avoid.",
+# }}
 
 # --- core logic (portable; keeps on graduation) ---
 

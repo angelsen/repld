@@ -501,13 +501,47 @@ def _instruction_budget() -> None:
         len(h.build_instructions()) <= h.INSTRUCTIONS_BUDGET,
         "warm instructions fit the budget",
     )
-    rows = [f"  import gist{i}  {'does a thing ' * 5}" for i in range(60)]
-    listing = h._gist_listing(rows, 600) or ""
+    rows = [(f"gist{i}", f"  import gist{i}  {'does a thing ' * 5}") for i in range(60)]
+    listing = h._gist_listing(rows, 300)
     assert_true(
-        len(listing) <= 600 and "more:" in listing,
-        "a long gist list is cut with a pointer to the rest",
+        listing is not None
+        and len(listing) <= 300
+        and "gist0" in listing
+        and "more, each listed as a repld://gists/{name} resource" in listing,
+        f"a long gist list falls back to names with a pointer to the rest {listing!r}",
     )
-    assert_eq(h._gist_listing(rows, 10), None, "no room, no listing")
+    short = h._gist_listing(rows, 80) or ""
+    assert_true(
+        len(short) <= 80 and "60" in short and "repld://gists/{name}" in short,
+        f"no room for a name still leaves a pointer that fits {short!r}",
+    )
+    assert_eq(h._gist_listing([], 600), None, "no gists, no listing")
+    assert_eq(
+        h._gist_listing(rows[:2], 600),
+        "\n".join(["Available gists:", rows[0][1], rows[1][1]]),
+        "every line when they fit",
+    )
+    head = [h._EXEC_MODEL, h._BROWSER_MODEL, h._GISTS_MODEL]
+    tail = [h._PEERS_MODEL, h._deps_hint(), h._PLAYBOOK, h._reference()]
+    crowded = {
+        "60 tools": {
+            "head": head,
+            "tail": tail,
+            "tools": [[f"gist{i % 7}_tool{i}", f"gist{i % 7}"] for i in range(60)],
+            "gists": [[n, line] for n, line in rows[:7]],
+        },
+        "60 gists": {"head": head, "tail": tail, "tools": [], "gists": rows},
+    }
+    for case, parts in crowded.items():
+        text = h.render_instructions(parts)
+        assert_true(len(text) <= h.INSTRUCTIONS_BUDGET, f"{case}: {len(text)} fits")
+        assert_true(text.endswith(h._reference()), f"{case}: the doc pointers survive")
+        assert_true("gist0" in text, f"{case}: a gist line is there")
+    tools_line = h._format_tool_line([f"owner{i}" for i in range(60)]) or ""
+    assert_true(
+        len(tools_line) <= h._TOOL_LINE_MAX and "60" in tools_line,
+        f"the tool line is capped and counts the tools {tools_line!r}",
+    )
     print(
         "  ✓ help: instructions fit Claude Code's 4096-character cut; the gist listing is elastic"
     )

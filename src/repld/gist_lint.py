@@ -30,7 +30,10 @@ Checks:
              gist's), a field Claude Code ignores on an MCP skill
              (`allowed-tools`, `paths`, `model`, ...), or an unknown one.
              Its description is held to `skill-description` below and its
-             `"body"` to `skill-tools`.
+             `"body"` to `skill-tools` and `skill-body`. A `~/.repld/gists`
+             gist served model-invocable with no description of its own is
+             held to `skill-description` on its docstring summary, which is
+             then what the model is shown.
 
 A package gist is linted file by file; its `__init__.py`'s `__repld_deps__`
 covers every submodule.
@@ -48,6 +51,8 @@ skill is too thin:
   skill-tools        A body that lists the gist's tools with their signatures
                      one per line, which the model already has from their
                      schemas, or that calls a tool the gist does not define.
+  skill-body         A body past 500 lines: the whole of it is loaded with
+                     the skill, so reference depth belongs in files beside it.
 These are not suppressible: `SKILL.md` has no comment a reader would not see.
 
 Suppress a finding with a `# gistlint: ignore=<rule>[,<rule>]` comment on
@@ -64,7 +69,7 @@ import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import gist_api, gist_deps, gist_links, gists, skills
+from . import gist_api, gist_deps, gist_links, gists, paths, skills
 
 _IGNORE_RE = re.compile(r"#\s*gistlint:\s*ignore=([\w,-]+)")
 # `__main__` is not in `stdlib_module_names` but every process has one;
@@ -77,6 +82,7 @@ _CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
 _IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 _LIST_ITEM_RE = re.compile(r"\s*(?:[-*+]|\d+[.)]|\|)\s")
 _RESTATED_MIN = 3
+_SKILL_BODY_MAX_LINES = 500
 
 
 # -- public API ---------------------------------------------------------------
@@ -140,6 +146,7 @@ def lint_file(path: Path) -> list[Finding]:
     findings.extend(_check_legacy_tools(path, tree, ignores))
     findings.extend(_check_tool_names(path, tree, ignores))
     findings.extend(_check_skill_fields(path, tree, ignores))
+    findings.extend(_check_served_summary(path, tree, ignores))
     return findings
 
 
@@ -152,10 +159,14 @@ def lint_skill(skill_md: Path, entry: Path | None) -> list[Finding]:
     fields, body = skills.parse_frontmatter(text)
     findings = _check_skill_name(skill_md, text, fields, entry)
     findings.extend(_check_skill_description(skill_md, text, fields, entry))
+    body_start = text[: len(text) - len(body)].count("\n") + 1
     if entry is not None:
-        body_start = text[: len(text) - len(body)].count("\n") + 1
         gist = skill_md.parent.name
         findings.extend(_check_skill_tools(skill_md, body, body_start, entry, gist))
+    findings.extend(
+        Finding(skill_md, body_start, rule, msg)
+        for rule, msg in _check_body_length(body)
+    )
     return findings
 
 
@@ -529,7 +540,7 @@ def _check_skill_description_entry(
 
 
 def _check_skill_body(path: Path, node: ast.Dict) -> list[tuple[int, str, str]]:
-    """The `skill-tools` findings, as (line, rule, message), for a `__repld_skill__`'s `"body"` string."""
+    """The `skill-tools` and `skill-body` findings, as (line, rule, message), for a `__repld_skill__`'s `"body"` string."""
     for key, value in zip(node.keys, node.values, strict=True):
         if (
             isinstance(key, ast.Constant)
@@ -540,8 +551,61 @@ def _check_skill_body(path: Path, node: ast.Dict) -> list[tuple[int, str, str]]:
             found = _check_skill_tools(
                 path, value.value, value.lineno, path, gists.gist_name(path)
             )
-            return [(f.line, f.rule, f.message) for f in found]
+            return [(f.line, f.rule, f.message) for f in found] + [
+                (value.lineno, rule, msg)
+                for rule, msg in _check_body_length(value.value)
+            ]
     return []
+
+
+def _check_served_summary(
+    path: Path, tree: ast.Module, ignores: dict[int, set[str]]
+) -> list[Finding]:
+    """A `skill-description` finding when a `~/.repld/gists` gist's skill is model-invocable and its served description, the docstring summary, never says when."""
+    gists_dir = gists.gists_dir_of(path)
+    name = gists.gist_name(path)
+    if (
+        gists_dir != paths.global_gists_dir()
+        or gists.gist_in_dir(gists_dir, name) != path
+        or name.startswith("_")
+        or skills.skill_name(name) is None
+        or (path.name == "__init__.py" and (path.parent / skills.SKILL_FILE).is_file())
+    ):
+        return []
+    fields = gist_api.skill_fields(tree)
+    stated = fields.get("description")
+    if (isinstance(stated, str) and stated) or fields.get(
+        "disable-model-invocation"
+    ) is True:
+        return []
+    summary = gist_api._parse_summary(
+        ast.get_docstring(tree), limit=skills.DESCRIPTION_MAX
+    )
+    listed = f"{summary} {fields.get('when_to_use', '')}"
+    if not summary or _USE_WHEN_RE.search(listed):
+        return []
+    line = tree.body[0].lineno
+    if _is_ignored(line, "skill-description", ignores):
+        return []
+    msg = (
+        "this gist's skill is model-invocable and its description is the docstring "
+        'summary, which never says when to load it: add "Use when ..." to the summary, '
+        "or set a `__repld_skill__` description"
+    )
+    return [Finding(path, line, "skill-description", msg)]
+
+
+def _check_body_length(body: str) -> list[tuple[str, str]]:
+    """A `skill-body` finding, as (rule, message), for a skill body past `_SKILL_BODY_MAX_LINES` lines."""
+    lines = len(body.strip().splitlines())
+    if lines <= _SKILL_BODY_MAX_LINES:
+        return []
+    msg = (
+        f"the body is {lines} lines and is loaded whole with the skill: keep the "
+        f"judgment under {_SKILL_BODY_MAX_LINES} lines and move reference depth into "
+        "files the body names, beside SKILL.md in the gist's directory"
+    )
+    return [("skill-body", msg)]
 
 
 def _check_skill_entries(node: ast.Dict) -> list[tuple[int, str, str]]:

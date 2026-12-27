@@ -44,6 +44,7 @@ from .state import read_lock
 # Claude Code cuts server instructions at this many characters (mcp.md, "For MCP
 # server authors"); everything past it never reaches the model.
 INSTRUCTIONS_BUDGET = 4096
+_TOOL_LINE_MAX = 320
 
 # Builtins recap also in GUIDE's `== Builtins ==` section; keep in sync.
 _EXEC_MODEL = (
@@ -1864,35 +1865,66 @@ def render_instructions(parts: dict, hidden: Collection[str] = ()) -> str:
     mid-section.
     """
     head, tail = parts["head"], list(parts["tail"])
-    names = ", ".join(tool for tool, gist in parts["tools"] if gist not in hidden)
-    if names:
-        tail.insert(
-            0, f"Gist tools: {names}. Call them directly as MCP tools (no exec needed)."
-        )
+    tools = _format_tool_line(
+        [gist for _, gist in parts["tools"] if gist not in hidden]
+    )
+    if tools:
+        tail.insert(0, tools)
     room = INSTRUCTIONS_BUDGET - len("\n\n".join(head + tail)) - 2
-    shown = [line for name, line in parts["gists"] if name not in hidden]
+    shown = [(name, line) for name, line in parts["gists"] if name not in hidden]
     listing = _gist_listing(shown, room)
     return "\n\n".join(head + ([listing] if listing else []) + tail)
 
 
-def _gist_listing(available: list[str], room: int) -> str | None:
-    """Fit as many of the gist lines in `available` as `room` characters hold, or None if none do.
+def _format_tool_line(owners: list[str]) -> str | None:
+    """One line saying how many gist tools there are and which gists own them, or None with no tools.
 
-    A cut listing ends with the line naming where the rest is.
+    The client lists every tool by name already, so the line names the owning
+    gists only and is held to `_TOOL_LINE_MAX`: it is fixed text, ahead of
+    the doc pointers a client cut would otherwise take.
     """
-    more = "  ...and {n} more: repld://gists/_registry, repld://gists/{{name}}"
-    lines = ["Available gists:"]
-    used = len(lines[0]) + 1
-    for shown, line in enumerate(available):
-        last = shown == len(available) - 1
-        reserve = 0 if last else len(more.format(n=len(available) - shown - 1)) + 1
-        if used + len(line) + 1 + reserve > room:
-            if len(lines) > 1:
-                lines.append(more.format(n=len(available) - shown))
-            break
-        lines.append(line)
-        used += len(line) + 1
-    return "\n".join(lines) if len(lines) > 1 else None
+    if not owners:
+        return None
+    gists = list(dict.fromkeys(owners))
+    lead = f"Gist tools: {len(owners)}, callable directly as MCP tools (no exec), from "
+    tail = "."
+    names = _fit_names(gists, _TOOL_LINE_MAX - len(lead) - len(tail), " and {n} more")
+    return f"{lead}{names}{tail}"
+
+
+def _gist_listing(gists: list[tuple[str, str]], room: int) -> str | None:
+    """The gists as (name, line) pairs in `room` characters: every line if all fit, else the names alone; None with no gists.
+
+    A listing that names fewer gists than there are ends by saying how many
+    more and where they are, and one is always given, so a session is never
+    left without the pointer to the rest.
+    """
+    if not gists:
+        return None
+    full = "\n".join(["Available gists:", *(line for _, line in gists)])
+    if len(full) <= room:
+        return full
+    lead = "Available gists (import by name; repld://gists/{name} is one's API): "
+    # Not repld://gists/_registry: it lists only gists some project has imported.
+    more = " ...and {n} more, each listed as a repld://gists/{{name}} resource"
+    if room < len(lead) + len(more.format(n=len(gists))):
+        return f"Gists: {len(gists)}, each listed as a repld://gists/{{name}} resource."
+    return lead + _fit_names([name for name, _ in gists], room - len(lead), more)
+
+
+def _fit_names(names: list[str], room: int, more: str) -> str:
+    """As many of `names` as `room` characters hold, comma-separated, then `more` (formatted with the count left out) if any are."""
+    shown: list[str] = []
+    used = 0
+    for i, name in enumerate(names):
+        left = len(names) - i - 1
+        reserve = len(more.format(n=left)) if left else 0
+        cost = len(name) + (2 if shown else 0)
+        if used + cost + reserve > room:
+            return ", ".join(shown) + more.format(n=len(names) - i)
+        shown.append(name)
+        used += cost
+    return ", ".join(shown)
 
 
 # ---------------------------------------------------------------------------
@@ -2263,9 +2295,25 @@ schema, at boot and again within a couple of seconds of an edit, so module-level
 `asyncio.create_task`, `defer()` and `every()` work. `tools/list` serves the
 last scan; a `tools/call` imports a changed gist on the loop too.
 
-Discovery:
-  Module docstring summary -> shown in MCP instructions automatically.
-  Override: set __repld_help__ = "..." in module for custom description.
+Discovery (what each field says, and where it is shown):
+  The docstring summary says what the gist is; the skill description says
+  when to load it; the skill body holds judgment (which tool for which job,
+  what to check first, what to avoid); files hold depth (the API appended
+  to the skill, repld://gists/NAME, files beside a package's SKILL.md).
+  Module docstring summary (the first line, continued to the end of that
+    sentence): the gist's line in the server instructions (cut to 70
+    characters), its repld://gists/NAME resource (description and first
+    line), `repld gist list`, and the skill description when none is set.
+  __repld_help__ = "...": replaces the summary in the instructions line and
+    the resource description, read from the imported module only, so it
+    shows once the kernel has imported the gist.
+  __repld_usage__ = "app = await App.connect()": the import line in the
+    instructions and at the head of repld://gists/NAME (so in the skill's
+    API section too), and the hint a NameError on `app` prints.
+  Skill description (SKILL.md frontmatter or __repld_skill__): the skill
+    listing only, never the instructions. End it with "Use when ...": a
+    ~/.repld/gists gist the model loads on its own is linted for one, the
+    docstring summary included when that is what is served.
 
 Workflow:
   1. Write gists/foo.py (with docstring)
@@ -2341,8 +2389,9 @@ Skills:
   A list or mapping frontmatter field is dropped, and `name` is always the
   directory's. Other files in the package dir are served beside it (never
   *.py); a dir with a SKILL.md and no __init__.py is a skill with no code.
-  Needs Claude Code 2.1.331 or later; `claude -p` and cloud sessions get no
-  MCP skills and keep the gist lines in the server instructions.
+  Needs Claude Code 2.1.331 or later; `claude -p` and the Agent SDK list no
+  MCP skills: there a gist is found through the server instructions' gist
+  listing (every line when they fit, else the names) and repld://gists/{name}.
   Live, with no restart or /mcp reconnect: a gist linked mid-session lists its
   _tool_* tools and skill at once, and a SKILL.md edit is served after one
   refused Skill call ("changed since it was listed"): invoke it again.
@@ -2619,8 +2668,13 @@ not all of them.
 ## Before calling a gist done
 
 - The module docstring's summary (the first line, continued to the end of
-  that sentence) says what the gist is for: it is the listing line and the
-  skill description.
+  that sentence) says what the gist is, in its first 70 characters: it is
+  the instructions line, the gist resource's description and, with no
+  description set, the skill description.
+- The skill description (SKILL.md or `__repld_skill__`) says when to load
+  it, ending "Use when ...". The body holds judgment the tool schemas
+  cannot (which tool for which job, what to check first, what to avoid),
+  under 500 lines; reference depth goes in files beside it.
 - Public methods that return a dict or list name its shape in the summary:
   `-> {id, name, ...}`.
 - Non-stdlib imports are in `__repld_deps__`.

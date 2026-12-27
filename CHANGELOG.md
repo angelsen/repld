@@ -12,7 +12,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `__repld_skill__ = {...}` in a gist with no `SKILL.md` sets its skill's frontmatter from Python: `description`, `when_to_use`, `disable-model-invocation`, `user-invocable`, `argument-hint`, `arguments`, and the skill's body under `"body"`. It is how a single-file gist opts in to, or out of, being loaded by the model, and says what to do with the arguments of `/repld:NAME ...`. `repld gist lint` has a `skill-fields` rule for a key with no effect (one Claude Code ignores on an MCP skill, `name`, an unknown one), a value of the wrong type (a bool for the two switches, a string for the rest), and a `__repld_skill__` beside a `SKILL.md`; such an entry is not served.
 
+- `repld gist lint` has a `skill-body` rule for a skill body past 500 lines (a `SKILL.md`'s or a `__repld_skill__` `"body"`), and `skill-description` now also fires on a `~/.repld/gists` gist whose skill the model loads on its own and whose description is its docstring summary, when that summary never says when to use it. `repld gist new` scaffolds a docstring ending "Use when ..." and a commented `__repld_skill__`.
+- `repld help gists` says what each of the docstring summary, `__repld_help__`, `__repld_usage__` and the skill description feeds, and the docs skill's "Before calling a gist done" list states the split: the summary says what, the description says when, the body holds judgment, files hold depth.
+
 ### Changed
+
+- The server instructions name the gist tools by count and owning gist, held to one short line, instead of listing every tool (the client lists them already). When every gist line does not fit, the gist listing names the gists instead of dropping the ones past the room, and ends with how many more and that each is a `repld://gists/NAME` resource. A gist-heavy project no longer pushes the doc pointers past Claude Code's 4,096-character cut.
 
 - A gist in `~/.repld/gists` is now served as a skill the model can load on its own (`disable-model-invocation: false`), in every project, where it was `/`-menu only. A project's own gists stay menu only. A `SKILL.md` or `__repld_skill__` sets it either way; `--user-gists` (above) is the way to keep them out of one project.
 

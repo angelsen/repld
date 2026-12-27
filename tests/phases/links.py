@@ -39,6 +39,7 @@ def phase_12_gist_links(kernel: Kernel) -> None:
     _lint_legacy_rule()
     _lint_unreadable_file()
     _lint_skill_rules()
+    _lint_served_summary()
     _first_sight_dep_scan()
     _lint_scope()
     _registry_summary_already_here_check()
@@ -872,10 +873,66 @@ def _lint_skill_rules() -> None:
                 and "never served" in found[0].message,
                 f"{bad}: never served {found}",
             )
-        print(
-            "  ✓ gist lint: skill-name, skill-description and skill-tools on a SKILL.md, "
-            "skill-fields on a __repld_skill__"
+        long_body = "".join(f"- step {i}\n" for i in range(501))
+        (pkg / "SKILL.md").write_text(
+            "---\ndescription: Weather. Use when it rains.\n---\n\n" + long_body
         )
+        found = gist_lint.lint_paths([pkg / "__init__.py"])
+        assert_eq(
+            [(f.rule, f.line) for f in found if f.rule == "skill-body"],
+            [("skill-body", 4)],
+            "a SKILL.md body past 500 lines",
+        )
+        (src / "longdunder.py").write_text(
+            '"""Long."""\n'
+            f'__repld_skill__ = {{"description": "X. Use when y.", "body": {long_body!r}}}\n'
+        )
+        assert_eq(
+            rules(gist_lint.lint_file(src / "longdunder.py")),
+            [("skill-body", 2)],
+            "a __repld_skill__ body past 500 lines",
+        )
+
+        print(
+            "  ✓ gist lint: skill-name, skill-description, skill-tools and skill-body on a "
+            "SKILL.md, skill-fields on a __repld_skill__"
+        )
+
+
+def _lint_served_summary() -> None:
+    """`skill-description` on the docstring summary a `~/.repld/gists` gist's model-invocable skill is served with."""
+    sources = {
+        "plain": '"""Weather lookups."""\n',
+        "says_when": '"""Weather lookups. Use when it rains."""\n',
+        "menu": '"""Weather."""\n__repld_skill__ = {"disable-model-invocation": True}\n',
+        "own_desc": '"""Weather."""\n__repld_skill__ = {"description": "W. Use when y."}\n',
+        "when_field": '"""Weather."""\n__repld_skill__ = {"when_to_use": "Use when y."}\n',
+        "ignored": '"""Weather."""  # gistlint: ignore=skill-description\n',
+        "_private": '"""Weather."""\n',
+        "nodoc": "X = 1\n",
+    }
+    with _scratch_gists("repld-link-served-") as src:
+        for name, text in sources.items():
+            (src / f"{name}.py").write_text(text)
+
+        def flagged() -> list[str]:
+            return [
+                name
+                for name in sources
+                if any(
+                    f.rule == "skill-description"
+                    for f in gist_lint.lint_file(src / f"{name}.py")
+                )
+            ]
+
+        assert_eq(flagged(), [], "a project's gist is menu-only: not flagged")
+        with unittest.mock.patch("repld.paths.global_gists_dir", return_value=src):
+            assert_eq(
+                flagged(), ["plain"], "user scope: only a summary that never says when"
+            )
+    print(
+        "  ✓ gist lint: skill-description on a user-scope gist's served docstring summary"
+    )
 
 
 def _first_sight_dep_scan() -> None:
