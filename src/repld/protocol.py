@@ -1160,7 +1160,7 @@ class Dispatcher(BrowserDispatchMixin):
         if not isinstance(uri, str):
             return _error(rid, -32602, "resources/read needs a string uri")
         reader = self._RESOURCE_DISPATCH.get(uri)
-        if reader is None:
+        if reader is None or all(r["uri"] != uri for r in _build_resources()):
             return _error(rid, -32002, f"unknown resource: {uri}", {"uri": uri})
         try:
             text = reader(self)

@@ -30,6 +30,7 @@ from harness import (
     Kernel,
     assert_eq,
     assert_true,
+    content_text,
     lock_path_for,
     stop_kernel_at,
 )
@@ -594,6 +595,7 @@ def phase_8_gist_resources(kernel: Kernel) -> None:
             "  ✓ warm: the deleted doc and gist addresses -> -32002, no uri -> -32602"
         )
         _old_uris_cold()
+        _browser_resource_without_browser(b)
 
         # scan_deps survives a dep whose dotted parent is missing —
         # find_spec("no_such_parent.sub") raises, _is_importable must swallow it
@@ -614,6 +616,21 @@ def phase_8_gist_resources(kernel: Kernel) -> None:
 
     finally:
         b.close()
+
+
+def _browser_resource_without_browser(b: Bridge) -> None:
+    """With no `browser` builtin, `repld://browser/tabs` is unlisted, so a read is `-32002`, not an internal error."""
+    content_text(b.exec("_smoke_saved_browser = browser\ndel browser"))
+    try:
+        resp = b.call("resources/read", {"uri": "repld://browser/tabs"})
+        assert_eq(
+            resp.get("error", {}).get("code"),
+            -32002,
+            f"repld://browser/tabs with no browser builtin ({resp})",
+        )
+    finally:
+        b.exec("browser = _smoke_saved_browser\ndel _smoke_saved_browser")
+    print("  ✓ no browser builtin: repld://browser/tabs -> -32002")
 
 
 def _old_uris_cold() -> None:
