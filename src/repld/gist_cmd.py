@@ -60,7 +60,7 @@ description: TODO what {name} does, then "Use when ..." naming the requests it f
 # {name}
 
 TODO the judgment the tool schemas can't carry: which tool for which job, what
-to check first, what to avoid. The API section is appended when this is served.
+to check first, what to avoid.
 """
 
 _FETCH_HEADER = (

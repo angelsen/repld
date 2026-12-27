@@ -592,6 +592,7 @@ def _watch_block(
             "-- likely sync I/O on the shared loop; wrap blocking calls in "
             "asyncio.to_thread()"
         )
+    advice += "\nWhat blocks the loop and what to do: skill://exec/reference.md"
     _push_holder(
         f"[repld] event loop blocked > {threshold}s by {holder.describe()}\n{advice}",
         "loop_blocked",
@@ -1266,7 +1267,8 @@ def _run_init_file(path: Path, loop: asyncio.AbstractEventLoop) -> None:
         tb = traceback.format_exc()
         sys.stderr.write(f"\033[31m[repld] {path.name} raised:\n{tb}\033[0m\n")
         _push(
-            f"[repld] {path.name} raised: {tb.rstrip()}",
+            f"[repld] {path.name} raised: {tb.rstrip()}\n"
+            "Bootstrap and gist rules: /repld:gists (or read skill://gists/SKILL.md)",
             "init_error",
             file=str(path),
         )

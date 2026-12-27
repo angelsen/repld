@@ -56,6 +56,9 @@ from .tasks import spill_marker
 from .tasks import spill_text as _spill_text
 
 _TARGET_DESC = "Chrome target_id from browser_tabs"
+_BROWSER_SKILL_POINTER = (
+    "Before driving a page: /repld:browser (or read skill://browser/SKILL.md)."
+)
 
 # The `target` property, one object shared by the fifteen browser tools whose
 # copy of it was byte-identical. Safe to share because TOOLS is read-only data:
@@ -122,7 +125,10 @@ TOOLS = [
     },
     {
         "name": "browser_tabs",
-        "description": "List currently attached browser tabs with their target_id, mode (agent or shared), url, and title.",
+        "description": (
+            "List currently attached browser tabs with their target_id, mode "
+            "(agent or shared), url, and title. " + _BROWSER_SKILL_POINTER
+        ),
         "inputSchema": {"type": "object", "properties": {}, "required": []},
     },
     {
@@ -233,7 +239,8 @@ TOOLS = [
             "Open new tab and navigate. "
             "Returns observation with target: header for the new tab ID. "
             "viewport='1440x900' emulates a fixed viewport at scale 1, so "
-            "screenshot coordinates are page pixels with no multiplier math."
+            "screenshot coordinates are page pixels with no multiplier math. "
+            + _BROWSER_SKILL_POINTER
         ),
         "inputSchema": {
             "type": "object",
@@ -292,7 +299,8 @@ TOOLS = [
             "you see in it, pass at='local_x,local_y' with in_crop=<that "
             "screenshot's path>; no scale/offset math needed, the crop "
             "carries its own translation. A hit on an iframe reports the "
-            "redirect (target + translated coordinate) rather than a tree."
+            "redirect (target + translated coordinate) rather than a tree. "
+            + _BROWSER_SKILL_POINTER
         ),
         "inputSchema": {
             "type": "object",
@@ -360,7 +368,8 @@ TOOLS = [
             "what the click actually hit, plus the observation (tree + "
             "network + console delta after settle). A selector of the form "
             "'x,y' clicks that viewport point (CSS px) with no resolution, "
-            "for a canvas or remote-screen viewer that has no DOM to target."
+            "for a canvas or remote-screen viewer that has no DOM to target. "
+            + _BROWSER_SKILL_POINTER
         ),
         "inputSchema": {
             "type": "object",

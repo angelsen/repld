@@ -163,7 +163,8 @@ def phase_8_doc_surfaces(_kernel: Kernel) -> None:
     )
 
     # 2. The topic is the complete list: the prose surfaces name nothing it lacks.
-    prose = h.BROWSER_GUIDE + h.BROWSER_INTERNALS
+    browser_skill = next(b for b in h.BUILTIN_SKILLS if b.name == "browser")
+    prose = h.BROWSER_GUIDE + h.BROWSER_INTERNALS + browser_skill.body
     guide = set(re.findall(_ATTR_RE, prose))
     topic = set(re.findall(_ATTR_RE, h._TOPICS["browser"]))
     assert_eq(sorted(guide - topic), [], 'in BROWSER_GUIDE but not _TOPICS["browser"]')
@@ -233,6 +234,35 @@ def phase_8_help_resources(_kernel: Kernel) -> None:
     assert_eq(empty, [], "every doc resource resolves to text")
     print(
         f"  ✓ {len(uris)} doc resources resolve, {len(cs.DOC_HELP_TOPICS)} from topics"
+    )
+
+    # Each topic and doc constant is a file of exactly one built-in skill, so
+    # the skills carry everything the repld:// addresses do.
+    homes: dict[int, list[str]] = {}
+    for b in h.BUILTIN_SKILLS:
+        for rel, text in b.files.items():
+            homes.setdefault(id(text), []).append(f"{b.name}/{rel}")
+    sources = {f'_TOPICS["{t}"]': v for t, v in h._TOPICS.items()} | {
+        n: getattr(h, n)
+        for n in (
+            "GUIDE_EXEC",
+            "GUIDE_GISTS",
+            "BROWSER_GUIDE",
+            "BROWSER_INTERNALS",
+            "PEERS_GUIDE",
+            "PLAYBOOK",
+            "PRODUCTION",
+        )
+    }
+    placed = {n: homes.get(id(v), []) for n, v in sources.items()}
+    assert_eq(
+        {n: p for n, p in placed.items() if len(p) != 1},
+        {},
+        "every topic and doc constant is one built-in skill file",
+    )
+    assert_eq(h.GUIDE, h.GUIDE_EXEC + h.GUIDE_GISTS, "the guide is its two halves")
+    print(
+        f"  ✓ {len(sources)} topics and doc constants each live in one built-in skill"
     )
 
 

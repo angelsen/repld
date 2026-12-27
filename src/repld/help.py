@@ -26,12 +26,15 @@ the guide reads standalone; keep it in sync with `_EXEC_MODEL`. The surfaces:
       PEERS_GUIDE    (repld://docs/peers)      kernel-to-kernel calls: peers, stubs, identity
   Each topic is also served as repld://help/<topic>;
   `resolve_doc` is the one reader behind every doc URI.
-  The docs skill          -> /repld:docs, a map of the surfaces above that the
-                             model loads on its own (DOCS_SKILL_*,
-                             `build_docs_skill_body`); it points, never restates
+  Subject skills          -> `BUILTIN_SKILLS`: /repld:exec, browser, peers and
+                             gists, each a short body of rules whose files are
+                             the topics and doc constants above (GUIDE split
+                             into GUIDE_EXEC and GUIDE_GISTS); the instructions
+                             name one per subject
 """
 
 from collections.abc import Collection
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import cli_args, core_schemas
@@ -50,60 +53,54 @@ _TOOL_LINE_MAX = 320
 _EXEC_MODEL = (
     "Execution model: "
     "exec runs code in shared __main__ (top-level await, _ / _N history). It "
-    "answers inline when the cell ends within `timeout` (default 2 s). Past "
-    "that the call becomes a background task and you are given its result when "
-    "the cell ends, so leave `timeout` out unless you want to wait longer "
-    "inline (`claude -p` has no tasks: its call is held until the cell ends). "
-    "Never wait with `sleep` (in Bash or a cell) or a raised `timeout`: start "
-    "the cell or defer() it and end your turn; the push or task result wakes you. "
+    "answers inline when the cell ends within `timeout` (default 2 s); past "
+    "that the call becomes a task and you are given its result when the cell "
+    "ends (`claude -p` has no tasks: its call is held until then). Leave "
+    "`timeout` out, and never wait with `sleep` (in Bash or a cell) or a "
+    "raised `timeout`: start the cell or defer() it and end your turn; the "
+    "result or push wakes you. "
     "Output is a head+tail preview; the full text is at [full output: /path], "
     "read it with Read/Grep. "
-    "defer(coro, label) runs a background task and returns its id; the result "
-    'arrives later as a message ending `[repld push kind="task_done" ...]`, which a '
-    "session that has ended (`claude -p`) never sees, so poll get_task(task_id) "
-    "before finishing if you need it. every(seconds, delay=0)(fn) runs fn "
-    "periodically (fn.cancel(), every.list()). "
-    "notify(content, *, session=None, exclude=None, **meta) sends such a push; "
-    "meta keys are letters, digits and underscores. "
-    "ask()/confirm()/choose()/form() block the cell on a human, who gets a "
-    "dialog; declining raises GateDeclined (confirm() returns False). "
-    "no_display(value) returns value without re-printing it. "
-    "A task that could run continuously (monitoring, polling, watching) should "
+    "defer(coro, label) runs background work and pushes a message ending "
+    '`[repld push kind="task_done" ...]` when it ends; every(seconds)(fn) runs '
+    "fn periodically; notify(content, **meta) sends a push; "
+    "ask()/confirm()/choose()/form() block the cell on a human. Every cell, "
+    "ticker and task shares one loop, so sync I/O in an async cell stalls the "
+    "kernel. A task that could run continuously (monitoring, polling) should "
     "become defer() + notify() or @every. "
-    "Every builtin in full: repld://docs/guide."
+    "Builtins, push kinds, gates and patterns: /repld:exec (or read "
+    "skill://exec/SKILL.md)."
 )
 
 _BROWSER_MODEL = (
-    "Browser: `browser` is in __main__ (browser.get(pattern), browser.open(url), "
-    "browser.watch(pattern)) and the browser_* tools are listed. Selectors "
-    "resolve strictly, mutations return a receipt plus a changes: diff, and "
-    "tab.pin() guards the session. Read repld://docs/browser before driving a page."
+    "Browser: `browser` is in __main__ (browser.get(pattern), browser.open(url)) "
+    "and the browser_* tools are listed. Selectors resolve strictly, mutations "
+    "return a receipt plus a changes: diff, and a tab you attach to may have a "
+    "human on it. Before driving a page: /repld:browser (or read "
+    "skill://browser/SKILL.md)."
 )
 
 _GISTS_MODEL = (
     "Gists: ~/.repld/gists/ and ./gists/ are on sys.path and reload on "
-    "re-import. Read repld://gists/{name} for a gist's API before using it. "
-    "Typed _tool_* functions in a gist become MCP tools (schema from the type "
-    "hints and the docstring's summary). A gist declares dependencies with "
-    '__repld_deps__ = ["httpx>=0.27"] ("." is the gist\'s own project, '
-    '"path:vendor/lib" a local directory); missing ones are offered for '
-    "install at boot. repld://gists/_registry lists gists from other "
-    "projects; `repld gist add <name>` links one in."
+    "re-import; import one by name. A gist's API is skill://<name>/api.md "
+    "(`_` in the name as `-`). Writing or changing a gist (MCP tools, "
+    "dependencies, packages, skills, lint, linking another project's): "
+    "/repld:gists (or read skill://gists/SKILL.md)."
 )
 
 _PEERS_MODEL = (
     "Peers: other projects' kernels are services. "
     '`await peers.get("voice-api").call("gist.fn", *args)` runs a dotted name '
-    "in THAT kernel and returns JSON; peers.list() shows the live ones. "
+    "in THAT kernel and returns JSON. "
     "PeerRefused/PeerUnavailable never ran, PeerCallError ran and raised, "
     "PeerDisconnected is unknown and is never retried. "
-    "Read repld://docs/peers first."
+    "Before calling one: /repld:peers (or read skill://peers/SKILL.md)."
 )
 
 _PLAYBOOK = (
-    "Playbook: prototype interactive → extract gists from repetition → wire triggers "
-    "when the pattern stabilizes → same gist runs headless in production. "
-    "Read repld://docs/playbook for the full methodology."
+    "Playbook: prototype interactively, extract a gist from repetition, wire a "
+    "trigger when the pattern stabilizes, run the same gist headless in "
+    "production. /repld:gists (or read skill://gists/SKILL.md)."
 )
 
 
@@ -2298,8 +2295,8 @@ last scan; a `tools/call` imports a changed gist on the loop too.
 Discovery (what each field says, and where it is shown):
   The docstring summary says what the gist is; the skill description says
   when to load it; the skill body holds judgment (which tool for which job,
-  what to check first, what to avoid); files hold depth (the API appended
-  to the skill, repld://gists/NAME, files beside a package's SKILL.md).
+  what to check first, what to avoid); files hold depth (the skill's api.md,
+  repld://gists/NAME, files beside a package's SKILL.md).
   Module docstring summary (the first line, continued to the end of that
     sentence): the gist's line in the server instructions (cut to 70
     characters), its repld://gists/NAME resource (description and first
@@ -2309,7 +2306,7 @@ Discovery (what each field says, and where it is shown):
     shows once the kernel has imported the gist.
   __repld_usage__ = "app = await App.connect()": the import line in the
     instructions and at the head of repld://gists/NAME (so in the skill's
-    API section too), and the hint a NameError on `app` prints.
+    api.md too), and the hint a NameError on `app` prints.
   Skill description (SKILL.md frontmatter or __repld_skill__): the skill
     listing only, never the instructions. End it with "Use when ...": a
     ~/.repld/gists gist the model loads on its own is linted for one, the
@@ -2371,7 +2368,8 @@ Skills:
   Every public gist is also a skill, /repld:NAME (an `_` in NAME reads as `-`),
   served by the bridge over the MCP Skills extension without starting a kernel.
   Its SKILL.md is the frontmatter, then the body of a handwritten
-  gists/NAME/SKILL.md if the package has one, then the gist's API. The
+  gists/NAME/SKILL.md if the package has one, then one line naming api.md:
+  the gist's API, generated beside it unless the package has its own. The
   description is that file's, else the docstring summary: say when to use
   the gist, not only what it is. A project's gist is served /-menu only
   (`disable-model-invocation: true`); one in ~/.repld/gists is served so the
@@ -2381,7 +2379,7 @@ Skills:
                        "disable-model-invocation": True}
   The keys are the frontmatter's (description, when_to_use,
   disable-model-invocation, user-invocable, argument-hint, arguments), plus
-  "body": a string served as the skill's body, before the API;
+  "body": a string served as the skill's body;
   `user-invocable: false` hides a skill from the menu. `repld bridge
   --user-gists none` (or NAME,NAME) in a project's MCP entry keeps the other
   ~/.repld/gists gists out of that session's skills, instructions and tools;
@@ -2389,6 +2387,8 @@ Skills:
   A list or mapping frontmatter field is dropped, and `name` is always the
   directory's. Other files in the package dir are served beside it (never
   *.py); a dir with a SKILL.md and no __init__.py is a skill with no code.
+  exec, browser, peers and gists are repld's own skills: a gist of one of
+  those names serves none.
   Needs Claude Code 2.1.331 or later; `claude -p` and the Agent SDK list no
   MCP skills: there a gist is found through the server instructions' gist
   listing (every line when they fit, else the names) and repld://gists/{name}.
@@ -2606,19 +2606,11 @@ repld://docs/peers.
 
 
 def _reference() -> str:
-    """The always-loaded pointer block. Topic list derives from _TOPICS.
-
-    It was a literal listing four topics by hand, which is a second copy of
-    `sorted(_TOPICS)` in the one string every session loads — so adding a topic
-    silently published a list that omitted it.
-    """
+    """The always-loaded routes to the docs; its topic list derives from `_TOPICS`."""
     return (
-        f"Reference: `repld help <topic>` — topics: {', '.join(sorted(_TOPICS))}; "
-        "each is also the resource repld://help/<topic>.\n"
-        "Read repld://docs/guide for exec patterns and gist conventions. "
-        "Read repld://docs/browser before driving a browser.\n"
-        "Read repld://docs/production when graduating gists to FastMCP/FastAPI.\n"
-        "Read repld://docs/peers before calling another project's kernel."
+        "Docs: where the client lists no skills (`claude -p`), read "
+        "skill://<skill>/SKILL.md as a resource; its Files list names the rest. "
+        f"In a shell: `repld help <topic>`, topics: {', '.join(sorted(_TOPICS))}."
     )
 
 
@@ -2630,71 +2622,9 @@ def resolve_doc(uri: str) -> str:
     return _TOPICS[core_schemas.DOC_HELP_TOPICS[uri]]
 
 
-DOCS_SKILL_NAME = "docs"
-DOCS_SKILL_DESCRIPTION = (
-    "Map of repld's own docs: which repld:// resource or `repld help` topic"
-    " answers what. Use when writing or changing a repld gist (its API,"
-    " _tool_* MCP tools, dependencies, package layout or SKILL.md), driving a"
-    " browser through repld, putting a human gate in a cell, calling another"
-    " project's kernel, or taking a gist to production: read the doc it names"
-    " before guessing an API or reading repld's source."
-)
-
-_DOCS_SKILL_MAP = """\
-# repld docs map
-
-Read a doc with the MCP resource reader on the repld server (the URI as
-given), or `repld help <topic>` in a shell. Open the one the task needs,
-not all of them.
-
-## By task
-
-- Writing or editing a gist: repld://help/gists (paths, reload, tool
-  registration, dependencies, lint, links), then repld://docs/guide for the
-  conventions and the browser-connected gist template. Finish with
-  `repld gist lint <name>`.
-- A gist's MCP tools: repld://help/gists, "Tool registration".
-- A gist outgrowing one file, or its skill: repld://help/gists, "Packages"
-  and "Skills".
-- exec, defer, every, notify, tasks, and what a push's kind means:
-  repld://help/exec.
-- A human decision in a cell (ask, confirm, choose, form): repld://help/gates.
-- A browser: repld://docs/browser before driving a page, repld://help/browser
-  for every method, repld://docs/browser-internals when a call misbehaves.
-- Another project's kernel: repld://docs/peers, then repld://help/peers.
-- From a prototype to a trigger or a service: repld://docs/playbook, then
-  repld://docs/production.
-
-## Before calling a gist done
-
-- The module docstring's summary (the first line, continued to the end of
-  that sentence) says what the gist is, in its first 70 characters: it is
-  the instructions line, the gist resource's description and, with no
-  description set, the skill description.
-- The skill description (SKILL.md or `__repld_skill__`) says when to load
-  it, ending "Use when ...". The body holds judgment the tool schemas
-  cannot (which tool for which job, what to check first, what to avoid),
-  under 500 lines; reference depth goes in files beside it.
-- Public methods that return a dict or list name its shape in the summary:
-  `-> {id, name, ...}`.
-- Non-stdlib imports are in `__repld_deps__`.
-- Tool parameters a caller could misread carry `Annotated[T, "..."]`.
-- Network and browser work is `async def`.
-- State that must survive a reload lives in `__main__`, not at module level.
-- `repld gist lint <name>` is clean.
-"""
-
-
-def build_docs_skill_body() -> str:
-    """The docs skill's body: the handwritten map, then every doc resource with its description."""
-    listing = "\n".join(
-        f"- {r['uri']}: {r['description']}" for r in core_schemas.DOC_RESOURCES
-    )
-    return f"{_DOCS_SKILL_MAP}\n## Every doc\n\n{listing}\n"
-
-
-# `== Builtins ==` below recaps _EXEC_MODEL's builtins — keep in sync.
-GUIDE = """\
+# The exec part of GUIDE (`skill://exec/guide.md`); its `== Builtins ==`
+# recaps _EXEC_MODEL's builtins, keep the two in sync.
+GUIDE_EXEC = """\
 repld — working guide
 
 repld is a persistent Python kernel exposed over MCP. One asyncio loop, one
@@ -2966,6 +2896,62 @@ Injected into __main__:
                                False, the rest raise GateDeclined; Esc answers
                                nothing.
 
+== Background automation ==
+
+The kernel persists. One-shot work can become continuous:
+
+  @every(30)
+  async def check():
+      data = await app.poll()
+      if data["changed"]:
+          notify(f"Change detected: {data}")
+
+  # Or fire-and-forget:
+  defer(some_long_coroutine(), label="nightly sync")
+
+  # List active tickers:
+  every.list()
+
+  # Stop a ticker:
+  check.cancel()
+
+A ticker's registry is in-memory only — `repld restart` starts clean. To
+survive that, register it from repld_init.py, which runs at every boot
+regardless of how the kernel started (see "Live introspection with
+repld_init.py" above).
+
+Combine with project context for dev workflows:
+
+  # Monitor your app's error rate (project-local repld)
+  from datetime import datetime, timedelta
+  from sqlalchemy import select, func
+  from myapp.db import async_session_maker
+  from myapp.models import ErrorLog
+
+  @every(60)
+  async def error_monitor():
+      cutoff = datetime.utcnow() - timedelta(minutes=5)
+      async with async_session_maker() as s:
+          count = (await s.execute(
+              select(func.count()).where(ErrorLog.created > cutoff)
+          )).scalar()
+          if count > 10:
+              notify(f"{count} errors in last 5 min", kind="alert")
+
+  # Watch a web app for price changes. tab= resolves browser.get(pattern)
+  # fresh on every tick and hands price_watch a live Tab, so a reload or
+  # crash between ticks just means the next tick re-resolves it.
+  price_history = {}
+
+  @every(300, tab="*competitor.com*")
+  async def price_watch(tab):
+      products = (await tab.fetch("/api/products"))["body"]
+      for p in products:
+          prev = price_history.get(p["id"])
+          if prev is not None and p["price"] != prev:
+              notify(f"{p['name']}: {prev} → {p['price']}", kind="price_change")
+          price_history[p["id"]] = p["price"]
+
 == Browser ==
 
 browser is lazy-injected into __main__. Connects to Chrome on first use
@@ -2990,6 +2976,10 @@ repld://docs/browser for behavior and workflow patterns (API discovery,
 building clients, multi-tab gists), and repld://docs/browser-internals for
 the settle loop, body capture, session recovery and the DuckDB event store.
 
+"""
+
+# The gist part of GUIDE: `skill://gists/conventions.md`.
+GUIDE_GISTS = """\
 == Gists ==
 
 See repld://help/gists (`repld help gists`) for the full API reference (paths,
@@ -3147,63 +3137,267 @@ core logic as pure async functions at the top of the file, with no
 
 Read repld://docs/production for the pattern in full (the fetch= callable for
 browser-auth APIs included), wiring examples and scaffolding steps.
-
-== Background automation ==
-
-The kernel persists. One-shot work can become continuous:
-
-  @every(30)
-  async def check():
-      data = await app.poll()
-      if data["changed"]:
-          notify(f"Change detected: {data}")
-
-  # Or fire-and-forget:
-  defer(some_long_coroutine(), label="nightly sync")
-
-  # List active tickers:
-  every.list()
-
-  # Stop a ticker:
-  check.cancel()
-
-A ticker's registry is in-memory only — `repld restart` starts clean. To
-survive that, register it from repld_init.py, which runs at every boot
-regardless of how the kernel started (see "Live introspection with
-repld_init.py" above).
-
-Combine with project context for dev workflows:
-
-  # Monitor your app's error rate (project-local repld)
-  from datetime import datetime, timedelta
-  from sqlalchemy import select, func
-  from myapp.db import async_session_maker
-  from myapp.models import ErrorLog
-
-  @every(60)
-  async def error_monitor():
-      cutoff = datetime.utcnow() - timedelta(minutes=5)
-      async with async_session_maker() as s:
-          count = (await s.execute(
-              select(func.count()).where(ErrorLog.created > cutoff)
-          )).scalar()
-          if count > 10:
-              notify(f"{count} errors in last 5 min", kind="alert")
-
-  # Watch a web app for price changes. tab= resolves browser.get(pattern)
-  # fresh on every tick and hands price_watch a live Tab, so a reload or
-  # crash between ticks just means the next tick re-resolves it.
-  price_history = {}
-
-  @every(300, tab="*competitor.com*")
-  async def price_watch(tab):
-      products = (await tab.fetch("/api/products"))["body"]
-      for p in products:
-          prev = price_history.get(p["id"])
-          if prev is not None and p["price"] != prev:
-              notify(f"{p['name']}: {prev} → {p['price']}", kind="price_change")
-          price_history[p["id"]] = p["price"]
 """
+
+GUIDE = GUIDE_EXEC + GUIDE_GISTS
+
+
+# ---------------------------------------------------------------------------
+# Built-in subject skills (/repld:<name>, served by skills.build_skills)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BuiltinSkill:
+    """One of repld's own skills: its frontmatter description, its body, and its files by relative path."""
+
+    name: str
+    description: str
+    body: str
+    files: dict[str, str]
+
+
+_EXEC_SKILL_BODY = """\
+# repld: exec
+
+The kernel is one Python process with one asyncio loop and one `__main__`,
+shared by you, the human and every other session on this project. What a
+cell binds is there for the next cell, the next turn, the next hour.
+
+## Rules
+
+- One exec cell beats a chain of tool calls: variables, loops and error
+  handling come for free.
+- A cell answers inline within `timeout` (default 2 s); past that it is a
+  task and its result reaches you when the cell ends. Leave `timeout` out.
+  Never wait with `sleep` (Bash or a cell) or a raised `timeout`: start the
+  work, end your turn, and the result or a push wakes you.
+- Long or repeating work goes to `defer(coro, label=)`, which pushes
+  `task_done` when it ends, or `@every(seconds)` (`fn.cancel()` stops it). A
+  session that has ended (`claude -p`) sees no push: poll `get_task` before
+  finishing if you need the value.
+- Never block the loop. Every cell, ticker and deferred task shares it, so
+  sync I/O (`requests`, `time.sleep`, `subprocess.run`) in an async cell
+  stalls the kernel: use `asyncio.to_thread` or
+  `asyncio.create_subprocess_exec`. Past 5 s the kernel pushes
+  `loop_blocked` naming the holder; past 30 s it cancels that holder.
+- Output is a head+tail preview; the full text is at the
+  `[full output: /path]` it names, for Read/Grep.
+- `ask()`/`confirm()`/`choose()`/`form()` put a human in the cell. A gate the
+  cell opens is shown to the human as a dialog on your call; one from
+  `defer()` or `repld_init.py` pushes `awaiting_human` with the
+  `repld gate answer` command instead. Pass `timeout=` for a gate that must
+  not park a cell forever.
+
+## Common mistakes
+
+- `asyncio.gather(...)` built in a sync cell for `defer()`: there is no loop
+  in that thread. Pass `defer(lambda: asyncio.gather(...))`.
+- A child process signalled later as a group, started without
+  `start_new_session=True`: the kernel refuses (`OwnGroupSignal`).
+- Expecting a `.env` edit to show: it is read once, at boot
+  (`from repld import load_dotenv`).
+- A ticker registered in a cell is gone after `repld restart`; register it
+  from `repld_init.py`.
+
+## Files
+
+- skill://exec/reference.md: exec, defer, every, get_task, cancel and every
+  push kind, one line each. Open it to identify a push or check a signature.
+- skill://exec/gates.md: ask, confirm, choose, form, notify, and the surfaces
+  that answer a gate. Open it before putting a human in a cell.
+- skill://exec/guide.md: the working guide: project context, `repld_init.py`,
+  subprocesses, `.env`, every builtin in full, background automation.
+"""
+
+_BROWSER_SKILL_BODY = """\
+# repld: browser
+
+Needs the browser extra: a kernel started with `repld browser`, or
+`uv tool install 'repld-tool[browser,http]'`. Without it `browser` is not
+in `__main__` and no browser_* tool is listed. Chrome 140+ with a
+remote-debugging port.
+
+## Rules
+
+- Attach before you open: `await browser.get("*app.example.com*")` finds the
+  human's logged-in tab, `browser.open(url)` opens a new one, and
+  `browser.acquire(pattern, open=url)` does whichever is needed.
+- Multi-step work is one exec cell on the `browser` object; the browser_*
+  tools are for one-off looks.
+- Read before you act: `browser_tree` is an aria snapshot with `[ref=eN]`
+  handles, usable as `aria-ref=eN` selectors until the next snapshot or
+  navigation.
+- Selectors resolve strictly: several matches with no single visible winner
+  is an error listing the candidates, never a guess. Narrow the selector.
+- Every mutation settles, then returns a receipt (what was actually hit), a
+  `changes:` diff, the network delta and the console delta. Read the receipt
+  before the next action.
+- For data, the page's own API beats the DOM: `tab.network(url="*api*")`
+  finds the calls, and `tab.fetch(path)` repeats one with the tab's session.
+- A tab you attach to is `shared`: a human may be on it, and a native dialog
+  or file picker outside your own action is theirs. `browser_take` makes it
+  yours, `browser_release` gives it back; an `open()` tab is `agent`.
+- A `confirm()`/`prompt()` your action opens is dismissed and the call
+  errors. To accept one, pre-arm `browser_dismiss_dialog(target,
+  accept=true)` and repeat the action.
+- A captcha is reported, never solved: hand it to the human.
+- `tab.pin(reason)` guards a tab you will drive for a while, and
+  `tab.confirm()`/`tab.choose()` put a gate on its pill.
+- An interaction you repeat becomes a gist: /repld:gists.
+
+## Files
+
+- skill://browser/methods.md: every Browser and Tab method, one line each.
+  The cheap first read.
+- skill://browser/guide.md: behavior and workflows: getting tabs, tab modes,
+  dialogs, file choosers, selectors, API discovery, multi-tab gists. Read it
+  before driving a page.
+- skill://browser/internals.md: body capture, the settle loop, session
+  recovery, reconnect, the event store. Read it when a call misbehaves.
+"""
+
+_PEERS_SKILL_BODY = """\
+# repld: peers
+
+Another project's kernel is a service: its own venv, its own deps, its warm
+state. `peers` calls into it as an awaitable, so this kernel installs
+nothing the other already has.
+
+    peer = peers.get("voice-api")         # a live kernel's dir name, or a path
+    text = await peer.call("voice.transcribe", "/tmp/a.wav", lang="en")
+
+## Rules
+
+- The target is any dotted name in THAT kernel: a `__main__` name, else an
+  import (gists reload as in a cell). Reach is exactly exec's there.
+- JSON both ways, 8 MiB at most. Bulk data goes by file path: both kernels
+  run as the same user on the same machine.
+- Read the error before retrying: `PeerNotFound`, `PeerUnavailable` and
+  `PeerRefused` never ran, so a retry is safe; `PeerCallError` ran and
+  raised; `PeerDisconnected` is unknown, and nothing retries it for you.
+- There is no `timeout=`: wrap the await in `asyncio.timeout(...)`.
+  Cancelling the await hangs up, and the callee cancels its task.
+- A cold peer errors unless `peers.get(path, start=True)`, which starts its
+  kernel in its own project with a clean environment.
+- `"host:target"` is a kernel on another machine, over `ssh`: no port and no
+  auth of repld's own.
+- A gist calling another project's gist is generated, not written:
+  `repld gist stub <peer> <gist>` writes typed shims, and
+  `repld gist stub --check` reports drift.
+- Inside a call made to this kernel, `repld.peer_caller()` says who asked;
+  a call back to the caller on its own chain is refused as a cycle.
+
+## Files
+
+- skill://peers/reference.md: the API and its errors, one line each.
+- skill://peers/guide.md: resolution, values, errors, cancellation,
+  identity, cold and remote peers, stubs and the security note. Read it
+  before the first call.
+"""
+
+_GISTS_SKILL_BODY = """\
+# repld: gists
+
+A gist is a Python file (`gists/NAME.py`) or package (`gists/NAME/__init__.py`)
+in `./gists` or `~/.repld/gists`, imported by name and reloaded when edited.
+It turns a pattern you repeated in exec into an API, an MCP tool and a skill.
+
+## Rules
+
+- The module docstring's summary (first line, continued to the sentence's
+  end) says what the gist is, in 70 characters: it is the instructions
+  line and the skill description when none is set.
+- Public methods returning a dict or list name the shape in the summary:
+  `-> {id, name, ...}`. The API is read from the source (AST), so an
+  inherited method is invisible: wrap it.
+- A typed `async def _tool_NAME(...)` becomes an MCP tool, schema from the
+  hints; `Annotated[T, "..."]` describes a parameter.
+- Non-stdlib imports go in `__repld_deps__ = ["httpx>=0.27"]`, installed at
+  boot into a shared dir, never the project venv. In a uv project,
+  `uv add` is the other route.
+- Network and browser work is `async def`. Module-level state resets on
+  reload: keep what must survive an edit in `__main__`, and what must
+  survive a restart in `repld_init.py` (run at every boot; a failure pushes
+  `init_error`, and the kernel stays up).
+- `import repld` and use `repld.browser`, `repld.notify`, `repld.defer`;
+  keep it inside the one function that needs it if the gist may be linked
+  into a project that runs it outside a kernel.
+- Every public gist is also a skill, `/repld:NAME`: a description ending
+  "Use when ..." (SKILL.md or `__repld_skill__`) and a body with the
+  judgment the schemas cannot carry. Its API is the file `api.md`.
+- `repld gist lint NAME` before calling it done.
+
+## Common mistakes
+
+- A gist named exec, browser, peers or gists: those are repld's own skills,
+  so it serves none.
+- A cell holding `from foo import bar` keeps the old `bar` after an edit:
+  import again.
+- Copying another project's gist: `repld gist add NAME` links it instead.
+
+## Files
+
+- skill://gists/reference.md: paths, reload, tool registration, packages,
+  skills, dependencies, testing, lint, fetch and links. Open it before
+  writing or editing a gist.
+- skill://gists/conventions.md: conventions and the browser-connected gist
+  template.
+- skill://gists/playbook.md: from a prototype to a gist to a trigger: when to
+  extract, dispatched reasoning, autonomy.
+- skill://gists/production.md: moving a gist to FastMCP or FastAPI with the
+  two-layer pattern.
+"""
+
+BUILTIN_SKILLS: tuple[BuiltinSkill, ...] = (
+    BuiltinSkill(
+        "exec",
+        "How repld's kernel runs code: exec, background tasks (defer, every),"
+        " pushes, human gates, output, the shared loop. Use when a cell must"
+        " outlast its call, run periodically, wait on a human, or when a push"
+        " or a blocked loop needs explaining.",
+        _EXEC_SKILL_BODY,
+        {
+            "reference.md": _TOPICS["exec"],
+            "gates.md": _TOPICS["gates"],
+            "guide.md": GUIDE_EXEC,
+        },
+    ),
+    BuiltinSkill(
+        "browser",
+        "Driving the user's Chrome through repld: getting tabs, selectors,"
+        " receipts, tab modes, dialogs, captured traffic. Use when reading or"
+        " acting on a web page, or reverse-engineering a site's API.",
+        _BROWSER_SKILL_BODY,
+        {
+            "methods.md": _TOPICS["browser"],
+            "guide.md": BROWSER_GUIDE,
+            "internals.md": BROWSER_INTERNALS,
+        },
+    ),
+    BuiltinSkill(
+        "peers",
+        "Calling another project's repld kernel as an awaitable service, on"
+        " this machine or over ssh. Use when work needs another project's"
+        " venv, gists or warm state, or when generating gist stubs.",
+        _PEERS_SKILL_BODY,
+        {"reference.md": _TOPICS["peers"], "guide.md": PEERS_GUIDE},
+    ),
+    BuiltinSkill(
+        "gists",
+        "Writing repld gists: layout, reload, _tool_* MCP tools,"
+        " dependencies, packages, skills, lint, links, and taking one to"
+        " production. Use when writing or changing a gist, turning a repeated"
+        " cell into one, or when repld_init.py fails.",
+        _GISTS_SKILL_BODY,
+        {
+            "reference.md": _TOPICS["gists"],
+            "conventions.md": GUIDE_GISTS,
+            "playbook.md": PLAYBOOK,
+            "production.md": PRODUCTION,
+        },
+    ),
+)
 
 
 # ---------------------------------------------------------------------------

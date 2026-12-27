@@ -411,6 +411,7 @@ def _push_awaiting_human(gate_id: str, use_pill: bool) -> None:
             f"\nno terminal attached. Answer from the project dir with: "
             f"repld gate answer {gate_id} <value>"
         )
+    content += "\nGates and their answer routes: skill://exec/gates.md"
     push_channel(content, meta, session=tasks.current_origin(), fallback_broadcast=True)
 
 

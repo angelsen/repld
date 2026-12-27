@@ -190,7 +190,11 @@ def phase_4c_claude_sessions(kernel: Kernel) -> None:
     # session).
     c = Bridge(
         kernel.cwd,
-        env={"CLAUDE_CODE_SESSION_ID": None, "CLAUDE_PROJECT_DIR": None},
+        env={
+            "CLAUDE_CODE_SESSION_ID": None,
+            "CLAUDE_PROJECT_DIR": None,
+            "CLAUDE_JOB_DIR": None,
+        },
     )
     try:
         c.handshake()

@@ -83,7 +83,15 @@ SKILLS_CACHE = {"ttlMs": 60_000, "cacheScope": "public"}
 
 # Docs whose reader is about to use tools the static list omits: reading one
 # starts the kernel, whose `list_changed` then delivers them.
-_SPAWNING_DOCS = frozenset({"repld://docs/browser", "repld://help/browser"})
+_SPAWNING_DOCS = frozenset(
+    {
+        "repld://docs/browser",
+        "repld://help/browser",
+        "skill://browser/guide.md",
+        "skill://browser/methods.md",
+        "skill://browser/internals.md",
+    }
+)
 
 _BRIDGE_USAGE = (
     "repld bridge -- stdio MCP server (spawned by Claude Code, not run by hand)\n"
@@ -493,12 +501,16 @@ class Bridge:
         return self._complete({"contents": contents})
 
     def _read_skill(self, uri: str) -> dict:
-        """One skill file's content, read from disk."""
+        """One skill file's content, read from disk; a browser doc's read also starts the kernel."""
         from . import skills
 
         content = skills.read(_load_skills(self._user_gists), uri)
         if content is None:
             raise _RpcError(-32602, f"no skill file at {uri}", {"uri": uri})
+        if uri in _SPAWNING_DOCS:
+            sock = self._connect(spawn=True)
+            if sock is not None:
+                _close(sock)
         return self._complete({"contents": [content], **SKILLS_CACHE})
 
     def _listen(self, rid: object, params: dict) -> None:

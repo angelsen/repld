@@ -9,13 +9,15 @@ model-invocable, being what its owner wants picked up in any project. A
 handwritten frontmatter decides either way, and so does a gist with no
 `SKILL.md` through a `__repld_skill__ = {...}` of the same fields, with the
 body under `"body"`. The served
-`SKILL.md` is the frontmatter, the handwritten body, then the gist's API as
-`repld://gists/{name}` shows it. Skills are files, so the bridge answers
-`skills/list`, `skills/get` and `skill://` reads from disk with no kernel.
+`SKILL.md` is the frontmatter, the handwritten body and one line naming
+`api.md`, the gist's API as `repld://gists/{name}` shows it, served beside it
+unless the package has an `api.md` of its own. Skills are files, so the
+bridge answers `skills/list`, `skills/get` and `skill://` reads from disk
+with no kernel.
 
-repld's own `docs` skill (`help.build_docs_skill_body`) takes its name
-first, so a gist named `docs` serves no skill, and is the one skill
-model-invocable by default: a map of the docs the model loads unasked.
+repld's own subject skills (`help.BUILTIN_SKILLS`: exec, browser, peers,
+gists) take their names first, so a gist of one of those names serves no
+skill, and they are model-invocable: the instructions name each by subject.
 
 `build_skills` composes the set; `list_entries`, `get_entry` and `read` shape
 it for the three requests.
@@ -36,6 +38,7 @@ from . import gist_api, gists, paths
 from . import help as _help
 
 SKILL_FILE = "SKILL.md"
+API_FILE = "api.md"
 SCHEME = "skill://"
 # The Agent Skills naming rule: lowercase alphanumerics and single hyphens, 1-64 chars.
 _NAME_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
@@ -110,9 +113,9 @@ def build_skills(
     A gist or directory whose skill would be invalid (no description, a name
     outside the naming rule) or whose `SKILL.md` cannot be read is left out.
     """
-    # Reserved, not shadowable: a menu-only gist skill in its place would
-    # silently take the one map the model loads on its own.
-    skills: dict[str, Skill] = {_help.DOCS_SKILL_NAME: _build_docs_skill()}
+    # Reserved, not shadowable: the instructions point at these names, and a
+    # menu-only gist skill in one's place would silently take it.
+    skills = {b.name: _build_builtin_skill(b) for b in _help.BUILTIN_SKILLS}
     sources: dict[str, tuple[Path | None, Path | None, bool]] = {}
     for d in dirs:
         if not d.is_dir():
@@ -283,7 +286,8 @@ def _build_skill(
 
     Its frontmatter and body are a handwritten `SKILL.md`'s, else the gist's
     own `__repld_skill__` (the body its `"body"` entry). *menu_only* is the `disable-model-invocation` it is
-    served with when neither says.
+    served with when neither says. A gist's API is the file `api.md`, generated
+    unless the package holds its own, and the body ends naming it.
     """
     name = skill_name(gist)
     if name is None:
@@ -308,11 +312,17 @@ def _build_skill(
         "disable-model-invocation": menu_only,
         **rest,
     }
+    files: dict[str, bytes] = {}
     if entry is not None:
-        body = _append_api(body, entry, gist)
-    files = {SKILL_FILE: render_skill_md(frontmatter, body).encode()}
+        api = _format_api_file(entry, gist)
+        if api is not None:
+            files[API_FILE] = api.encode()
     if root is not None:
         files |= _collect_supporting_files(root)
+    if entry is not None and API_FILE in files:
+        line = f"The API of `{gist}` is {SCHEME}{name}/{API_FILE}."
+        body = f"{body.strip()}\n\n{line}" if body.strip() else line
+    files[SKILL_FILE] = render_skill_md(frontmatter, body).encode()
     return Skill(name, frontmatter, files)
 
 
@@ -331,16 +341,16 @@ def _read_skill_dunder(entry: Path) -> tuple[dict[str, Scalar], str]:
     return fields, str(fields.pop("body", ""))
 
 
-def _build_docs_skill() -> Skill:
-    """repld's own docs map, model-invocable so it loads when a gist or doc question comes up."""
+def _build_builtin_skill(builtin: _help.BuiltinSkill) -> Skill:
+    """One of repld's subject skills, model-invocable, its files the docs `help.BUILTIN_SKILLS` names."""
     frontmatter: dict[str, Scalar] = {
-        "name": _help.DOCS_SKILL_NAME,
-        "description": _help.DOCS_SKILL_DESCRIPTION,
+        "name": builtin.name,
+        "description": builtin.description,
         "disable-model-invocation": False,
     }
-    body = _help.build_docs_skill_body()
-    files = {SKILL_FILE: render_skill_md(frontmatter, body).encode()}
-    return Skill(_help.DOCS_SKILL_NAME, frontmatter, files)
+    files = {rel: text.encode() for rel, text in builtin.files.items()}
+    files[SKILL_FILE] = render_skill_md(frontmatter, builtin.body).encode()
+    return Skill(builtin.name, frontmatter, files)
 
 
 def _build_description(entry: Path | None) -> str:
@@ -352,14 +362,13 @@ def _build_description(entry: Path | None) -> str:
     return gist_api._parse_summary(doc, limit=DESCRIPTION_MAX)
 
 
-def _append_api(body: str, entry: Path, gist: str) -> str:
-    """*body* followed by the gist's API section; a gist that won't parse gets none."""
+def _format_api_file(entry: Path, gist: str) -> str | None:
+    """The gist's generated `api.md`, or None for a gist that won't parse."""
     try:
         api = gist_api.format_api(entry, gist)
     except ValueError, OSError:
-        return body
-    section = f"## API (generated from `{gist}`)\n\n```\n{api}\n```"
-    return f"{body.strip()}\n\n{section}" if body.strip() else section
+        return None
+    return f"# API (generated from `{gist}`)\n\n```\n{api}\n```\n"
 
 
 def _collect_supporting_files(root: Path) -> dict[str, bytes]:

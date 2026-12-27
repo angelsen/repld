@@ -545,6 +545,33 @@ def _instruction_budget() -> None:
     print(
         "  ✓ help: instructions fit Claude Code's 4096-character cut; the gist listing is elastic"
     )
+    _skill_pointers_served()
+
+
+def _skill_pointers_served() -> None:
+    """Every `skill://` URI the instructions, tool descriptions or push texts name is served."""
+    import re
+    from pathlib import Path
+
+    from repld import skills
+
+    served = {
+        f"{skills.SCHEME}{s.name}/{rel}"
+        for s in skills.build_skills([], {}).values()
+        for rel in s.files
+    }
+    src = Path(__file__).resolve().parents[2] / "src" / "repld"
+    named: dict[str, str] = {}
+    for mod in ("help.py", "core_schemas.py", "protocol.py", "kernel.py", "gates.py"):
+        for uri in re.findall(r"skill://[\w.-]+/[\w./-]*[\w]", (src / mod).read_text()):
+            if not uri.startswith(("skill://<", "skill://{")):
+                named.setdefault(uri, mod)
+    missing = {u: m for u, m in named.items() if u not in served}
+    assert_eq(missing, {}, "every skill:// pointer resolves to a served file")
+    assert_true(len(named) >= 10, f"the scan found the pointers ({len(named)})")
+    print(
+        f"  ✓ skills: all {len(named)} skill:// pointers in instructions/tools/pushes are served"
+    )
 
 
 def _raises_value(fn) -> bool:

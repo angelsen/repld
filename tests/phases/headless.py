@@ -8,7 +8,6 @@ import contextlib
 import io
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -106,9 +105,10 @@ def _skills_served_cold() -> None:
     """Gists are served as skills by a bridge with no kernel, and none is spawned:
     a module gist's derived skill, a package's handwritten one with a supporting
     file (its code left out), a skill-only directory; digests that match the
-    bytes read, and `-32602` for a skill or file nobody serves. repld's own
-    docs map is listed model-invocable, names only served docs, and keeps
-    its name from a gist called docs."""
+    bytes read, and `-32602` for a skill or file nobody serves. A gist's API is
+    its `api.md`, never appended to `SKILL.md`. repld's four subject skills are
+    listed model-invocable, every file served, and keep their names from a
+    gist called exec; a gist called docs is an ordinary gist."""
     import hashlib
 
     tmp = Path(tempfile.mkdtemp(prefix="repld-skills-"))
@@ -171,8 +171,12 @@ def _skills_served_cold() -> None:
         )
         assert_eq(
             sorted(r["uri"] for r in pkg["resources"]),
-            ["skill://smk-pkg/SKILL.md", "skill://smk-pkg/refs/notes.md"],
-            "a package serves SKILL.md and supporting files, never its code",
+            [
+                "skill://smk-pkg/SKILL.md",
+                "skill://smk-pkg/api.md",
+                "skill://smk-pkg/refs/notes.md",
+            ],
+            "a package serves SKILL.md, its api.md and supporting files, never its code",
         )
         for res in pkg["resources"]:
             content = b.call("resources/read", {"uri": res["uri"]}, timeout=10)
@@ -182,12 +186,26 @@ def _skills_served_cold() -> None:
                 (res["digest"], res["size"]),
                 f"{res['uri']} matches its digest and size",
             )
-        text = b.call("resources/read", {"uri": pkg["uri"]}, timeout=10)["result"][
-            "contents"
-        ][0]["text"]
+
+        def read(uri: str) -> str:
+            got = b.call("resources/read", {"uri": uri}, timeout=10)
+            return got["result"]["contents"][0]["text"]
+
+        text = read(pkg["uri"])
         assert_true(
-            "# Judgment" in text and "Widget(size: int)" in text,
-            f"the served SKILL.md is the body plus the generated API (got {text!r})",
+            "# Judgment" in text
+            and "Widget" not in text
+            and text.rstrip().endswith("is skill://smk-pkg/api.md."),
+            f"the served SKILL.md is the body and a pointer to api.md (got {text!r})",
+        )
+        assert_true(
+            "Widget(size: int)" in read("skill://smk-pkg/api.md"),
+            "a package's api.md carries its re-exported surface",
+        )
+        assert_true(
+            "hello(who: str)" in read("skill://smk-mod/api.md")
+            and "## API" not in read(mod["uri"]),
+            "a module gist's API is its api.md too",
         )
         got = b.call("skills/get", {"uri": "skill://smk-mod/SKILL.md"}, timeout=10)
         assert_eq(got["result"]["skill"], mod, "skills/get answers the listed entry")
@@ -197,24 +215,51 @@ def _skills_served_cold() -> None:
         ):
             err = b.call(method, params, timeout=10)["error"]
             assert_eq(err["code"], -32602, f"{method} on {params['uri']} is -32602")
-        docs = next(s for s in listed["skills"] if s["frontmatter"]["name"] == "docs")
-        assert_eq(
-            docs["frontmatter"]["disable-model-invocation"],
-            False,
-            "repld's docs map is the one skill the model may load unasked",
+        builtins = {
+            s["frontmatter"]["name"]: s
+            for s in listed["skills"]
+            if s["frontmatter"]["name"] in ("exec", "browser", "peers", "gists")
+        }
+        assert_eq(len(builtins), 4, "the four subject skills are listed")
+        assert_true(
+            all(
+                not s["frontmatter"]["disable-model-invocation"]
+                for s in builtins.values()
+            ),
+            "the subject skills are model-invocable",
         )
-        text = b.call("resources/read", {"uri": docs["uri"]}, timeout=10)["result"][
-            "contents"
-        ][0]["text"]
-        named = set(re.findall(r"repld://[\w/-]+", text))
-        unknown = sorted(named - {r["uri"] for r in core_schemas.DOC_RESOURCES})
-        assert_eq(unknown, [], "every doc the map names is a served resource")
+        assert_true(
+            all(s["frontmatter"]["name"] != "docs" for s in listed["skills"]),
+            "no docs skill is served",
+        )
+        for skill in builtins.values():
+            for res in skill["resources"]:
+                # A browser doc's read starts the kernel; the warm-cache case reads one.
+                if res["uri"].startswith("skill://browser/") and not res[
+                    "uri"
+                ].endswith("/SKILL.md"):
+                    continue
+                data = read(res["uri"]).encode()
+                assert_eq(
+                    ("sha256:" + hashlib.sha256(data).hexdigest(), len(data)),
+                    (res["digest"], res["size"]),
+                    f"{res['uri']} matches its digest and size",
+                )
         (gd / "docs.py").write_text('"""A project gist named docs."""\n')
-        relisted = b.call("skills/list", {}, timeout=10)["result"]["skills"]
+        (gd / "exec.py").write_text('"""A project gist named exec."""\n')
+        relisted = {
+            s["frontmatter"]["name"]: s["frontmatter"]
+            for s in b.call("skills/list", {}, timeout=10)["result"]["skills"]
+        }
         assert_eq(
-            [s["frontmatter"] for s in relisted if s["frontmatter"]["name"] == "docs"],
-            [docs["frontmatter"]],
-            "docs is reserved: a gist of that name does not replace the map",
+            relisted.get("docs", {}).get("description"),
+            "A project gist named docs.",
+            "docs is no longer reserved: a gist of that name serves its skill",
+        )
+        assert_eq(
+            relisted["exec"],
+            builtins["exec"]["frontmatter"],
+            "exec is reserved: a gist of that name does not replace the subject skill",
         )
         assert_true(
             not lock_path_for(tmp).exists(), "serving skills did not spawn a kernel"
@@ -283,8 +328,9 @@ def _user_gists_flag() -> None:
             "resources/read", {"uri": "skill://loc-loud/SKILL.md"}, timeout=10
         )["result"]["contents"][0]["text"]
         assert_true(
-            "Treat arguments as a query.\n\n## API" in text,
-            f"its body entry is the skill's body, ahead of the API ({text!r})",
+            "Treat arguments as a query.\n\nThe API of `loc_loud` is "
+            "skill://loc-loud/api.md." in text,
+            f"its body entry is the skill's body, then the api.md pointer ({text!r})",
         )
         tools = b.call("tools/list", {}, timeout=30)["result"]["tools"]
         text = b.call("server/discover", {}, timeout=30)["result"]["instructions"]
@@ -294,7 +340,11 @@ def _user_gists_flag() -> None:
     def check_filtered(b: Bridge, when: str) -> None:
         skills, tools, text, uris = told(b)
         assert_eq(
-            {n: v for n, v in skills.items() if n != "docs"},
+            {
+                n: v
+                for n, v in skills.items()
+                if n not in ("exec", "browser", "peers", "gists")
+            },
             {"usr-keep": False, "usr-quiet": True, "loc-mod": True, "loc-loud": False},
             f"{when}: a user gist is model-invocable and a project's menu-only, "
             "unless its __repld_skill__ says otherwise",
@@ -531,16 +581,27 @@ def _lazy_discovery_from_cache(tmp: Path) -> None:
         )
         print("  ✓ ping + unknown method answered without spawning a kernel")
 
-        resp = b.call("resources/read", {"uri": "repld://docs/browser"}, timeout=40)
+        for uri in ("skill://exec/guide.md", "skill://gists/conventions.md"):
+            resp = b.call("resources/read", {"uri": uri}, timeout=10)
+            assert_true(len(resp["result"]["contents"][0]["text"]) > 1000, uri)
+        assert_true(
+            not lock_path_for(tmp).exists(), "a non-browser skill file spawns nothing"
+        )
+        resp = b.call("resources/read", {"uri": "skill://browser/guide.md"}, timeout=40)
         assert_true(
             len(resp["result"]["contents"][0]["text"]) > 1000,
-            "browser doc served in full by the spawned kernel",
+            "the browser skill's guide served in full",
         )
         lock = _wait_lock(tmp)
         b.wait_notification("notifications/tools/list_changed", timeout=10)
         print(
-            f"  ✓ reading the browser guide spawned a kernel (pid {lock['pid']}) "
+            f"  ✓ reading the browser skill's guide spawned a kernel (pid {lock['pid']}) "
             "and fired list_changed"
+        )
+        resp = b.call("resources/read", {"uri": "repld://docs/browser"}, timeout=40)
+        assert_true(
+            len(resp["result"]["contents"][0]["text"]) > 1000,
+            "browser doc served in full by the spawned kernel",
         )
 
         resp = b.exec("print('post-cache spawn')", call_timeout=40)

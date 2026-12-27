@@ -13,9 +13,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `__repld_skill__ = {...}` in a gist with no `SKILL.md` sets its skill's frontmatter from Python: `description`, `when_to_use`, `disable-model-invocation`, `user-invocable`, `argument-hint`, `arguments`, and the skill's body under `"body"`. It is how a single-file gist opts in to, or out of, being loaded by the model, and says what to do with the arguments of `/repld:NAME ...`. `repld gist lint` has a `skill-fields` rule for a key with no effect (one Claude Code ignores on an MCP skill, `name`, an unknown one), a value of the wrong type (a bool for the two switches, a string for the rest), and a `__repld_skill__` beside a `SKILL.md`; such an entry is not served.
 
 - `repld gist lint` has a `skill-body` rule for a skill body past 500 lines (a `SKILL.md`'s or a `__repld_skill__` `"body"`), and `skill-description` now also fires on a `~/.repld/gists` gist whose skill the model loads on its own and whose description is its docstring summary, when that summary never says when to use it. `repld gist new` scaffolds a docstring ending "Use when ..." and a commented `__repld_skill__`.
-- `repld help gists` says what each of the docstring summary, `__repld_help__`, `__repld_usage__` and the skill description feeds, and the docs skill's "Before calling a gist done" list states the split: the summary says what, the description says when, the body holds judgment, files hold depth.
+- `repld help gists` says what each of the docstring summary, `__repld_help__`, `__repld_usage__` and the skill description feeds, and the `/repld:gists` skill's rules state the split: the summary says what, the description says when, the body holds judgment, files hold depth.
 
 ### Changed
+
+- repld's docs are four skills the model loads when a subject comes up: `/repld:exec` (cells, tasks, gates, background work), `/repld:browser`, `/repld:peers` and `/repld:gists` (writing and shipping gists). Each is a short body naming its files (`skill://exec/reference.md`, `skill://browser/methods.md`, ...), which hold the help topics and guides. The server instructions are an index of one paragraph per subject pointing at its skill; `exec`, `get_task` and `cancel` are marked to load up front (`anthropic/alwaysLoad`); the browser tools' descriptions, and the `loop_blocked`, `init_error` and `awaiting_human` pushes, name the skill file that explains them. Reading a `skill://browser/` doc starts the kernel, as reading the browser guide did. The `repld://docs/*` and `repld://help/*` resources are still served.
+
+- A gist's skill serves its generated API as the file `api.md`, and its `SKILL.md` ends with one line naming it, instead of an appended `## API` section. A package's own `api.md` is served in its place.
 
 - The server instructions name the gist tools by count and owning gist, held to one short line, instead of listing every tool (the client lists them already). When every gist line does not fit, the gist listing names the gists instead of dropping the ones past the room, and ends with how many more and that each is a `repld://gists/NAME` resource. A gist-heavy project no longer pushes the doc pointers past Claude Code's 4,096-character cut.
 
@@ -34,6 +38,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `repld gist list` cut a linkable gist's description at 60 characters mid-word and let a long name push its row out of the column.
 
 ### Removed
+
+- The `/repld:docs` skill, replaced by the four subject skills. `docs` is no longer a reserved name: a gist called `docs` now gets its skill, and `exec`, `browser`, `peers` and `gists` are reserved instead.
 
 ## [0.28.0] - 2026-12-22
 

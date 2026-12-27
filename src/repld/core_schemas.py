@@ -106,6 +106,10 @@ def format_spill_pointer(spill_path: str) -> str:
     return json.dumps(pointer)
 
 
+# Claude Code loads a tool carrying this upfront rather than behind tool search
+# (code.claude.com/docs/en/mcp, "Mark a tool to load upfront or stay deferred").
+ALWAYS_LOAD = {"anthropic/alwaysLoad": True}
+
 CORE_TOOLS: list[dict] = [
     {
         "name": "exec",
@@ -121,7 +125,8 @@ CORE_TOOLS: list[dict] = [
             "value displays as its Python repr, so print(json.dumps(x)) when "
             "the caller will parse the result. A bridge started with "
             "REPLD_CODE_MODE=1 returns JSON values (`repld help exec`). "
-            "Use defer() for background work that should outlive the response."
+            "Use defer() for background work that should outlive the response. "
+            "Builtins, pushes and gates: /repld:exec (or read skill://exec/SKILL.md)."
         ),
         "inputSchema": {
             "type": "object",
@@ -132,6 +137,7 @@ CORE_TOOLS: list[dict] = [
             "required": ["code"],
         },
         "annotations": {"title": "Run Python", "openWorldHint": True},
+        "_meta": ALWAYS_LOAD,
     },
     {
         "name": "get_task",
@@ -203,6 +209,7 @@ CORE_TOOLS: list[dict] = [
             ],
         },
         "annotations": {"title": "Get task", "readOnlyHint": True},
+        "_meta": ALWAYS_LOAD,
     },
     {
         "name": "cancel",
@@ -218,6 +225,7 @@ CORE_TOOLS: list[dict] = [
             "required": ["task_id"],
         },
         "annotations": {"title": "Cancel task", "idempotentHint": True},
+        "_meta": ALWAYS_LOAD,
     },
 ]
 
