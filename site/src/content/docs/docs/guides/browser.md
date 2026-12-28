@@ -49,7 +49,7 @@ await browser.detach()  # detach everything
 
 ## The observe pipeline
 
-Every mutation — `click`, `type_text`, `navigate` — **settles** before returning, then reports what changed:
+`click` and `type_text` return a Receipt naming what was hit, and `navigate` returns once the page is ready; the `browser_*` MCP tools then **settle** and return that receipt plus an observation of what changed:
 
 - **Changes** — an AX-tree diff of the mutation itself: what appeared, disappeared, or changed state (`+ button 'port' ×8`, `~ button 'Save' [disabled] → [none]`). A presentational reveal the AX tree can't see (SVG ports mounting on hover) falls back to a `dom: +N −M elements` line; `changes: none` means the page visibly ignored the action.
 - **Tree size** — the accessibility tree's node count; the tree itself comes after an open or a navigation, where there is no diff, and `browser_tree` has it with refs

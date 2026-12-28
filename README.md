@@ -172,7 +172,7 @@ await browser.watch("*pattern*")          # auto-attach matching tabs
 
 await tab.js("document.title")           # eval JS (top-level await works)
 await tab.fetch("/api/data")             # in-page fetch (inherits session)
-await tab.click("#submit")               # click, settle, return observation
+await tab.click("#submit")               # click; returns a Receipt naming what was hit
 await tab.type_text("#search", "query")  # type into element
 tab.network(url="*api*")                 # query captured traffic
 ```
