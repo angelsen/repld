@@ -1063,7 +1063,7 @@ class NetworkEntry:
 
 @dataclass
 class ConsoleEntry:
-    """One console message from the observation delta, its text already cut."""
+    """One console message from the observation delta, its text whole."""
 
     target: str
     level: str
@@ -1204,6 +1204,7 @@ def _truncate_path(url: str) -> str:
 
 # Console text cut; errors are compared after it, so what reads alike collapses.
 _CONSOLE_TEXT_MAX = 120
+_CONSOLE_SHOWN_LEVELS = ("error", "assert")
 
 
 def network_delta(tabs: list[Tab], pre_ids: dict[str, int]) -> list[NetworkEntry]:
@@ -1256,10 +1257,7 @@ def console_delta(tabs: list[Tab], pre_ids: dict[str, int]) -> list[ConsoleEntry
             [min_id],
         )
         entries.extend(
-            ConsoleEntry(
-                tab.target_id, row[0] or "log", (row[1] or "")[:_CONSOLE_TEXT_MAX]
-            )
-            for row in rows
+            ConsoleEntry(tab.target_id, row[0] or "log", row[1] or "") for row in rows
         )
     return entries
 
@@ -1399,28 +1397,27 @@ def _format_network_lines(network: list[NetworkEntry]) -> list[str]:
 
 
 def _format_console_lines(console: list[ConsoleEntry]) -> list[str]:
-    """Errors one line each, repeats counted; every other level as one count line.
+    """Errors and failed asserts one line each, equal texts counted; every other level as one count line.
 
-    The receipt summarizes: `browser_console` still returns every entry.
+    The receipt summarizes: `browser_console` returns the newest 200 entries.
     """
     if not console:
         return ["console (0 messages)"]
-    errors: Counter[tuple[str, str]] = Counter(
-        (e.target, e.text) for e in console if e.level == "error"
+    shown: Counter[tuple[str, str, str]] = Counter(
+        (e.target, e.level, e.text) for e in console if e.level in _CONSOLE_SHOWN_LEVELS
     )
-    others = Counter(e.level for e in console if e.level != "error")
+    rest = [e for e in console if e.level not in _CONSOLE_SHOWN_LEVELS]
+    others = Counter(e.level for e in rest)
     lines = [f"console ({len(console)} messages):"]
-    for (target, text), n in errors.items():
+    for (target, level, text), n in shown.items():
         repeat = f" (x{n})" if n > 1 else ""
-        lines.append(f"  {target}  error: {text}{repeat}")
+        lines.append(f"  {target}  {level}: {text[:_CONSOLE_TEXT_MAX]}{repeat}")
     if others:
         levels = ", ".join(f"{n} {level}" for level, n in others.most_common())
-        targets = " ".join(
-            dict.fromkeys(e.target for e in console if e.level != "error")
+        pointers = "; ".join(
+            f"browser_console {t}" for t in dict.fromkeys(e.target for e in rest)
         )
-        lines.append(
-            f"  + {others.total()} not shown: {levels} (browser_console {targets})"
-        )
+        lines.append(f"  + {others.total()} not shown: {levels} ({pointers})")
     return lines
 
 

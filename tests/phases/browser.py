@@ -5810,8 +5810,63 @@ def phase_6_receipt_console(kernel: Kernel) -> None:
             {"same warning": 5, "same error": 3, "lone error": 1, "chatty": 2},
             "browser_console returns every entry the receipt summarized",
         )
+
+        prefix = "x" * 130
+        tid = h.open_tab(
+            "<button id=as onclick=\"console.assert(false,'assertion failed here')\">As</button>"
+            '<button id=long onclick="'
+            + "".join(
+                f"console.error('{prefix}/slot/{t}');"
+                for t in ("A-1111", "B-2222", "C-3333")
+            )
+            + '">Long</button>'
+            "<button id=quiet>Quiet</button>"
+            "<button id=errs onclick=\"console.error(new TypeError('x'));"
+            "console.error(new RangeError('y'));console.error({a:1})\">Errs</button>"
+        )
+        text = content_text(h.tool("browser_click", {"target": tid, "selector": "#as"}))
+        console = text[text.index("console (") :].split("\n\n")[0].splitlines()
+        assert_eq(
+            console,
+            ["console (1 messages):", f"  {tid}  assert: assertion failed here"],
+            "a failed assert prints as its own line",
+        )
+        text = content_text(
+            h.tool("browser_click", {"target": tid, "selector": "#long"})
+        )
+        console = text[text.index("console (") :].split("\n\n")[0].splitlines()
+        assert_eq(
+            console,
+            ["console (3 messages):"] + [f"  {tid}  error: {prefix[:120]}"] * 3,
+            "errors equal only in their cut prefix stay three lines, with no count",
+        )
+        text = content_text(
+            h.tool("browser_click", {"target": tid, "selector": "#quiet"})
+        )
+        assert_true(
+            "\nconsole (0 messages)" in text,
+            f"a click that logs nothing says so (got {text[-300:]!r})",
+        )
+        text = content_text(
+            h.tool("browser_click", {"target": tid, "selector": "#errs"})
+        )
+        console = text[text.index("console (") :].split("\n\n")[0]
+        assert_true(
+            console.startswith("console (3 messages):")
+            and f"  {tid}  error: TypeError: x" in console
+            and f"  {tid}  error: RangeError: y" in console
+            and f"  {tid}  error: Object" in console
+            and "(x2)" not in console,
+            f"two Error objects print as two lines naming each ({console!r})",
+        )
+        full = content_text(h.tool("browser_console", {"target": tid}))
+        assert_true(
+            "TypeError: x" in full and "RangeError: y" in full and "Object" in full,
+            f"browser_console reads the same text ({full[-600:]!r})",
+        )
         print(
-            "  ✓ receipt console: errors collapsed with a count, other levels one line"
+            "  ✓ receipt console: errors and asserts collapsed by whole text with a"
+            " count, other levels one line, none said"
         )
     finally:
         h.close()

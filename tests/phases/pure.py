@@ -2219,6 +2219,33 @@ def _renderer_busy_classification() -> None:
     )
 
 
+def _receipt_console_pointers() -> None:
+    """The receipt's count line names one `browser_console T` per target, since
+    the tool takes one; with a single target the line is unchanged."""
+    from repld.browser.observe import ConsoleEntry, _format_console_lines
+
+    one = _format_console_lines([ConsoleEntry("9222:aa", "warning", "w")])
+    assert_eq(
+        one[-1],
+        "  + 1 not shown: 1 warning (browser_console 9222:aa)",
+        "one target, one pointer",
+    )
+    two = _format_console_lines(
+        [
+            ConsoleEntry("9222:aa", "warning", "w"),
+            ConsoleEntry("9222:bb", "log", "l"),
+            ConsoleEntry("9222:aa", "log", "l"),
+        ]
+    )
+    assert_eq(
+        two[-1],
+        "  + 3 not shown: 2 log, 1 warning"
+        " (browser_console 9222:aa; browser_console 9222:bb)",
+        "two targets, a pointer each",
+    )
+    print("  ✓ receipt console: one browser_console pointer per target")
+
+
 def _captcha_describe() -> None:
     """`captcha.parse`/`describe`: the detect script's records become the one
     observation line an agent needs — vendor, state, and that a human solves it."""
@@ -3417,6 +3444,7 @@ def phase_2_pure() -> None:
     _crashed_tab_guard()
     _renderer_busy_classification()
     _captcha_describe()
+    _receipt_console_pointers()
     _download_cap()
     _inflight_crash_failure()
     _files_probe_timeout()

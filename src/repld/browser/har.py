@@ -537,6 +537,7 @@ SELECT
     ) as source,
     COALESCE(
         p.args[1].value,
+        p.args[1].description,
         p.entry.text,
         p.exceptionDetails.exception.description,
         p.exceptionDetails.text,
@@ -563,7 +564,7 @@ FROM (
         (json_transform(event, '{"params": {
             "type": "VARCHAR",
             "source": "VARCHAR",
-            "args": [{"value": "VARCHAR"}],
+            "args": [{"value": "VARCHAR", "description": "VARCHAR"}],
             "stackTrace": {"callFrames": [{"url": "VARCHAR", "lineNumber": "BIGINT", "functionName": "VARCHAR"}]},
             "timestamp": "VARCHAR",
             "entry": {
