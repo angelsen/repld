@@ -18,6 +18,7 @@ That is the intended route, because the page itself is authenticated — see [Se
 
 - **Sidebar** — every live repld session on the machine, with a link to its own dashboard.
 - **Header** — PID, uptime, active task count, running ticker labels (hover one for its cadence and bound `tab=` pattern).
+- **Gate strip** — above the tabs, every pending `ask`/`confirm`/`choose`/`form` gate with a field to answer it, the same answer `repld gate answer` gives (polled every 2 seconds, shown only while one is open).
 - **Tabs** — Browser, Connections, Targets, Console, Network (browser-related tabs need `repld[browser]`; see the [browser guide](/repld/docs/guides/browser/)).
 - **Footer** — socket path and a one-line connection summary (e.g. "2 chromes, 5 tabs").
 

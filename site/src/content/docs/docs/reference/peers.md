@@ -10,6 +10,7 @@ peers.list()                          # [{name, cwd, pid, socket_path, started_a
 peer = peers.get(target)              # a path, or the basename of one live kernel
 peer = peers.get(target, start=True)  # a call may start it if it is not running
 peer = peers.get("host:target")       # the same on another machine, over ssh
+await peers.close_forwards()          # cancel the ssh socket forwards of host: peers; run at kernel stop
 ```
 
 `peers.get` is synchronous. `target` is a path (it contains a `/` or starts with `.` or `~`) or a bare name that matches exactly one live kernel's directory. The handle is cached per project directory. `"host:target"` names a kernel on another machine: `host` is anything `ssh` accepts and `target` is resolved there.

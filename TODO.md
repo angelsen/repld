@@ -7,7 +7,7 @@
   lack `og:image`). Terminal-noir bg + repld logo. Meta-tag plumbing already ships with a
   placeholder default in `SEO.astro`.
 
-- [ ] `site/src/content/docs/**` has never been audited line by line against `help.py`: only the `py3.12` path and the channel kinds table were compared (recaps 01e56d59, a5fb7c4e). `guides/getting-started.md` keeps its own `load_dotenv` passage, a second copy of the `.env` rules outside `help.py` (recap 5eda672b).
+- [x] `site/src/content/docs/**` audited against `help.py` and the code (branch agent-agent-site-audit); `getting-started.md`'s `.env` passage cut to one sentence pointing at the `exec` skill's `guide.md`. Left: `docs/guides/upgrading.md` is a 0.1 to 0.2 note, held only against the paths it names.
 - [ ] `repld://docs/browser`'s `== Behavior recap ==` (3.6 KB) still restates the `browser` topic and the tool descriptions, and `REPLD_BROWSER_ACTION_GRACE_S` and the 600 s `wait_captcha` limit are named only in passing (recap 665cf1dd).
 
 ## macOS

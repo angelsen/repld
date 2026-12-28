@@ -116,6 +116,7 @@ Calling by string works, but gives no signatures. Generate a local gist whose fu
 repld gist stub voice-api voice                    # all public functions of its voice gist
 repld gist stub voice-api voice.transcribe,detect  # just these
 repld gist stub voice-api voice --as vo --start    # name it; its calls start a stopped peer
+repld gist stub mac:voice-api voice                # a peer on another machine, over ssh
 ```
 
 ```python
@@ -141,7 +142,7 @@ mac = peers.get("mac:ios-app")  # a live kernel named ios-app on the host `mac`
 await mac.call("build.archive", scheme="App")
 ```
 
-Everything before the first `:` is what you would hand to `ssh` (a config alias, `user@host`); the rest is a name or path resolved on that machine. The first call runs `ssh host repld peer-pipe target`, a relay to that kernel's socket, so `call`, `info`, `inspect`, `gather`, timeouts and cancellation behave as they do locally. It also learns where the far kernel listens, and repld forwards a local socket to it over the same ssh connection. Later calls dial that forward and start nothing on the far side: a few tens of milliseconds instead of a few hundred. A forward that has died is noticed by a ping before the request is sent; that call goes through `peer-pipe` again and rebuilds it.
+Everything before the first `:` is what you would hand to `ssh` (a config alias, `user@host`); the rest is a name or path resolved on that machine. The first call runs `ssh host repld peer-pipe target`, a relay to that kernel's socket, so `call`, `info`, `inspect`, `gather`, timeouts and cancellation behave as they do locally. It also learns where the far kernel listens, and repld forwards a local socket to it over the same ssh connection (kept for 10 minutes idle). Later calls dial that forward and start nothing on the far side: a few tens of milliseconds instead of a few hundred. A forward that has died is noticed by a ping before the request is sent; that call goes through `peer-pipe` again and rebuilds it.
 
 What you need: key or agent login (ssh runs with `BatchMode`, it never prompts), and a repld with `peer-pipe` on both machines. The remote lookup adds `~/.local/bin` to `PATH`, where `uv tool install repld-tool` puts it.
 
@@ -149,7 +150,7 @@ The errors keep their meaning. An ssh that cannot connect, a missing remote repl
 
 `start=True` starts the kernel on the far side as a child of the ssh session. On macOS such a kernel is outside the login session and cannot use the keychain, so a kernel that signs or installs iOS builds has to be started on the Mac itself (a terminal or a LaunchAgent).
 
-`peers.list()` and `repld gist stub` are local only.
+`peers.list()` is local only. `repld gist stub mac:voice-api voice` stubs a remote peer: the stub records `host:/path/there`, the directory the far side resolved the name to, and `--check` reports a host ssh cannot reach as `unchecked`.
 
 ## Security
 

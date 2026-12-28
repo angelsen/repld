@@ -49,10 +49,10 @@ The bare-name case is the one worth knowing: `ready="main"` and `ready="my-app"`
 ### js
 
 ```python
-await tab.js(expr, *, await_promise=True, user_gesture=True) → Any
+await tab.js(expr, *, await_promise=True, user_gesture=True, timeout=30) → Any
 ```
 
-Evaluate JavaScript with REPL semantics. Top-level `await` works. Promise results are awaited by default. `let`/`const` can be redeclared across calls. Raises `BrowserJSError` on exceptions.
+Evaluate JavaScript with REPL semantics. Top-level `await` works. Promise results are awaited by default. `let`/`const` can be redeclared across calls. Raises `BrowserJSError` on exceptions, `NavigatedError` when the page navigates mid-evaluate, and `RendererBusyError` (a `TimeoutError`) when the page's main thread is stuck while the browser still answers.
 
 ### click
 
@@ -190,13 +190,52 @@ await tab.ask(prompt) → str
 ### set_files / expect_file_chooser / expect_auth / grant_permissions
 
 ```python
-await tab.set_files(paths) → None                             # resolve an already-open chooser
-await tab.expect_file_chooser(paths) → None                   # pre-arm before the action that opens one
-await tab.expect_auth(username, password) → None              # pre-arm HTTP Basic/Digest auth
-await tab.grant_permissions(permissions, origin=None) → None  # camera/mic/geolocation/etc
+await tab.set_files(paths) → str                             # resolve an already-open chooser
+await tab.expect_file_chooser(paths) → str                   # pre-arm before the action that opens one
+await tab.expect_auth(username, password) → str              # pre-arm HTTP Basic/Digest auth
+await tab.grant_permissions(permissions, origin=None) → str  # camera/mic/geolocation/etc
 ```
 
-A native `<input type=file>` click, an HTTP auth challenge, and a camera/mic/geolocation permission prompt are all OS-level UI that escapes CDP entirely by default — the click on a file input silently opens a real picker with no channel push, unhandled auth is cancelled, and permission prompts have nothing to click. These four resolve or pre-arm them through CDP instead: `set_files` answers a chooser already open (empty `paths` cancels it, same as declining); `expect_file_chooser`/`expect_auth` arm the answer before the triggering click. Downloads land in a fixed per-project directory rather than opening a native Save-As dialog.
+A native `<input type=file>` click, an HTTP auth challenge, and a camera/mic/geolocation permission prompt are all OS-level UI that escapes CDP entirely by default — the click on a file input silently opens a real picker with no channel push, unhandled auth is cancelled, and permission prompts have nothing to click. These four resolve or pre-arm them through CDP instead: `set_files` answers a chooser already open (empty `paths` cancels it, same as declining); `expect_file_chooser`/`expect_auth` arm the answer before the triggering click. Downloads are observed, not redirected: Chrome's own Save-As and download folder behave as configured, and a `download_started` / `download_done` push carries the file's path in its meta when Chrome reports one (`remote_path` on a `connect(url=)` browser, a file on the browser's host).
+
+### Dialogs, holding a tab, captchas
+
+```python
+await tab.dismiss_dialog(accept=True, prompt_text=None) → str  # answer the open dialog, else pre-arm the next one
+await tab.take() → str                                         # repld answers every native prompt on this tab
+await tab.release() → str                                      # back to shared: prompts are left to the human
+await tab.captchas() → list[Captcha]                           # vendor, state, visible, iframe, sitekey; detection only
+await tab.wait_captcha(timeout=600) → list[Captcha]            # wait until no captcha needs a human
+```
+
+`tab.mode` reads `agent` or `shared`. repld never solves a captcha: it detects one, pushes `captcha`, and `wait_captcha` is the hand-off while the human solves it.
+
+### plan_click / wheel / front
+
+```python
+await tab.plan_click(selector_or_x_y, *, button='left', click_count=1) → Action
+await tab.wheel(x, y, *, dy=0, dx=0) → Receipt
+await tab.front() → None
+```
+
+`plan_click` resolves and hit-tests like `click` but presses nothing: `action.run()` clicks at the planned point, `action.gate()` holds it behind a confirm gate and raises `ActionDeclined` on no. `wheel` sends a real wheel event at a viewport point, reaching canvas and map listeners that `scroll`'s touch gesture does not. `front` raises the tab (`Page.bringToFront`); every input method and `screenshot()` do so on a hidden tab unless `tab.auto_front` is set to `False`.
+
+### screencast
+
+```python
+await tab.screencast(handler, *, format='jpeg', quality=60, max_width=None, max_height=None, every_nth_frame=1) → Screencast
+```
+
+Streams the tab's repaints to `handler(Frame)`, sync or async; `sc.stop()` ends it. Frames are acked after the handler returns and never stored.
+
+### enable_capture / disable_capture
+
+```python
+await tab.enable_capture() → None
+await tab.disable_capture() → None
+```
+
+Turn Fetch body capture on or off for this tab.
 
 ### cdp
 
@@ -275,10 +314,11 @@ tab.body(request_id) → dict     # response body {"body": str, "base64Encoded":
 row.body() → dict               # shortcut on any network Row
 ```
 
-### clear
+### clear / control_observations
 
 ```python
 tab.clear() → None
+tab.control_observations() → list[dict]  # parsed __controls__ observations
 ```
 
 ## Multi-browser
@@ -298,7 +338,7 @@ The [dashboard](/repld/docs/guides/dashboard/)'s Connections tab gives you the s
 
 ## Console error push
 
-Console errors and uncaught exceptions from watched tabs push as `[console:error]` channel messages the moment they happen — no polling:
+Console errors and uncaught exceptions from a tab you claim push as `[console:error]` channel messages the moment they happen — no polling:
 
 ```
 [console:error] 9222:af5ae1: TypeError: Cannot read property 'x' of null
@@ -340,7 +380,8 @@ Patterns persist across kernel restarts, like `suppress`. An exemption applies o
 | `tab.target_id`       | `str`  | Short ID in `{port}:{6-hex}` format                                                         |
 | `tab.capture_bodies`  | `bool` | Toggle Fetch body capture (True on get/open, False on watch)                                |
 | `tab.ready_confirmed` | `bool` | `True` if the last ready-wait satisfied an explicit `ready=`, not the `readyState` fallback |
-| `tab.label`           | `str`  | Human-readable identifier                                                                   |
+| `tab.label`           | `str \| None` | Colored ID bar; set `"text"`, `("text", "#hex")` or `None` to clear; survives navigation |
+| `tab.parent_frame_id` | `str`  | Parent frame, for an iframe target                                                          |
 
 ## Selectors
 

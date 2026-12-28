@@ -25,7 +25,6 @@ repld speaks MCP revision 2026-07-28 only (measured with Claude Code 2.1.332); a
 | A cell's value       | Python repr                      | JSON when `json.dumps` accepts it, else the repr           |
 | No output, no value  | `(no output)`                    | `null`                                                     |
 | Cell past `timeout`  | an MCP task, its result prose    | an MCP task, its result in the shapes of this table        |
-
 | Output past the preview size | head+tail preview and the path | `{"truncated": true, "spill_path": "/path", "bytes": N}` |
 | `cancel`             | `cancel task=<id>: accepted`     | `{"task_id": "...", "cancelled": true}`                    |
 
@@ -108,7 +107,10 @@ The id is read once from `CLAUDE_CODE_SESSION_ID` when the bridge starts. A push
 await ask(prompt, *, tab=None, default=None, timeout=None) → str
 await confirm(prompt, *, tab=None, default=None, timeout=None)  → bool
 await choose(prompt, options, *, tab=None, default=None, timeout=None) → str
+await form(prompt, fields, *, required=None, timeout=None)      → dict
 ```
+
+`form()` asks several typed fields in one prompt. A field is `str`, `int`, `float`, `bool`, a list of strings (a choice) or a dict holding a primitive JSON-schema property (`{"type": "integer", "minimum": 1}`); nested values raise `ValueError`. Without a dialog it is answered as one JSON object. No gate takes a secret: `ask(secret=True)` raises, so read a password or token from the environment (`./.env`).
 
 `tab=` routes the gate to a pinned tab's pill (requires `tab.pin()`); `ask` accepts it for symmetry but the pill has no text input. Without a `default`, an expired `timeout` raises `TimeoutError`.
 
@@ -164,7 +166,7 @@ Gates are deliberately **not** MCP tools — an agent able to answer its own `co
 
 A bare `notify("...")` carries **no** kind at all — meta is whatever keywords you passed. Pass `kind=` yourself if you want to filter on it.
 
-A task's completion is pushed to the session that started it; ambient output (`@every`, browser connect/disconnect, bare `notify()`) is broadcast. Console errors and `controls` observations go to the session that last drove that tab, and `loop_blocked`/`loop_kill`/`loop_unblocked` to the session whose task holds the loop; both broadcast when that session is gone.
+A task's completion is pushed to the session that started it; ambient output (`@every`, browser connect/disconnect, bare `notify()`) is broadcast. Every per-tab browser push (console errors, `controls`, dialogs, downloads and the rest) goes to the session that owns or is driving that tab, and is dropped when there is none; only `browser_disconnected`/`browser_reconnected` broadcast. `loop_blocked`/`loop_kill`/`loop_unblocked` go to the session whose task holds the loop, and broadcast when that session is gone.
 
 ## get_task / cancel
 
