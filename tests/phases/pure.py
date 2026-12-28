@@ -140,6 +140,25 @@ def _gate_coercion() -> None:
     )
 
 
+def _bridge_flag_refusal() -> None:
+    """`repld bridge` refuses a misspelt flag and `--socket` beside `--ephemeral` before it serves anything."""
+    from repld import bridge
+
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        assert_eq(bridge.run_bridge(["--user-gist", "none"]), 2, "a misspelt flag")
+        assert_eq(
+            bridge.run_bridge(["--ephemeral", "--socket", "/tmp/x.sock"]),
+            2,
+            "--socket beside --ephemeral",
+        )
+    assert_true(
+        "unknown argument '--user-gist'" in err.getvalue()
+        and "unknown argument '--socket'" in err.getvalue(),
+        f"each refusal names the flag {err.getvalue()[:300]!r}",
+    )
+    print("  ✓ repld bridge refuses a misspelt flag and --socket with --ephemeral")
+
+
 def _answer_split() -> None:
     split = gate_cmd._split_answer
     assert_eq(split(["--json"]), (["--json"], None), "listing form")
@@ -341,6 +360,10 @@ def _format_args() -> None:
             '"""Springs."""\n'
             "class Spring:\n"
             "    def __init__(self, k: float = 2.0): ...\n"
+            "    @staticmethod\n"
+            "    def parse(text: str, strict: bool = False): ...\n"
+            "    @classmethod\n"
+            "    def make(cls, n: int): ...\n"
             "def settle(spring_factor: float = 1.5, *, datum: str = 'WGS84'): ...\n"
         )
         api = gist_api.format_api(gist, "spring")
@@ -349,6 +372,10 @@ def _format_args() -> None:
             and "settle(spring_factor: float = 1.5, *, datum: str = 'WGS84')" in api,
             f"api.md names each default {api!r}",
         )
+        assert_true(
+            ".parse(text: str, strict: bool = False)" in api and ".make(n: int)" in api,
+            f"a staticmethod keeps its first parameter, a classmethod drops cls {api!r}",
+        )
         assert_eq(
             gist_api.signature_for_path(gist),
             "Spring(k: float = 2.0)",
@@ -356,7 +383,7 @@ def _format_args() -> None:
         )
     _instructions_constructor_lines()
     print(
-        "  ✓ gist_api._format_args: positional, keyword-only, variadic, skip_self, "
+        "  ✓ gist_api._format_args: positional, keyword-only, variadic, skip_self (not for a staticmethod), "
         "the / marker, <long> for a cut default, defaults in api.md and not in "
         "the instructions"
     )
@@ -380,7 +407,7 @@ def _instructions_constructor_lines() -> None:
         gists._installed_dirs = [Path(d)]
         try:
             parts = h.build_instruction_parts()
-            api = gists.introspect(names[0])
+            api = gist_api.format_api(Path(d) / f"{names[0]}.py", names[0])
         finally:
             gists._installed_dirs = saved_dirs
     parts["gists"] = [row for row in parts["gists"] if row[0] in names]
@@ -3331,6 +3358,7 @@ def phase_2_pure() -> None:
     _gate_coercion()
     _form_schemas()
     _answer_split()
+    _bridge_flag_refusal()
     _preview()
     _display_as_json()
     _strip_output_schemas()

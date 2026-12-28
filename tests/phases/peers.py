@@ -872,6 +872,10 @@ def _stubs_over_ssh(a: Bridge, a_cwd: Path, bindir: Path, b_path: Path) -> None:
             r.returncode == 1 and "unchecked" in r.stdout,
             f"an unreachable host is unchecked, never ok ({r.stdout})",
         )
+        assert_true(
+            "start the peer" in r.stdout and "regenerate" not in r.stdout,
+            f"an unchecked stub is not told to regenerate ({r.stdout})",
+        )
     finally:
         stub_path.unlink(missing_ok=True)
         a.exec("import sys\nsys.modules.pop('rstub', None)")

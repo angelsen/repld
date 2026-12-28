@@ -249,7 +249,8 @@ def _format_function(
     if is_property:
         sig = f"{indent}{prefix}{node.name}{ret}"
     else:
-        args = _format_args(node.args, skip_self=is_method)
+        skip_self = is_method and "staticmethod" not in _decorator_names(node)
+        args = _format_args(node.args, skip_self=skip_self)
         sig = f"{indent}{async_prefix}{prefix}{node.name}({args}){ret}"
 
     doc = ast.get_docstring(node)

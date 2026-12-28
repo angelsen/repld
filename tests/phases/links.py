@@ -492,7 +492,7 @@ def _path_deps() -> None:
                 registered_before,
                 "path-dep import doesn't write to the gist registry",
             )
-            print("  ✓ path: dep import skips _register()/introspect() side effects")
+            print("  ✓ path: dep import skips _register() side effects")
 
             common_path.write_text("VALUE = 99\n")
             sys.modules["common"] = types.ModuleType("common")  # a prior import

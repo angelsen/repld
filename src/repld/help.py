@@ -1627,7 +1627,7 @@ ssh session: on macOS that kernel is outside the login (GUI) session and cannot
 use the keychain, so a kernel that signs or installs iOS builds must be started
 from a terminal or LaunchAgent on the Mac itself, not with start=True.
 
-peers.list() and `repld gist stub` are local only.
+peers.list() is local only.
 
 == Typed shims (stubs) ==
 
@@ -1656,7 +1656,7 @@ stub carries a __repld_peer_stub__ marker and a header: regenerate, do not edit.
   repld gist stub --check voice     one
 
 --check re-reads each stub's peer and names the functions whose signature changed
-or vanished ("transcribe: signature changed"); exit 1 if any stub is stale. A
+or vanished ("transcribe: signature changed"); exit 1 if any stub is not ok. A
 peer that is not running is "unchecked", never "ok"; so is a remote one whose
 host ssh cannot reach. A remote stub records "host:/path/there", the directory the
 far side resolved the name to, so it keeps working with that kernel stopped

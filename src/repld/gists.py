@@ -43,7 +43,6 @@ from .gist_api import (
     _parse,  # noqa: F401  (re-exported: gist_deps/gist_links/gist_lint call gists._parse)
     _parse_summary,
     _usage_value,
-    format_api,
     import_hint_for_path,
     signature_for_path,
     surface_tree,
@@ -59,7 +58,6 @@ __all__ = [
     "gists_dir_of",
     "hint_for_name",
     "install",
-    "introspect",
     "registry",
     "registry_summary",
     "remove_stale_registry_entries",
@@ -84,7 +82,7 @@ _reload_lock = threading.Lock()
 
 # Subset of _managed sourced from a 'path:' dep directory rather than a real
 # gist dir or link. Still gets _check_reload's mtime-eviction, but is excluded
-# from _register()/introspect(), which assume gist authoring conventions
+# from _register(), which assumes gist authoring conventions
 # (docstring-as-description, registry entries) that don't apply to vendored
 # third-party code.
 _path_dep_modules: set[str] = set()
@@ -137,12 +135,6 @@ def _warn_once(key: str, msg: str) -> None:
 def _read_registry() -> dict:
     """Return the gist registry as a dict, or {} on missing or corrupt file.
 
-    A non-dict JSON root (list, string, number) is treated as corrupt: the
-    three callers that iterate the result (`gist_cmd._gist_list`,
-    `gist_links.link_targets`, `registry_summary`) all call `.items()` or
-    `.values()`, and `gist_links.read_links` guards the same shape on the
-    sibling manifest file.
-
     `UnicodeDecodeError` is caught because `read_text("utf-8")` raises it
     as a ValueError (not an OSError or JSONDecodeError), and a non-UTF-8
     registry is exactly as corrupt as an unparseable one.
@@ -156,13 +148,6 @@ def _read_registry() -> dict:
             "registry:corrupt",
             f"repld: gist registry {_REGISTRY_PATH} is corrupt ({exc}), "
             "treating as empty",
-        )
-        return {}
-    if not isinstance(data, dict):
-        _warn_once(
-            "registry:corrupt",
-            f"repld: gist registry {_REGISTRY_PATH} is not a JSON object "
-            f"(got {type(data).__name__}), treating as empty",
         )
         return {}
     return data
@@ -738,22 +723,14 @@ class _GistImportHook:
                 self._original, (name, globals, locals, fromlist, level)
             )
 
-        # Auto-inject API summary on gist import + register in central registry.
         # Skipped for path: dep modules. They are vendored third-party code,
-        # not gists, so gist-authoring conventions (docstring-as-description,
-        # registry entries) don't apply.
+        # not gists, so registry entries don't apply.
         if top in _managed and top not in _path_dep_modules and not internal:
             if caller in _managed:
                 _importers.setdefault(top, set()).add(caller.partition(".")[0])
             _register(top)
-            try:
-                summary = introspect(top)
-                if summary:
-                    print(summary)
-                    if note := _shadow_note(top):
-                        print(note)
-            except Exception:
-                pass
+            if note := _shadow_note(top):
+                print(note)
 
         return result
 
@@ -816,17 +793,6 @@ def scan() -> list[tuple[str, str]]:
     return results
 
 
-def introspect(name: str) -> str:
-    """Return a formatted API summary for gist *name* via AST introspection."""
-    path = _find_gist(name)
-    if path is None:
-        msg = f"No gist '{name}' found in {_installed_dirs}"
-        if gist_links.linked_names():
-            msg += f"; linked: {', '.join(sorted(gist_links.linked_names()))}"
-        raise FileNotFoundError(msg)
-    return format_api(path, name)
-
-
 def _find_gist(name: str) -> Path | None:
     """Resolve gist name to its entry file for AST introspection.
 
@@ -872,10 +838,8 @@ def import_hint(name: str, defaults: bool = True) -> str:
     Examples: 'from gigahost import Gigahost; gh = Gigahost.from_env()' or
     'import gigahost' when there is no public class/usage to show.
 
-    Shared by `build_instructions()` and `introspect()` so the always-loaded
-    instructions and the on-demand `api.md` of the gist's skill can't
-    show different (or no) import advice for the same gist; the instructions
-    pass `defaults=False` (see `import_hint_for_path`).
+    The always-loaded instructions pass `defaults=False`; the `api.md` of the
+    gist's skill renders the same line through `import_hint_for_path`.
     """
     path = _find_gist(name)
     return import_hint_for_path(path, name, defaults) if path else f"import {name}"

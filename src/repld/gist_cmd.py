@@ -550,21 +550,24 @@ def _gist_stub_check(names: list[str]) -> int:
     if not stubs:
         print("no peer stubs here")
         return 0
-    failed = 0
+    counts = {"ok": 0, "stale": 0, "unchecked": 0}
     for path in stubs:
         try:
             status, details = peer_stub.check(path, lambda ref: _live_surface(ref)[1])
         except peer.PeerError as e:
             status, details = "unchecked", [str(e)]
-        if status != "ok":
-            failed += 1
+        counts[status] += 1
         suffix = f": {'; '.join(details)}" if details else ""
         print(f"  {path.stem:<20} {status}{suffix}")
-    if failed:
+    if counts["stale"]:
         print(
-            f"\n{failed} stub(s) need attention; regenerate with `repld gist stub ... --force`"
+            f"\n{counts['stale']} stub(s) drifted; regenerate with `repld gist stub ... --force`"
         )
-    return 1 if failed else 0
+    if counts["unchecked"]:
+        print(
+            f"\n{counts['unchecked']} stub(s) unchecked; start the peer and check again"
+        )
+    return 0 if counts["ok"] == len(stubs) else 1
 
 
 def _live_surface(peer_ref: str) -> tuple[str, dict]:

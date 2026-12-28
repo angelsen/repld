@@ -99,7 +99,7 @@ Research preview. The thesis is validated — full MCP-over-stdio (revision 2026
 - [x] `repld[browser]` — CDP integration (async BrowserSession, DuckDB event store, HAR view, Fetch body capture, MCP tools)
 - [x] `defer(coro, label=None)` — fire-and-forget with a push on completion
 - [x] `@every(seconds)` — periodic ticker on the shared loop
-- [x] Gists layer — `./gists/` + `~/.repld/gists/` on sys.path, auto-reload import hook, `scan()` discovery, `introspect()` AST parsing, each public gist's API served as its skill's `api.md`
+- [x] Gists layer — `./gists/` + `~/.repld/gists/` on sys.path, auto-reload import hook, `scan()` discovery, AST parsing (`gist_api`), each public gist's API served as its skill's `api.md`
 - [x] Gist tools — typed `_tool_*` handlers with inferred schemas, auto-discovery in `tools/list`, `repld gist` scaffolding
 - [x] Browser observation pipeline — mutations return tree + network delta + console delta; Playwright-aligned selectors; iframe composition; parent dialog detection
 - [x] Browser tab mode — `agent` (repld answers native dialogs/pickers) vs `shared` (left to the human, agent notified); `open()` is agent, attach is shared; `take()`/`release()` switch

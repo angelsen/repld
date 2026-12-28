@@ -27,6 +27,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `repld gist list` prints the linkable section as one line of names per project; `repld gist list --linkable` shows the described rows it printed before. With many projects registered the section ran to hundreds of lines.
 - `repld gist list` describes each gist by its docstring summary, as the linkable section already did, and falls back to the first class's signature only when there is none. A package gist no longer reads as whichever class came first, and a gist of plain functions no longer has an empty row.
+- Importing a gist no longer prints its API. Every `import` of a gist printed its whole listing (about 85 lines for a large one), pushing the cell's own result into the elided middle of the preview, and a peer call printed it in the callee's pane on every call. A gist's API is its skill's `api.md` (`skill://<name>/api.md`). A project gist that shadows a global or linked one still prints its one `note: ... shadows ...` line.
 
 ### Fixed
 
@@ -43,6 +44,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `repld gist lint NAME` exits 1, not 2, for a name that does not resolve (unknown, or outside `./gists` under `--local`), like the other verbs' not-found; 2 stays a usage error.
 - `repld gist list` offered gists already in `~/.repld/gists` as linkable, though `repld gist add` refuses them.
 - `repld gist list` cut a linkable gist's description at 60 characters mid-word and let a long name push its row out of the column.
+- A `@staticmethod` in a gist's `api.md` lost its first parameter (`parse(text, strict=False)` read `.parse(strict=False)`); only an instance method or a `@classmethod` drops it now.
+- `repld gist stub --check` told a stub whose peer is not running to regenerate with `--force`; it now says to start the peer and check again, and keeps the regenerate advice for a stub that drifted.
+- The peers guide said `repld gist stub` is local only; it reaches a peer on another machine (`repld gist stub mac:voice-api voice`), and only `peers.list()` is local.
 
 ### Removed
 
