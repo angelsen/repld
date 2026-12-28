@@ -242,8 +242,8 @@ def repld_argv(argv: list[str]) -> list[str]:
     After ``rebind_exec``, ``sys.executable`` is the overlay of an ancestor
     ``uv run`` that deletes it when it exits, so a child that outlives us gets
     its own ``uv run``, and with it an overlay that lives as long as it does.
-    ``-P``: the cwd is the project, whose ``pydoc.py`` would otherwise stand in
-    for the stdlib's while repld boots; ``kernel._install_import_paths`` adds it.
+    `-P`: the cwd is the project, whose `pydoc.py` would otherwise stand in
+    for the stdlib's while repld boots; `kernel._install_import_paths` adds it.
     """
     if os.environ.get(SENTINEL):
         cmd = uv_run_argv(argv)

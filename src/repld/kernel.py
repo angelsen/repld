@@ -1491,6 +1491,12 @@ def _boot_runtime(sock_path: Path, display: bool) -> None:
     # Before gists and `repld_init.py`: every user cell runs guarded from byte 1.
     killguard.install()
 
+    # Before `_inject_builtins`, whose browser import may find duckdb, websockets
+    # or PIL only in the gist-deps dir. Appended, so it shadows no stdlib module.
+    from . import gist_deps
+
+    gist_deps.ensure_deps_on_path()
+
 
 _NOFILE_CAP = 65536
 
