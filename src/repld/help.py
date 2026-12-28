@@ -35,6 +35,7 @@ from .state import read_lock
 # server authors"); everything past it never reaches the model.
 INSTRUCTIONS_BUDGET = 4096
 _TOOL_LINE_MAX = 320
+_FAILED_LINE_MAX = 600
 
 # Builtins recap also in GUIDE's `== Builtins ==` section; keep in sync.
 _EXEC_MODEL = (
@@ -1789,6 +1790,10 @@ def build_instruction_parts() -> dict:
         "head": head,
         "tail": [_PEERS_MODEL, _deps_hint(), _PLAYBOOK, _reference()],
         "tools": [[t["name"], gist] for gist, t in gists.scan_owned_tools()],
+        "failed": [
+            [name, f"{name} ({p}: {reason})"]
+            for name, p, reason in gists.failed_imports()
+        ],
         "gists": [
             [name, f"  {gists.import_hint(name, defaults=False)}  {doc[:70]}"]
             for name, doc in gists.scan()
@@ -1809,6 +1814,11 @@ def render_instructions(parts: dict, hidden: Collection[str] = ()) -> str:
     )
     if tools:
         tail.insert(0, tools)
+    failed = _format_failed_line(
+        [entry for name, entry in parts["failed"] if name not in hidden]
+    )
+    if failed:
+        tail.insert(0, failed)
     room = INSTRUCTIONS_BUDGET - len("\n\n".join(head + tail)) - 2
     shown = [(name, line) for name, line in parts["gists"] if name not in hidden]
     listing = _gist_listing(shown, room)
@@ -1829,6 +1839,19 @@ def _format_tool_line(owners: list[str]) -> str | None:
     tail = "."
     names = _fit_names(gists, _TOOL_LINE_MAX - len(lead) - len(tail), " and {n} more")
     return f"{lead}{names}{tail}"
+
+
+def _format_failed_line(entries: list[str]) -> str | None:
+    """One line naming each gist whose import raised and why, held to `_FAILED_LINE_MAX`; None with none."""
+    if not entries:
+        return None
+    line = (
+        "Gists that failed to import, so their tools are missing "
+        f"(`import NAME` in exec shows the traceback): {'; '.join(entries)}."
+    )
+    if len(line) <= _FAILED_LINE_MAX:
+        return line
+    return line[: _FAILED_LINE_MAX - 4] + " ..."
 
 
 def _gist_listing(gists: list[tuple[str, str]], room: int) -> str | None:
@@ -2243,7 +2266,9 @@ takes effect on the next one, and reloads the gists that imported it. It does no
 A gist with `_tool_*` functions is imported on the event loop to build its tool
 schema, at boot and again within a couple of seconds of an edit, so module-level
 `asyncio.create_task`, `defer()` and `every()` work. `tools/list` serves the
-last scan; a `tools/call` imports a changed gist on the loop too.
+last scan; a `tools/call` imports a changed gist on the loop too. A gist whose
+import raises there (`SystemExit` included) serves no tools, and the instructions
+name it with the reason and the file it was raised at.
 
 Discovery (what each field says, and where it is shown):
   The docstring summary says what the gist is; the skill description says

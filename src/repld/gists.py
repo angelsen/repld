@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import threading
+import traceback
 import types
 import typing
 from collections.abc import Callable, Iterable
@@ -53,6 +54,7 @@ from .state import atomic_write_json
 __all__ = [
     "add_search_dir",
     "dir_gists",
+    "failed_imports",
     "gist_in_dir",
     "gist_name",
     "gist_sources",
@@ -123,6 +125,9 @@ _unusable_venvs: set[Path] = set()
 # A top-level import that failed even after recovery, with the sys.path state
 # it failed against.
 _missing: dict[str, tuple[tuple, ModuleNotFoundError]] = {}
+
+# A gist whose import raised during the last `scan_owned_tools`, by name: its file and the reason.
+_failed: dict[str, tuple[Path, str]] = {}
 
 # -- registry ----
 
@@ -1043,12 +1048,36 @@ def _import_gist(p: Path) -> types.ModuleType:
 
 
 def _try_import_gist(p: Path) -> types.ModuleType | None:
-    """`_import_gist`, warning once and returning None instead of raising."""
+    """`_import_gist`, or None when the import raised, the reason kept for `failed_imports`."""
     try:
         return _import_gist(p)
-    except Exception as exc:
-        _warn_once(f"{p}:import", f"repld: {p.name}: failed to import: {exc}")
+    # SystemExit too: a shadowing project module that exits would otherwise end
+    # the kernel's boot in `_write_cache`. Never BaseException: a CancelledError
+    # or KeyboardInterrupt must still stop what it stops.
+    except (Exception, SystemExit) as exc:
+        name, reason = gist_name(p), _format_import_failure(exc)
+        _failed[name] = (p, reason)
+        _warn_once(
+            f"{p}:import", f"repld: gist {name} ({p}) failed to import: {reason}"
+        )
         return None
+
+
+def _format_import_failure(exc: BaseException) -> str:
+    """The exception's type and message, then the file and line outside this module it was raised at."""
+    reason = f"{type(exc).__name__}: {exc}"
+    # `_GistImportHook.__call__` is the innermost frame of an import that found nothing.
+    frames = [
+        f for f in traceback.extract_tb(exc.__traceback__) if f.filename != __file__
+    ]
+    if not frames:
+        return reason
+    return f"{reason}, at {frames[-1].filename}:{frames[-1].lineno}"
+
+
+def failed_imports() -> list[tuple[str, Path, str]]:
+    """Each gist whose tools were left out because its last import raised: name, file, reason."""
+    return [(name, p, reason) for name, (p, reason) in _failed.items()]
 
 
 def scan_tools() -> list[dict]:
@@ -1066,6 +1095,7 @@ def scan_owned_tools() -> list[tuple[str, dict]]:
     """
     results: list[tuple[str, dict]] = []
     seen: set[str] = set()
+    _failed.clear()
     for p in _iter_gist_files():
         declared = _declared_tools(p)
         if not declared:

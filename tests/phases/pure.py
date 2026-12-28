@@ -665,15 +665,39 @@ def _instruction_budget() -> None:
             "head": head,
             "tail": tail,
             "tools": [[f"gist{i % 7}_tool{i}", f"gist{i % 7}"] for i in range(60)],
+            "failed": [],
             "gists": [[n, line] for n, line in rows[:7]],
         },
-        "60 gists": {"head": head, "tail": tail, "tools": [], "gists": rows},
+        "60 gists": {
+            "head": head,
+            "tail": tail,
+            "tools": [],
+            "failed": [],
+            "gists": rows,
+        },
     }
     for case, parts in crowded.items():
         text = h.render_instructions(parts)
         assert_true(len(text) <= h.INSTRUCTIONS_BUDGET, f"{case}: {len(text)} fits")
         assert_true(text.endswith(h._reference()), f"{case}: the doc pointers survive")
         assert_true("gist0" in text, f"{case}: a gist line is there")
+    failed = {
+        **crowded["60 tools"],
+        "failed": [[f"bad{i}", f"bad{i} ({'x' * 300})"] for i in range(5)],
+        "gists": rows,
+    }
+    text = h.render_instructions(failed)
+    assert_true(
+        len(text) <= h.INSTRUCTIONS_BUDGET
+        and text.endswith(h._reference())
+        and "failed to import" in text
+        and "bad0 (" in text,
+        f"60 tools, 60 gists and five long import failures: {len(text)} fits, the failures named",
+    )
+    hid = h.render_instructions(failed, hidden={f"bad{i}" for i in range(5)})
+    assert_true(
+        "failed to import" not in hid, "a hidden gist's import failure is not named"
+    )
     tools_line = h._format_tool_line([f"owner{i}" for i in range(60)]) or ""
     assert_true(
         len(tools_line) <= h._TOOL_LINE_MAX and "60" in tools_line,

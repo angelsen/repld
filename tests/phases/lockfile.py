@@ -592,6 +592,7 @@ def phase_5_init(_kernel: Kernel) -> None:
         _init_guide_example(tmp)
         _stdlib_named_files(tmp)
         _stdlib_copy_wins(tmp)
+        _shadowed_gist_named(tmp)
         _peer_start_shadowed(tmp)
 
         # 6. The flag is gone, not silently ignored.
@@ -817,6 +818,57 @@ def _stdlib_copy_wins(tmp: Path) -> None:
         )
     finally:
         (tmp / "pydoc.py").unlink()
+
+
+def _shadowed_gist_named(tmp: Path) -> None:
+    """A tool gist whose import hits a project `calendar.py` is left out of the tools and named in the
+    instructions with the reason and that file: one raising `SystemExit` no longer ends the boot, and a
+    harmless one lacking `timegm` no longer drops the gist without a word."""
+    from repld import paths
+
+    shadow = tmp / "calendar.py"
+    (tmp / "gists").mkdir(exist_ok=True)
+    (tmp / "gists" / "calshadow.py").write_text(
+        '"""Smoketest gist: imports the stdlib calendar."""\n\n'
+        "from calendar import timegm\n\n\n"
+        "def _tool_calshadow() -> str:\n"
+        '    """Never listed."""\n'
+        "    return str(timegm)\n"
+    )
+    cache = paths.cache_for(paths.socket_path(tmp))
+    cases = {
+        "raise SystemExit('SHADOWED calendar')\n": "SystemExit: SHADOWED calendar",
+        "WHOSE = 'project'\n": "ImportError: cannot import name 'timegm'",
+    }
+    try:
+        for source, reason in cases.items():
+            shadow.write_text(source)
+            cache.unlink(missing_ok=True)
+            k = Kernel(tmp)
+            try:
+                assert_eq(_exec(tmp, "print('up')"), "up", f"kernel up ({reason})")
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline and not cache.exists():
+                    time.sleep(0.2)
+                cached = json.loads(cache.read_text())
+                said = cached["instructions"]
+                assert_true(
+                    "calshadow (" in said and reason in said and str(shadow) in said,
+                    f"the instructions name calshadow, {reason!r} and {shadow} ({said[:600]!r})",
+                )
+                assert_true(
+                    "calshadow" not in {t["name"] for t in cached["tools"]},
+                    "calshadow serves no tool",
+                )
+            finally:
+                k.stop()
+        print(
+            "  ✓ a gist a project calendar.py breaks (SystemExit or a missing name) is named "
+            "in the instructions with the reason and the file; the kernel boots"
+        )
+    finally:
+        shadow.unlink()
+        shutil.rmtree(tmp / "gists", ignore_errors=True)
 
 
 def _peer_start_shadowed(tmp: Path) -> None:
