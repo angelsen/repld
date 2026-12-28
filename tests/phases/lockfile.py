@@ -1112,13 +1112,16 @@ def _check_load(tmp: Path, extra: Path, local: Path) -> None:
         "  ✓ gists.load() runs a shadowed copy as NAME@hash, says so, reloads it on edit"
     )
 
-    pkg = extra / "wt_pkg"
-    pkg.mkdir()
+    pkg = tmp / "wt" / "plugin_a"
+    pkg.mkdir(parents=True)
     (pkg / "__init__.py").write_text("from .sub import VALUE\n")
     (pkg / "sub.py").write_text("VALUE = 1\n")
-    code = f"from repld import gists\nprint('V=', gists.load({str(pkg)!r}).VALUE)"
+    code = f"from repld import gists\nm = gists.load({str(pkg)!r})\nprint('V=', m.VALUE, m.__name__)"
     out = _exec(tmp, code)
-    assert_true("V= 1" in out, f"a package dir loads with its submodule (got {out!r})")
+    assert_true(
+        "V= 1 plugin_a@" in out,
+        f"a package dir outside the search dirs loads with its submodule (got {out!r})",
+    )
     time.sleep(0.05)
     (pkg / "sub.py").write_text("VALUE = 2\n")
     out = _exec(tmp, code)

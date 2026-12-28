@@ -45,6 +45,9 @@
   path without a kernel. Done: `gist new` writes `tests/test_<name>.py` only when the project
   declares pytest (`pytest.ini`, `[tool.pytest]`, a `pytest` requirement in `pyproject.toml`),
   and keeps an existing file; phase 12 (`_check_new_test`).
+- [ ] The test `gist new NAME` scaffolds does `import NAME` after a `sys.path` insert, so a gist
+  named like a module pytest already imported (`json`, `ast`) gets that module and the test
+  fails (review note on the scaffold, not seen in a run).
 - [x] **Should a project's gist win over a global one of the same name?** (Fredrik's question
   2026-12-16, from vpkit.) Today the global one wins, the skill included: `paths.gist_dirs()`
   returns global, then local. When vpkit got its own `gists/extension/`, the kernel there kept
