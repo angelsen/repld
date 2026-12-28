@@ -8,6 +8,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Removed
+
+## [0.29.0] - 2026-12-28
+
+### Added
+
 - `gists.load(path)` (`from repld import gists`) imports a gist from a path the kernel does not search, such as a worktree's copy under edit, as the module `NAME@<hash>`: `import NAME` and whatever already imported the search-dir gist keep that copy, and each run prints which file each name gives. Calling it again re-runs it when any of its files changed, a package's submodules included. `gists.add_search_dir()` does not serve this case: it searches its dir last, for every session.
 
 - `repld gist new NAME` also writes `tests/test_NAME.py`, a pytest test on `repld.testing`'s `repld_standin` fixture, in a project that declares pytest (a `pytest.ini`, a `[tool.pytest]` table, or a `pytest` requirement in `pyproject.toml`). It never writes over an existing file and says when it wrote none.
