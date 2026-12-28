@@ -13,6 +13,7 @@ import importlib.metadata
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -345,6 +346,65 @@ def _started_kernel_imports_project(tmp: Path) -> None:
         )
 
 
+def _shadowed_venv_path(tmp: Path) -> None:
+    """A `./.venv` project holding a raising `pydoc.py`, `traceback.py` and `shutil.py` boots under the bound
+    `uv run` re-exec, with the same `sys.path` it has without them."""
+    proj = tmp / "shadowproj"
+    proj.mkdir()
+    if _make_venv(proj, python="3.14") is None:
+        print(
+            "  ⚠ uv can't build a 3.14 project venv, skipping the shadowed boot check"
+        )
+        return
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in (bind.SENTINEL, "VIRTUAL_ENV", "REPLD_SOCKET", "UV_RUN_RECURSION_DEPTH")
+    }
+    repld = [str(Path(sys.executable).parent / "repld"), "--project", str(proj)]
+
+    def boot_path(how: str) -> list[str]:
+        """`sys.path` of a `repld start` kernel in `proj`, its uv overlay and archive names masked."""
+        try:
+            started = subprocess.run(
+                [*repld, "start"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+            assert_eq(started.returncode, 0, f"{how}: repld start ({started.stderr!r})")
+            ran = subprocess.run(
+                [*repld, "exec", "import json, sys; print(json.dumps(sys.path))"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            assert_true(ran.stdout.strip(), f"{how}: the cell printed ({ran.stderr!r})")
+        finally:
+            subprocess.run(
+                [*repld, "stop"], env=env, capture_output=True, timeout=60, check=False
+            )
+        masked = (
+            re.sub(r"(builds|archive)-v0/[^/]+", r"\1-v0/*", p)
+            for p in json.loads(ran.stdout.strip().splitlines()[-1])
+        )
+        return list(masked)
+
+    plain = boot_path("no shadow files")
+    for name in ("pydoc", "traceback", "shutil"):
+        (proj / f"{name}.py").write_text(f"raise SystemExit('SHADOWED {name}')\n")
+    assert_eq(boot_path("shadow files"), plain, "sys.path with shadow files")
+    print(
+        "  ✓ a ./.venv project with pydoc/traceback/shutil.py boots under the bound "
+        "re-exec, sys.path unchanged"
+    )
+
+
 def phase_16_venv_binding(_kernel: Kernel) -> None:
     tmp = Path(tempfile.mkdtemp(prefix="repld-venv-"))
     orig_cwd = os.getcwd()
@@ -612,6 +672,7 @@ def phase_16_venv_binding(_kernel: Kernel) -> None:
         _stop_restart_race(tmp)
         _spawned_kernel_owns_overlay(tmp)
         _started_kernel_imports_project(tmp)
+        _shadowed_venv_path(tmp)
     finally:
         os.chdir(orig_cwd)
         if orig_virtual_env is None:

@@ -1591,7 +1591,8 @@ def _install_import_paths() -> None:
     Runs after every import repld makes for itself at boot (`_inject_builtins`
     loads pydoc, peer, runtime and browser; dashboard and the gist modules load
     here), and kernels start under `python -P` (`bind.repld_argv`), so a
-    project `pydoc.py` shadows the stdlib for user code only.
+    project `pydoc.py` cannot stand in for the stdlib's; user code gets
+    whatever boot already imported.
     """
     from . import dashboard, gist_deps, gists  # noqa: F401
 

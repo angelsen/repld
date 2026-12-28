@@ -591,6 +591,8 @@ def phase_5_init(_kernel: Kernel) -> None:
 
         _init_guide_example(tmp)
         _stdlib_named_files(tmp)
+        _stdlib_copy_wins(tmp)
+        _peer_start_shadowed(tmp)
 
         # 6. The flag is gone, not silently ignored.
         rc = _repld(tmp, "--init", "repld_init.py")
@@ -796,6 +798,71 @@ def _stdlib_named_files(tmp: Path) -> None:
     finally:
         for name in (*shadows, "calendar", "mymod"):
             (tmp / f"{name}.py").unlink()
+
+
+def _stdlib_copy_wins(tmp: Path) -> None:
+    """A project `pydoc.py` that imports cleanly boots the kernel, and a cell's `import pydoc` gets the stdlib's copy."""
+    (tmp / "pydoc.py").write_text("WHOSE = 'project'\n")
+    try:
+        k = Kernel(tmp)
+        try:
+            ran = _repld(tmp, "exec", "import pydoc; print(hasattr(pydoc, 'WHOSE'))")
+            assert_eq(
+                ran.stdout.strip(), "False", f"stdlib pydoc wins ({ran.stderr!r})"
+            )
+        finally:
+            k.stop()
+        print(
+            "  ✓ a harmless project pydoc.py boots; a cell's import pydoc is the stdlib's"
+        )
+    finally:
+        (tmp / "pydoc.py").unlink()
+
+
+def _peer_start_shadowed(tmp: Path) -> None:
+    """`peers.get(B, start=True)` from a kernel in A starts B's kernel when both hold a raising `pydoc.py`,
+    `traceback.py` and `shutil.py`, and B's `mymod` imports the stdlib's `pydoc`."""
+    import pydoc
+
+    a, b = tmp / "peerA", tmp / "peerB"
+    for d in (a, b):
+        d.mkdir()
+        for name in ("pydoc", "traceback", "shutil"):
+            (d / f"{name}.py").write_text(f"raise SystemExit('SHADOWED {name}')\n")
+    (b / "mymod.py").write_text(
+        "def who():\n    import pydoc\n    return [__file__, pydoc.__file__]\n"
+    )
+    cell = (
+        "import json\n"
+        f"print(json.dumps(await peers.get({str(b)!r}, start=True).call('mymod.who')))"
+    )
+    try:
+        k = Kernel(a)
+        try:
+            ran = _repld(a, "exec", cell)
+            lines = ran.stdout.strip().splitlines()
+            assert_true(lines, f"the peer call printed ({ran.stdout!r} {ran.stderr!r})")
+            mod, doc = json.loads(lines[-1])
+            assert_eq(
+                os.path.realpath(mod),
+                os.path.realpath(b / "mymod.py"),
+                "B's own mymod ran",
+            )
+            assert_eq(
+                os.path.realpath(doc),
+                os.path.realpath(pydoc.__file__),
+                "B's mymod got the stdlib pydoc",
+            )
+        finally:
+            _repld(b, "stop")
+            k.stop()
+        print(
+            "  ✓ peers start=True brings up a kernel in a project shadowing "
+            "pydoc/traceback/shutil, from a caller shadowing them too"
+        )
+    finally:
+        shutil.rmtree(a, ignore_errors=True)
+        shutil.rmtree(b, ignore_errors=True)
 
 
 def _init_tool_cached(tmp: Path) -> None:
