@@ -1089,6 +1089,9 @@ class Observation:
     filechoosers: list[dict] = field(default_factory=list)
     # Captcha widgets in the page after the mutation (see `captcha.detect`).
     captchas: list[captcha_mod.Captcha] = field(default_factory=list)
+    # One `TabCrashedError` text per crashed iframe child, which a diffed
+    # receipt prints in place of the tree lines that carry them.
+    crashed_frames: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -1202,7 +1205,7 @@ def _truncate_path(url: str) -> str:
     return path[:_PATH_TRUNCATE]
 
 
-# Console text cut; errors are compared after it, so what reads alike collapses.
+# A receipt prints a console text's first line cut here; repeats are counted on the whole text.
 _CONSOLE_TEXT_MAX = 120
 _CONSOLE_SHOWN_LEVELS = ("error", "assert")
 
@@ -1411,7 +1414,8 @@ def _format_console_lines(console: list[ConsoleEntry]) -> list[str]:
     lines = [f"console ({len(console)} messages):"]
     for (target, level, text), n in shown.items():
         repeat = f" (x{n})" if n > 1 else ""
-        lines.append(f"  {target}  {level}: {text[:_CONSOLE_TEXT_MAX]}{repeat}")
+        first = text.split("\n", 1)[0][:_CONSOLE_TEXT_MAX]
+        lines.append(f"  {target}  {level}: {first}{repeat}")
     if others:
         levels = ", ".join(f"{n} {level}" for level, n in others.most_common())
         pointers = "; ".join(
@@ -1480,6 +1484,7 @@ def format_observation(obs: Observation) -> str:
         parts.append(
             f"tree ({tree_count} nodes): browser_tree for the tree and its refs"
         )
+        parts.extend(f"  ({crash})" for crash in obs.crashed_frames)
     else:
         parts.append(f"tree ({tree_count} nodes):")
         parts.extend("  " + line for line in obs.tree)
@@ -1587,6 +1592,11 @@ async def post_observe(
         dialogs=dialogs,
         filechoosers=filechoosers,
         captchas=captchas,
+        crashed_frames=[
+            str(f._session._crashed_error())
+            for f in fresh_iframes
+            if f._session.crashed
+        ],
     )
 
     text = format_observation(obs)

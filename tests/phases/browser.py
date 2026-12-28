@@ -3101,8 +3101,12 @@ def phase_6_oopif_crash(kernel: Kernel) -> None:
         resp = b.tool("browser_click", {"target": parent, "selector": "h1"}, timeout=20)
         text = content_text(resp)
         assert_true(
-            not _tool_error_text(resp) and "changes:" in text,
-            f"an observed mutation on the parent survives the crashed frame ({str(resp)[:300]!r})",
+            not _tool_error_text(resp)
+            and re.search(r"^tree \(\d+ nodes\): browser_tree", text, re.MULTILINE)
+            is not None
+            and re.search(r"^  \(tab \S+ has crashed; ", text, re.MULTILINE)
+            is not None,
+            f"an observed mutation on the parent survives, its diffed receipt naming the crashed frame ({text!r})",
         )
         print(
             "  ✓ oopif crash: parent js/screenshot/tree/click survive a crashed frame"
@@ -5850,14 +5854,16 @@ def phase_6_receipt_console(kernel: Kernel) -> None:
         text = content_text(
             h.tool("browser_click", {"target": tid, "selector": "#errs"})
         )
-        console = text[text.index("console (") :].split("\n\n")[0]
-        assert_true(
-            console.startswith("console (3 messages):")
-            and f"  {tid}  error: TypeError: x" in console
-            and f"  {tid}  error: RangeError: y" in console
-            and f"  {tid}  error: Object" in console
-            and "(x2)" not in console,
-            f"two Error objects print as two lines naming each ({console!r})",
+        console = text[text.index("console (") :].split("\n\n")[0].splitlines()
+        assert_eq(
+            console,
+            [
+                "console (3 messages):",
+                f"  {tid}  error: TypeError: x",
+                f"  {tid}  error: RangeError: y",
+                f"  {tid}  error: Object",
+            ],
+            "Error objects print one line each, their first line, no stack",
         )
         full = content_text(h.tool("browser_console", {"target": tid}))
         assert_true(
