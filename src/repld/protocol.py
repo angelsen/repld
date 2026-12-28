@@ -15,6 +15,7 @@ import socket
 import sys
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import ClassVar
 
 import __main__
@@ -1094,7 +1095,7 @@ class Dispatcher(BrowserDispatchMixin):
         except AttributeError as exc:
             return _error(rid, -32602, str(exc))
         if handler is None:
-            return _error(rid, -32602, f"unknown tool: {name}")
+            return _error(rid, -32602, self._unknown_tool(name))
         if tool_listing_state() != _gist_tools_state:
             refresh_gist_tools_on_loop(self.ctx.loop)
         schema = next((t for t in _gist_tools if t["name"] == name), None)
@@ -1153,6 +1154,17 @@ class Dispatcher(BrowserDispatchMixin):
     # ------------------------------------------------------------------
     # Resource dispatch
     # ------------------------------------------------------------------
+
+    def _unknown_tool(self, name: str) -> str:
+        """The refusal for a tool no gist serves, naming the gists the current scan failed to import."""
+        if tool_listing_state() != _gist_tools_state:
+            refresh_gist_tools_on_loop(self.ctx.loop)
+        if not _gist_import_failures:
+            return f"unknown tool: {name}"
+        return (
+            f"unknown tool: {name}. Gists that failed to import: "
+            f"{', '.join(_gist_import_failures)} (`import NAME` in exec shows the traceback)"
+        )
 
     def _read_resource(self, rid, params: dict) -> dict:
         """Resolve a `repld://` URI and return its text content."""
@@ -1499,6 +1511,7 @@ def _bridge_tool_names() -> frozenset[str]:
 _gist_tools: list[dict] = []
 _gist_tool_owners: dict[str, str] = {}
 _gist_tools_state: tuple | None = None
+_gist_import_failures: tuple[str, ...] = ()
 
 
 def refresh_gist_tools() -> None:
@@ -1508,16 +1521,18 @@ def refresh_gist_tools() -> None:
     module-level `create_task`/`defer`/`every` needs a running loop. A no-op
     while `tool_listing_state` still matches the last scan.
     """
-    global _gist_tools, _gist_tool_owners, _gist_tools_state
+    global _gist_tools, _gist_tool_owners, _gist_tools_state, _gist_import_failures
     from . import gists
 
     # Taken before the scan, so an edit landing mid-scan reads as stale next time.
     state = tool_listing_state()
     if state == _gist_tools_state:
         return
-    owned = gists.scan_owned_tools()
+    failed: list[tuple[str, Path, str]] = []
+    owned = gists.scan_owned_tools(failed)
     _gist_tools = [schema for _, schema in owned]
     _gist_tool_owners = {schema["name"]: gist for gist, schema in owned}
+    _gist_import_failures = tuple(name for name, _, _ in failed)
     _gist_tools_state = state
 
 

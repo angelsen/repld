@@ -37,7 +37,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- A tool gist whose import raises at boot or on a tools/list is named in the server instructions, with its file, the exception and the file and line it was raised at, and its tools are left out. A project file that shadows a stdlib module a gist needs (a `calendar.py` reached through `httpx`) dropped the gist's tools without a word, and one that raised `SystemExit` ended the kernel's boot with no message.
+- A tool gist whose import raises at boot or on a tools/list is named in the server instructions, with the exception, the file and line it was raised at and then its own file, and its tools are left out; a call to a tool no gist serves names the gists that failed to import. A project file that shadows a stdlib module a gist needs (a `calendar.py` reached through `httpx`) dropped the gist's tools without a word, and one that raised `SystemExit` ended the kernel's boot with no message.
 - The exec guide's `repld_init.py` example started its server with `asyncio.create_task`, which raises "no running event loop" in a bootstrap with no top-level `await`; it uses `defer(app.start(), "server")`.
 - A `repld_init.py` that raises now pushes `init_error` with its traceback. It pushed `init_loaded`, the traceback only in `repld log`.
 - A gist's `api.md` shows each parameter's default (`spring_factor: float = 1.5`), one longer than 40 characters as `<long>`; it showed a bare `=` (`spring_factor: float=`), so a model reading a gist's API could not tell what a default was. The constructor lines in the server instructions keep the bare `=`, so as many gists fit there as before.

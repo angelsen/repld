@@ -853,8 +853,10 @@ def _shadowed_gist_named(tmp: Path) -> None:
                 cached = json.loads(cache.read_text())
                 said = cached["instructions"]
                 assert_true(
-                    "calshadow (" in said and reason in said and str(shadow) in said,
-                    f"the instructions name calshadow, {reason!r} and {shadow} ({said[:600]!r})",
+                    f"calshadow ({reason}" in said
+                    and f"; {tmp / 'gists' / 'calshadow.py'})" in said
+                    and str(shadow) in said,
+                    f"the instructions name calshadow, {reason!r} first, then its file, and {shadow} ({said[:600]!r})",
                 )
                 assert_true(
                     "calshadow" not in {t["name"] for t in cached["tools"]},

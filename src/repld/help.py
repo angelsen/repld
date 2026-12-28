@@ -1792,7 +1792,7 @@ def build_instruction_parts() -> dict:
         "head": head,
         "tail": [_PEERS_MODEL, _deps_hint(), _PLAYBOOK, _reference()],
         "tools": [[t["name"], gist] for gist, t in owned],
-        "failed": [[name, f"{name} ({p}: {reason})"] for name, p, reason in failed],
+        "failed": [[name, f"{name} ({reason}; {p})"] for name, p, reason in failed],
         "gists": [
             [name, f"  {gists.import_hint(name, defaults=False)}  {doc[:70]}"]
             for name, doc in gists.scan()

@@ -444,7 +444,11 @@ def _image_result(b: Bridge, gists_dir: Path) -> None:
 
 def _bad_tool_calls(b: Bridge) -> None:
     resp = _call(b, "totally_nonexistent_tool", {})
-    assert_true("error" in resp, f"unknown tool → MCP error (got {resp!r})")
+    assert_eq(
+        resp.get("error"),
+        {"code": -32602, "message": "unknown tool: totally_nonexistent_tool"},
+        "unknown tool → MCP error, no gist named with none failing",
+    )
     print("  ✓ unknown tool → MCP error")
 
     # Missing tool name → fast error (no gist scan).
@@ -459,7 +463,7 @@ def _bad_tool_calls(b: Bridge) -> None:
 
 def _gist_exits_on_call(b: Bridge, gists_dir: Path) -> None:
     """A tool gist edited to raise `SystemExit` at import, called again at once, is an unknown tool
-    and the kernel's loop runs on."""
+    whose refusal names the gist, and the kernel's loop runs on."""
     source = (
         '"""Smoketest gist: exits once edited."""\n\n\n'
         "def _tool_smoke_rtool() -> str:\n"
@@ -474,8 +478,12 @@ def _gist_exits_on_call(b: Bridge, gists_dir: Path) -> None:
         resp = _call(b, "smoke_rtool", {})
         assert_eq(
             resp.get("error"),
-            {"code": -32602, "message": "unknown tool: smoke_rtool"},
-            "a gist that exits at import serves no tool",
+            {
+                "code": -32602,
+                "message": "unknown tool: smoke_rtool. Gists that failed to import: "
+                "smoke_rg (`import NAME` in exec shows the traceback)",
+            },
+            "a gist that exits at import serves no tool, and the refusal names it",
         )
         assert_eq(
             content_text(b.exec("print('alive')")).strip(), "alive", "kernel alive"

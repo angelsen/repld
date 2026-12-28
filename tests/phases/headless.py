@@ -472,7 +472,7 @@ def _user_gists_flag() -> None:
 def _failed_gists_by_scope() -> None:
     """A gist whose import fails is named in the failed line only for a session it is not hidden from:
     `--user-gists none` names the project's alone, `--user-gists usr_finn` adds that user gist and
-    not `usr_partners`; a same-version `kernel.cache` with no `failed` part still answers discovery."""
+    not `usr_partners`; a call to a failed gist's tool names all three; a same-version `kernel.cache` with no `failed` part still answers discovery."""
     tmp = Path(tempfile.mkdtemp(prefix="repld-fs-"))
     home = tmp / "home"
     ug = home / ".repld" / "gists"
@@ -524,6 +524,15 @@ def _failed_gists_by_scope() -> None:
             and "usr_finn (" in line
             and "usr_partners" not in line,
             f"--user-gists usr_finn adds usr_finn, not usr_partners ({line!r})",
+        )
+        resp = first.call(
+            "tools/call", {"name": "usr_finn_ping", "arguments": {}}, timeout=10
+        )
+        assert_eq(
+            resp.get("error", {}).get("message"),
+            "unknown tool: usr_finn_ping. Gists that failed to import: "
+            "loc_fail, usr_finn, usr_partners (`import NAME` in exec shows the traceback)",
+            "the refusal names every gist that failed, the kernel knowing no session's --user-gists",
         )
         first.close()
         stop_kernel_at(tmp)
