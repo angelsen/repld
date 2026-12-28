@@ -42,6 +42,8 @@ def phase_12_gist_links(kernel: Kernel) -> None:
     _lint_served_summary()
     _lint_served_skill()
     _lint_unserved_skill_shapes()
+    _lint_shadowed_skill_dir()
+    _lint_unserved_description()
     _first_sight_dep_scan()
     _lint_scope()
     _registry_summary_already_here_check()
@@ -1032,6 +1034,7 @@ def _lint_unserved_skill_shapes() -> None:
                 **{name: src / f"{name}.py" for name in invalid},
             }.items()
         }
+        bare_found = gist_lint.lint_paths([pkg / "__init__.py"])
         b = Bridge(src.parent)
         try:
             listed = b.call("skills/list", {}, timeout=30)["result"]["skills"]
@@ -1051,10 +1054,10 @@ def _lint_unserved_skill_shapes() -> None:
         served.get("skill://exec/SKILL.md") != "Mine. Use when x.",
         "a code-free exec dir does not replace the built-in skill",
     )
-    assert_eq(
-        sorted(rule for rule, _ in found["bare_pkg"]),
-        ["docstring", "skill-description"],
-        f"the bare package: docstring and skill-description ({found['bare_pkg']})",
+    assert_true(
+        [(f.rule, f.path.name) for f in bare_found]
+        == [("skill-description", "SKILL.md")],
+        f"the bare package: one skill-description, on its SKILL.md ({bare_found})",
     )
     assert_true(
         all("never served" in m or "serves no skill" in m for _, m in found["bare_pkg"])
@@ -1085,6 +1088,131 @@ def _lint_unserved_skill_shapes() -> None:
         "  ✓ gist lint: a bare package with a SKILL.md, BadName.py, a__b.py, trail_.py, "
         "a 70-character name and a code-free exec dir, none served, each named; "
         "a user-scope peers dir named as repld's own"
+    )
+
+
+def _lint_shadowed_skill_dir() -> None:
+    """A code-free skill dir whose name something else takes first, in its own dir or from another scope: one `skill-name` on its `SKILL.md` naming the taker, a cold bridge agreeing on who serves the name."""
+    with _scratch_gists("repld-link-shadowed-") as src:
+        home = src.parent / "home"
+        user = home / ".repld" / "gists"
+        user.mkdir(parents=True)
+        for d, name in (
+            (src, "my-tool"),
+            (src, "dup_dir"),
+            (src, "dup-dir"),
+            (src, "held"),
+            (user, "cross-tool"),
+            (user, "both"),
+            (src, "both"),
+        ):
+            (d / name).mkdir()
+            (d / name / "SKILL.md").write_text(
+                f"---\ndescription: Dir {d.name} {name}. Use when x.\n---\nBody.\n"
+            )
+        (src / "my_tool.py").write_text('"""Gist my_tool."""\n')
+        (src / "cross_tool.py").write_text('"""Gist cross_tool."""\n')
+        (src / "held.py").write_text("X = 1\n")
+        takers: dict[Path, Path | None] = {
+            src / "my-tool": src / "my_tool.py",
+            src / "dup_dir": src / "dup-dir" / "SKILL.md",
+            src / "dup-dir": None,
+            src / "held": src / "held.py",
+            user / "cross-tool": src / "cross_tool.py",
+            user / "both": src / "both" / "SKILL.md",
+            src / "both": None,
+        }
+        with (
+            unittest.mock.patch("repld.paths.global_gists_dir", return_value=user),
+            unittest.mock.patch("repld.paths.local_gists_dir", return_value=src),
+        ):
+            found = {d: gist_lint.lint_paths([d / "SKILL.md"]) for d in takers}
+            held_gist = [f.rule for f in gist_lint.lint_paths([src / "held.py"])]
+        cache = subprocess.run(
+            ["uv", "cache", "dir"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        b = Bridge(src.parent, env={"HOME": str(home), "UV_CACHE_DIR": cache})
+        try:
+            listed = b.call("skills/list", {}, timeout=30)["result"]["skills"]
+        finally:
+            b.close()
+    for d, taker in takers.items():
+        got = [(f.rule, f.path, f.message) for f in found[d]]
+        if taker is None:
+            assert_eq(got, [], f"{d}: serves its own name")
+            continue
+        assert_true(
+            len(got) == 1
+            and got[0][:2] == ("skill-name", d / "SKILL.md")
+            and f"{taker} takes" in got[0][2]
+            and "never served" in got[0][2],
+            f"{d}: one skill-name naming {taker} ({got})",
+        )
+    assert_eq(held_gist, ["docstring"], "held.py: docstring, why it serves nothing")
+    served = {s["uri"]: s["frontmatter"].get("description") for s in listed}
+    assert_eq(
+        {
+            n: served.get(f"skill://{n}/SKILL.md")
+            for n in ("my-tool", "dup-dir", "held", "cross-tool", "both")
+        },
+        {
+            "my-tool": "Gist my_tool.",
+            "dup-dir": "Dir gists dup-dir. Use when x.",
+            "held": None,
+            "cross-tool": "Gist cross_tool.",
+            "both": "Dir gists both. Use when x.",
+        },
+        "the bridge serves each name from the taker lint names",
+    )
+    print(
+        "  ✓ gist lint: a code-free skill dir shadowed by my_tool.py, by a sibling "
+        "dup-dir, by a held.py serving nothing, and from user scope by a project gist "
+        "or dir: one skill-name naming the taker, the bridge agreeing"
+    )
+
+
+def _lint_unserved_description() -> None:
+    """A gist that serves no skill is reported for why, never for the quality of a description nobody is shown, the why suppressed or not."""
+    sources = {
+        "emptydesc": '__repld_skill__ = {"description": ""}\n',
+        "quietdesc": (
+            '# gistlint: ignore=docstring\n__repld_skill__ = {"description": ""}\n'
+        ),
+        "bad__desc": '"""Bad."""\n__repld_skill__ = {"description": "No when."}\n',
+        "nowhen": '"""Doc."""\n__repld_skill__ = {"description": "No when."}\n',
+    }
+    with _scratch_gists("repld-link-unserved-desc-") as src:
+        for name, text in sources.items():
+            (src / f"{name}.py").write_text(text)
+        found = {
+            name: sorted(f.rule for f in gist_lint.lint_paths([src / f"{name}.py"]))
+            for name in sources
+        }
+        b = Bridge(src.parent)
+        try:
+            listed = b.call("skills/list", {}, timeout=30)["result"]["skills"]
+        finally:
+            b.close()
+    assert_eq(
+        found,
+        {
+            "emptydesc": ["docstring"],
+            "quietdesc": [],
+            "bad__desc": ["skill-name"],
+            "nowhen": ["skill-description"],
+        },
+        "an unserved gist: only why; a served one still held to Use when",
+    )
+    uris = {s["uri"] for s in listed}
+    assert_true(
+        "skill://nowhen/SKILL.md" in uris
+        and not {"skill://emptydesc/SKILL.md", "skill://quietdesc/SKILL.md"} & uris
+        and not any("bad" in u for u in uris),
+        f"served: nowhen only ({sorted(uris)})",
+    )
+    print(
+        "  ✓ gist lint: emptydesc.py and an invalid name report only why they serve "
+        "nothing, a suppressed why brings no description finding back"
     )
 
 

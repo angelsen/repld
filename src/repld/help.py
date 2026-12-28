@@ -2432,8 +2432,9 @@ Linting:
   or one beside a SKILL.md), docstring (no module docstring summary, so no
   skill and no api.md), skill-name (a gist named exec, browser, peers or
   gists: repld's own skills take the name, so it serves none).
-  A handwritten SKILL.md: skill-name (a name: other than the directory's, or
-  a directory name that is never served), skill-description (none, or no
+  A handwritten SKILL.md: skill-name (a name: other than the directory's, a
+  directory name that is never served, or the gist or directory that takes
+  that name first, named), skill-description (none, or no
   "Use when ..."), skill-tools (the tools restated one per line, or a tool
   the gist lacks named).
   Suppress one: # gistlint: ignore=<rule> on the flagged line (not in SKILL.md).

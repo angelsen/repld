@@ -35,12 +35,16 @@ Checks:
              held to `skill-description` on its docstring summary, which is
              then what the model is shown.
   docstring  A public gist `skills.build_skills` serves no skill for, having
-             no description (`__repld_skill__`, a package's `SKILL.md`) and no
-             module docstring summary, so its API (`skill://<name>/api.md`) is
-             served nowhere.
+             no description (`__repld_skill__`) and no module docstring
+             summary, so its API (`skill://<name>/api.md`) is served nowhere.
+             A package with a `SKILL.md` is reported there instead, by
+             `skill-description`.
   skill-name A public gist whose name breaks the skill naming rule, or is one
              of repld's own skills (`help.BUILTIN_SKILLS`, which take the name
              first), so the gist serves no skill and no API.
+A gist that serves no skill gets only the finding that says why: its
+`skill-description` findings judge a description nobody is shown, and are
+held back even when that finding is suppressed.
 
 A package gist is linted file by file; its `__init__.py`'s `__repld_deps__`
 covers every submodule.
@@ -51,8 +55,12 @@ skill is too thin:
   skill-name         A frontmatter `name` other than the directory's (the
                      served name is always the directory's), or a directory
                      whose name (invalid, or one of repld's own skills for a
-                     skill with no code), or a same-named module beside it,
-                     keeps the skill from being served at all.
+                     skill with no code) keeps the skill from being served at
+                     all. For a skill with no code, also whatever
+                     `skills.build_skills` serves its name from first (a gist
+                     or directory spelt with `_` or `-`, in its own dir or a
+                     project's over `~/.repld/gists`), named. A directory
+                     never served gets no other description or name finding.
   skill-description  No `description`, one that never says when to use the
                      skill ("Use when ...", here or in `when_to_use`), or one
                      past the served limit.
@@ -154,9 +162,18 @@ def lint_file(path: Path) -> list[Finding]:
     findings.extend(_check_deps(path, tree, ignores))
     findings.extend(_check_legacy_tools(path, tree, ignores))
     findings.extend(_check_tool_names(path, tree, ignores))
-    findings.extend(_check_skill_fields(path, tree, ignores))
-    findings.extend(_check_served_summary(path, tree, ignores))
-    findings.extend(_check_served_skill(path, tree, ignores))
+    # A gist that serves no skill is reported for why, and a description nobody
+    # is shown is not judged, even when that why is suppressed.
+    unserved = _check_served_skill(path, tree)
+    findings.extend(
+        f
+        for f in _check_skill_fields(path, tree, ignores)
+        if unserved is None or f.rule != "skill-description"
+    )
+    if unserved is None:
+        findings.extend(_check_served_summary(path, tree, ignores))
+    elif not _is_ignored(unserved.line, unserved.rule, ignores):
+        findings.append(unserved)
     return findings
 
 
@@ -167,8 +184,12 @@ def lint_skill(skill_md: Path, entry: Path | None) -> list[Finding]:
     except (OSError, UnicodeDecodeError) as e:
         return [Finding(skill_md, 1, "syntax", f"cannot read: {e}")]
     fields, body = skills.parse_frontmatter(text)
-    findings = _check_skill_name(skill_md, text, fields, entry)
-    findings.extend(_check_skill_description(skill_md, text, fields, entry))
+    unserved = _check_skill_served(skill_md, entry)
+    if unserved is not None:
+        findings = [unserved]
+    else:
+        findings = _check_skill_name_field(skill_md, text, fields)
+        findings.extend(_check_skill_description(skill_md, text, fields, entry))
     body_start = text[: len(text) - len(body)].count("\n") + 1
     if entry is not None:
         gist = skill_md.parent.name
@@ -605,19 +626,15 @@ def _check_served_summary(
     return [Finding(path, line, "skill-description", msg)]
 
 
-def _check_served_skill(
-    path: Path, tree: ast.Module, ignores: dict[int, set[str]]
-) -> list[Finding]:
-    """A finding when a public gist serves no skill, and so no `api.md`: its name is invalid or one of repld's own skills (`skill-name`), or nothing describes it (`docstring`)."""
+def _check_served_skill(path: Path, tree: ast.Module) -> Finding | None:
+    """Why a public gist serves no skill, and so no `api.md`, unsuppressed: its name is invalid or one of repld's own skills (`skill-name`), or nothing describes it (`docstring`); None when it serves one."""
     gists_dir = gists.gists_dir_of(path)
     name = gists.gist_name(path)
     if gists.gist_in_dir(gists_dir, name) != path or name.startswith("_"):
-        return []
+        return None
     line = tree.body[0].lineno if tree.body else 1
     served = skills.skill_name(name)
     if served is None or served in {b.name for b in _help.BUILTIN_SKILLS}:
-        if _is_ignored(line, "skill-name", ignores):
-            return []
         why, fix = (
             ("is not a valid skill name", "to lowercase letters, digits and single _")
             if served is None
@@ -627,25 +644,24 @@ def _check_served_skill(
             f"'{served or name}' {why}, so this gist serves no skill and its API is "
             f"served nowhere: rename the gist {fix}"
         ).rstrip()
-        return [Finding(path, line, "skill-name", msg)]
+        return Finding(path, line, "skill-name", msg)
     root = path.parent if path.name == "__init__.py" else None
+    # A package's `SKILL.md` is served first, so its missing description is
+    # reported there, by `_check_skill_description`, and not twice.
+    if root is not None and (root / skills.SKILL_FILE).is_file():
+        return None
     try:
         skill = skills._build_skill(name, path, root, menu_only=True)
     except OSError, UnicodeDecodeError:
-        return []
-    if skill is not None or _is_ignored(line, "docstring", ignores):
-        return []
-    described = (
-        "no module docstring summary and no SKILL.md description"
-        if root is not None and (root / skills.SKILL_FILE).is_file()
-        else "no module docstring summary"
-    )
+        return None
+    if skill is not None:
+        return None
     msg = (
-        f"{described}, so this gist serves no skill and its API is "
+        "no module docstring summary, so this gist serves no skill and its API is "
         f"served nowhere (no skill://{served}/api.md): open the file with a "
         "docstring whose first sentence says what the gist is"
     )
-    return [Finding(path, line, "docstring", msg)]
+    return Finding(path, line, "docstring", msg)
 
 
 def _check_body_length(body: str) -> list[tuple[str, str]]:
@@ -717,21 +733,19 @@ def _check_tool_names(
 # -- skill rules --------------------------------------------------------------
 
 
-def _check_skill_name(
-    skill_md: Path, text: str, fields: dict[str, skills.Scalar], entry: Path | None
-) -> list[Finding]:
-    """Flag a skill directory that is never served, or a frontmatter `name` the served skill does not carry."""
+def _check_skill_served(skill_md: Path, entry: Path | None) -> Finding | None:
+    """A `skill-name` finding saying why a skill directory is never served by its name, or None when nothing but its description could stop it."""
     gist = skill_md.parent.name
     served = skills.skill_name(gist)
     if gist.startswith("_"):
         msg = f"'{gist}' is private (leading _), so this skill is never served"
-        return [Finding(skill_md, 1, "skill-name", msg)]
+        return Finding(skill_md, 1, "skill-name", msg)
     if entry is None and served in {b.name for b in _help.BUILTIN_SKILLS}:
         msg = (
             f"'{served}' is one of repld's own skills, so this skill is never served: "
             "rename the directory"
         )
-        return [Finding(skill_md, 1, "skill-name", msg)]
+        return Finding(skill_md, 1, "skill-name", msg)
     if served is None:
         # A package gist's directory must stay an importable name.
         allowed = "single _" if entry is not None else "single _ or -"
@@ -739,11 +753,90 @@ def _check_skill_name(
             f"'{gist}' is not a valid skill name, so this skill is never served: "
             f"rename the directory to lowercase letters, digits and {allowed}"
         )
-        return [Finding(skill_md, 1, "skill-name", msg)]
-    module = skill_md.parent.with_suffix(".py")
-    if entry is None and module.is_file():
-        msg = f"{module.name} beside it is the gist '{gist}', so this skill is never served"
-        return [Finding(skill_md, 1, "skill-name", msg)]
+        return Finding(skill_md, 1, "skill-name", msg)
+    if entry is not None:
+        return None
+    taker = _find_name_taker(skill_md.parent, served)
+    if taker is None:
+        return None
+    msg = (
+        f"{taker} takes the skill name '{served}' first, so this skill is never "
+        "served: rename the directory"
+    )
+    return Finding(skill_md, 1, "skill-name", msg)
+
+
+def _find_name_taker(root: Path, name: str) -> Path | None:
+    """The gist entry or `SKILL.md` that `skills.build_skills` serves (or reserves) skill *name* from in place of code-free skill dir *root*, or None when *root* serves it or would serve nothing anyway."""
+    dirs, linked = _resolve_skill_scope(root.parent)
+    try:
+        own = skills._build_skill(
+            root.name, None, root, menu_only=root.parent != paths.global_gists_dir()
+        )
+    except OSError, UnicodeDecodeError:
+        return None
+    served = skills.build_skills(dirs, linked).get(name)
+    if own is None or served == own:
+        return None
+    for gist, entry, source_root, user in _list_name_sources(dirs, linked, name):
+        if source_root == root:
+            continue
+        # Nothing serves the name when its holder builds no skill: then the
+        # taker is the source that claimed the same raw name first.
+        if served is None:
+            if gist == root.name:
+                return entry or (
+                    source_root / skills.SKILL_FILE if source_root else None
+                )
+            continue
+        try:
+            built = skills._build_skill(gist, entry, source_root, menu_only=not user)
+        except OSError, UnicodeDecodeError:
+            continue
+        if built == served:
+            return entry or (source_root / skills.SKILL_FILE if source_root else None)
+    return None
+
+
+def _resolve_skill_scope(gists_dir: Path) -> tuple[list[Path], dict[str, Path]]:
+    """The gist dirs and links a bridge in the project owning *gists_dir* builds its skills from, as `bridge._load_skills` passes them."""
+    global_dir = paths.global_gists_dir()
+    local = paths.local_gists_dir() if gists_dir == global_dir else gists_dir
+    try:
+        links = gist_links.read_links(local)
+    except ValueError:
+        links = {}
+    return [local, global_dir], {n: Path(p) for n, p in links.items()}
+
+
+def _list_name_sources(
+    dirs: list[Path], linked: dict[str, Path], name: str
+) -> list[tuple[str, Path | None, Path | None, bool]]:
+    """Every gist and code-free skill dir in *dirs* and *linked* whose skill would be called *name*, as (gist, entry, root, user scope), in `skills.build_skills` order."""
+    found: list[tuple[str, Path | None, Path | None, bool]] = []
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        user = d == paths.global_gists_dir()
+        for entry in gists.dir_gists(d):
+            gist = gists.gist_name(entry)
+            root = entry.parent if entry.name == "__init__.py" else None
+            found.append((gist, entry, root, user))
+        found.extend(
+            (r.name, None, r, user) for r in skills.find_code_free_skill_dirs(d)
+        )
+    found.extend(
+        (g, e, e.parent if e.name == "__init__.py" else None, False)
+        for g, e in sorted(linked.items())
+    )
+    return [s for s in found if skills.skill_name(s[0]) == name]
+
+
+def _check_skill_name_field(
+    skill_md: Path, text: str, fields: dict[str, skills.Scalar]
+) -> list[Finding]:
+    """Flag a frontmatter `name` the served skill does not carry: it is always the directory's."""
+    served = skills.skill_name(skill_md.parent.name)
     name = fields.get("name")
     if name is None or name == served:
         return []
