@@ -13,17 +13,22 @@ run can't leave tabs behind for the next one to trip over.
 import ast
 import asyncio
 import contextlib
+import http.server
 import io
 import json
 import os
 import re
 import signal
+import threading
 import time
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 from harness import Bridge, Kernel, assert_eq, assert_true, content_text
+
+from phases.gates import _dashboard_rpc
+from repld import paths
 
 
 def _cdp() -> str:
@@ -2969,15 +2974,35 @@ def phase_6_oopif_crash(kernel: Kernel) -> None:
     import threading
 
     port_box: list[int] = []
+    kill_box: list[int] = []
 
     class _TwoSites(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             if self.path.startswith("/frame"):
-                body = b"<button id=inner>inner-button</button>"
+                body = (
+                    b"<button id=inner>inner-button</button><script>"
+                    b"addEventListener('message',()=>console.warn('child warning'))"
+                    b"</script>"
+                )
+            elif self.path.startswith("/kill"):
+                # Answered only once the frame's renderer is gone, so the
+                # parent's synchronous XHR holds its click until the crash.
+                pid = kill_box.pop()
+                os.kill(pid, signal.SIGKILL)
+                deadline = time.monotonic() + 5
+                while Path(f"/proc/{pid}").exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                time.sleep(0.5)
+                body = b"killed"
             else:
                 body = (
                     f"<h1>parent-heading</h1><iframe id=f "
                     f'src="http://localhost:{port_box[0]}/frame"></iframe>'
+                    "<button id=warn onclick=\"console.warn('parent warning');"
+                    "f.contentWindow.postMessage('x','*')\">Warn</button>"
+                    "<button id=push onclick=\"history.pushState({},'','/pushed')\">Push</button>"
+                    '<button id=kill onclick="const x=new XMLHttpRequest();'
+                    "x.open('GET','/kill',false);x.send()\">Kill</button>"
                 ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -3020,6 +3045,28 @@ def phase_6_oopif_crash(kernel: Kernel) -> None:
             f"the cross-site frame is a separate iframe target ({tabs!r})",
         )
         assert frame is not None
+
+        text = content_text(
+            a.tool("browser_click", {"target": parent, "selector": "#warn"})
+        )
+        assert_true(
+            text.splitlines()[-1].endswith(
+                f"(browser_console {parent}; browser_console {frame})"
+            ),
+            f"a receipt with warnings on parent and frame points at each ({text!r})",
+        )
+        own = {
+            t: content_text(a.tool("browser_console", {"target": t}))
+            for t in (parent, frame)
+        }
+        assert_true(
+            "parent warning" in own[parent]
+            and "child warning" not in own[parent]
+            and "child warning" in own[frame]
+            and "parent warning" not in own[frame],
+            f"browser_console on each target returns its own entries ({own!r})",
+        )
+        print("  ✓ oopif: a parent click's console count line names parent and frame")
 
         parent_pid = _renderer_pid_of(a, parent)
         frame_pid = _renderer_pid_of(a, frame)
@@ -3112,6 +3159,23 @@ def phase_6_oopif_crash(kernel: Kernel) -> None:
             "  ✓ oopif crash: parent js/screenshot/tree/click survive a crashed frame"
         )
 
+        resp = b.tool(
+            "browser_click", {"target": parent, "selector": "#push"}, timeout=20
+        )
+        text = content_text(resp)
+        assert_true(
+            "changes: (page navigated, tree replaced)" in text
+            and "parent-heading" in text
+            and re.search(
+                r"^(\s*)\S.* -> " + re.escape(frame) + r"\n\1  \(tab \S+ has crashed; ",
+                text,
+                re.MULTILINE,
+            )
+            is not None,
+            f"a pushState receipt prints the whole tree, the crash under the frame's line ({text!r})",
+        )
+        print("  ✓ oopif crash: a navigated receipt nests the crash under its iframe")
+
         nav = b.tool(
             "browser_navigate",
             {"target": frame, "url": frame_url, "force": True},
@@ -3126,6 +3190,29 @@ def phase_6_oopif_crash(kernel: Kernel) -> None:
             f"the hinted forced navigate revives the frame in place (nav {str(nav)[:200]!r}, js {str(resp)[:200]!r}, tree {tree!r})",
         )
         print("  ✓ oopif crash: browser_navigate(frame, url, force=true) revives it")
+
+        frame_pid = _renderer_pid_of(b, frame)
+        if frame_pid is None or frame_pid == parent_pid:
+            print(
+                f"  - oopif crash mid-click: revived frame's renderer not pinned down ({frame_pid}), skipping"
+            )
+            return
+        kill_box.append(frame_pid)
+        resp = b.tool(
+            "browser_click", {"target": parent, "selector": "#kill"}, timeout=30
+        )
+        text = content_text(resp)
+        lines = text.splitlines()
+        count_at = next(
+            (i for i, ln in enumerate(lines) if ln.startswith("tree (")), None
+        )
+        assert_true(
+            f"- {frame}  button 'inner-button'" in text
+            and count_at is not None
+            and re.match(r"  \(tab \S+ has crashed; ", lines[count_at + 1]) is not None,
+            f"a frame crashing mid-click reads as gone nodes and a crash line under the count ({text!r})",
+        )
+        print("  ✓ oopif crash: a frame dying mid-click shows as gone, crash named")
     finally:
         srv.shutdown()
         a.close()
@@ -5778,8 +5865,46 @@ def phase_6_observation_diff(kernel: Kernel) -> None:
             "  ✓ observation diff: appeared ×N, gone, state change, none, navigation;"
             " tree only on open and navigation"
         )
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _OnePage)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/a.html?{_MARKER}"
+            m = re.search(
+                r"target: (\S+)",
+                content_text(h.tool("browser_open", {"url": url})),
+            )
+            assert m is not None
+            text = content_text(
+                h.tool("browser_navigate", {"target": m.group(1), "url": url})
+            )
+            assert_true(
+                "changes: none (AX tree unchanged)" in text
+                and re.search(r"^tree \(\d+ nodes\): browser_tree", text, re.MULTILINE)
+                is not None
+                and "one-page" not in text,
+                f"a navigate to the URL the tab shows is diffed, its tree a count ({text!r})",
+            )
+        finally:
+            srv.shutdown()
+        print("  ✓ observation diff: a navigate to the same URL is diffed")
     finally:
         h.close()
+
+
+class _OnePage(http.server.BaseHTTPRequestHandler):
+    """Serves one static page, whose text a receipt's tree would carry."""
+
+    def do_GET(self) -> None:
+        """Answer every path with the same page."""
+        body = b"<p>one-page</p><button>Stay</button>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        """Keep the suite's output free of request lines."""
 
 
 def phase_6_receipt_console(kernel: Kernel) -> None:
@@ -5827,6 +5952,9 @@ def phase_6_receipt_console(kernel: Kernel) -> None:
             "<button id=quiet>Quiet</button>"
             "<button id=errs onclick=\"console.error(new TypeError('x'));"
             "console.error(new RangeError('y'));console.error({a:1})\">Errs</button>"
+            "<button id=nl onclick=\"console.error('\\nfoo')\">Nl</button>"
+            "<button id=odd onclick=\"console.error(Symbol('s'));console.error(42n);"
+            "console.error('msg',new Error('y'))\">Odd</button>"
         )
         text = content_text(h.tool("browser_click", {"target": tid, "selector": "#as"}))
         console = text[text.index("console (") :].split("\n\n")[0].splitlines()
@@ -5870,9 +5998,53 @@ def phase_6_receipt_console(kernel: Kernel) -> None:
             "TypeError: x" in full and "RangeError: y" in full and "Object" in full,
             f"browser_console reads the same text ({full[-600:]!r})",
         )
+        text = content_text(h.tool("browser_click", {"target": tid, "selector": "#nl"}))
+        console = text[text.index("console (") :].split("\n\n")[0].splitlines()
+        assert_eq(
+            console,
+            ["console (1 messages):", f"  {tid}  error: foo"],
+            "a text opening with a newline prints its first non-empty line",
+        )
+
+        odd = ("Symbol(s)", "42n", "msg")
+        text = content_text(
+            h.tool("browser_click", {"target": tid, "selector": "#odd"})
+        )
+        console = text[text.index("console (") :].split("\n\n")[0].splitlines()
+        assert_eq(
+            console,
+            ["console (3 messages):"] + [f"  {tid}  error: {t}" for t in odd],
+            "a symbol, a bigint and a string beside an Error print their text",
+        )
+        full = content_text(h.tool("browser_console", {"target": tid}))
+        cell = h.exec(
+            f"_t = await browser.get({tid!r})\n"
+            "print(_t._chrome_target_id)\n"
+            "print([e.text for e in _t.console()])"
+        )
+        chrome_id = cell.splitlines()[0].strip()
+        token = json.loads(paths.hint_for(paths.socket_path(kernel.cwd)).read_text())[
+            "token"
+        ]
+        status, body = _dashboard_rpc(
+            kernel, "browser.console", {"target_id": chrome_id}, token
+        )
+        dash = [r["text"] for r in json.loads(body)["result"]] if status == 200 else []
+        readers = {
+            "browser_console": full,
+            "tab.console()": cell,
+            "dashboard": "\n".join(dash),
+        }
+        missing = {k: [t for t in odd if t not in v] for k, v in readers.items()}
+        assert_eq(
+            {k: v for k, v in missing.items() if v},
+            {},
+            f"every reader has the receipt's text (dashboard {status} {body[:300]!r})",
+        )
         print(
             "  ✓ receipt console: errors and asserts collapsed by whole text with a"
-            " count, other levels one line, none said"
+            " count, other levels one line, none said, first non-empty line;"
+            " receipt, browser_console, tab.console() and dashboard agree"
         )
     finally:
         h.close()

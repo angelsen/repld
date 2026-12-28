@@ -1205,7 +1205,7 @@ def _truncate_path(url: str) -> str:
     return path[:_PATH_TRUNCATE]
 
 
-# A receipt prints a console text's first line cut here; repeats are counted on the whole text.
+# A receipt prints a console text's first non-empty line cut here; repeats are counted on the whole text.
 _CONSOLE_TEXT_MAX = 120
 _CONSOLE_SHOWN_LEVELS = ("error", "assert")
 
@@ -1414,7 +1414,8 @@ def _format_console_lines(console: list[ConsoleEntry]) -> list[str]:
     lines = [f"console ({len(console)} messages):"]
     for (target, level, text), n in shown.items():
         repeat = f" (x{n})" if n > 1 else ""
-        first = text.split("\n", 1)[0][:_CONSOLE_TEXT_MAX]
+        first = next((ln for ln in text.splitlines() if ln.strip()), "")
+        first = first[:_CONSOLE_TEXT_MAX]
         lines.append(f"  {target}  {level}: {first}{repeat}")
     if others:
         levels = ", ".join(f"{n} {level}" for level, n in others.most_common())
