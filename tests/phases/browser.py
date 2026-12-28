@@ -5750,6 +5750,45 @@ def phase_6_observation_diff(kernel: Kernel) -> None:
         h.close()
 
 
+def phase_6_receipt_console(kernel: Kernel) -> None:
+    """A receipt prints each distinct error once with its count and every other
+    level as one count line; `browser_console` still returns every entry."""
+    _check_chrome("phase 6 receipt console")
+    h = _BridgeHarness(kernel)
+    try:
+        tid = h.open_tab(
+            '<button id=go onclick="'
+            "for(let i=0;i<5;i++)console.warn('same warning');"
+            "for(let i=0;i<3;i++)console.error('same error');"
+            "console.error('lone error');"
+            "console.log('chatty');console.log('chatty')\">Go</button>"
+        )
+        text = content_text(h.tool("browser_click", {"target": tid, "selector": "#go"}))
+        console = text[text.index("console (") :].split("\n\n")[0].splitlines()
+        expected = [
+            "console (11 messages):",
+            f"  {tid}  error: same error (x3)",
+            f"  {tid}  error: lone error",
+            f"  + 7 not shown: 5 warning, 2 log (browser_console {tid})",
+        ]
+        assert_eq(console, expected, "receipt console lines")
+        full = content_text(h.tool("browser_console", {"target": tid}))
+        counts = {
+            s: full.count(s)
+            for s in ("same warning", "same error", "lone error", "chatty")
+        }
+        assert_eq(
+            counts,
+            {"same warning": 5, "same error": 3, "lone error": 1, "chatty": 2},
+            "browser_console returns every entry the receipt summarized",
+        )
+        print(
+            "  ✓ receipt console: errors collapsed with a count, other levels one line"
+        )
+    finally:
+        h.close()
+
+
 def phase_6_hover_and_drag(kernel: Kernel) -> None:
     """browser_hover parks the pointer (hover-revealed UI enters the diff and
     stays clickable, and a presentational reveal falls back to the dom: line);

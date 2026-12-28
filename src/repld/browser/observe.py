@@ -1062,6 +1062,15 @@ class NetworkEntry:
 
 
 @dataclass
+class ConsoleEntry:
+    """One console message from the observation delta, its text already cut."""
+
+    target: str
+    level: str
+    text: str
+
+
+@dataclass
 class Observation:
     """Complete post-mutation snapshot: tree, network, console, and changes."""
 
@@ -1069,7 +1078,7 @@ class Observation:
     settle_ms: int
     tree: list[str]
     network: list[NetworkEntry]
-    console: list[str]
+    console: list[ConsoleEntry]
     # None: no diff available (browser_open, or the page navigated).
     # []: diff computed, nothing changed.
     changes: list[str] | None = None
@@ -1193,6 +1202,10 @@ def _truncate_path(url: str) -> str:
     return path[:_PATH_TRUNCATE]
 
 
+# Console text cut; errors are compared after it, so what reads alike collapses.
+_CONSOLE_TEXT_MAX = 120
+
+
 def network_delta(tabs: list[Tab], pre_ids: dict[str, int]) -> list[NetworkEntry]:
     """Query each tab's DuckDB for entries with id > snapshot."""
     entries: list[NetworkEntry] = []
@@ -1233,25 +1246,22 @@ def network_delta(tabs: list[Tab], pre_ids: dict[str, int]) -> list[NetworkEntry
     return entries
 
 
-def console_delta(tabs: list[Tab], pre_ids: dict[str, int]) -> list[str]:
-    """Query each tab's console_entries for new entries since snapshot.
-
-    Returns lines tagged with target + level.
-    """
-    lines: list[str] = []
+def console_delta(tabs: list[Tab], pre_ids: dict[str, int]) -> list[ConsoleEntry]:
+    """Every console entry each tab logged since the snapshot, oldest first."""
+    entries: list[ConsoleEntry] = []
     for tab in tabs:
         min_id = pre_ids.get(tab.target_id, 0)
         rows = tab._session.query(
             "SELECT level, text FROM console_entries WHERE id > ? ORDER BY id ASC",
             [min_id],
         )
-
-        for row in rows:
-            level = row[0] or "log"
-            text = (row[1] or "")[:120]
-            lines.append(f"{tab.target_id}  {level}: {text}")
-
-    return lines
+        entries.extend(
+            ConsoleEntry(
+                tab.target_id, row[0] or "log", (row[1] or "")[:_CONSOLE_TEXT_MAX]
+            )
+            for row in rows
+        )
+    return entries
 
 
 # ---------------------------------------------------------------------------
@@ -1387,6 +1397,32 @@ def _format_network_lines(network: list[NetworkEntry]) -> list[str]:
     return lines
 
 
+def _format_console_lines(console: list[ConsoleEntry]) -> list[str]:
+    """Errors one line each, repeats counted; every other level as one count line.
+
+    The receipt summarizes: `browser_console` still returns every entry.
+    """
+    if not console:
+        return ["console (0 messages)"]
+    errors: Counter[tuple[str, str]] = Counter(
+        (e.target, e.text) for e in console if e.level == "error"
+    )
+    others = Counter(e.level for e in console if e.level != "error")
+    lines = [f"console ({len(console)} messages):"]
+    for (target, text), n in errors.items():
+        repeat = f" (x{n})" if n > 1 else ""
+        lines.append(f"  {target}  error: {text}{repeat}")
+    if others:
+        levels = ", ".join(f"{n} {level}" for level, n in others.most_common())
+        targets = " ".join(
+            dict.fromkeys(e.target for e in console if e.level != "error")
+        )
+        lines.append(
+            f"  + {others.total()} not shown: {levels} (browser_console {targets})"
+        )
+    return lines
+
+
 def format_observation(obs: Observation) -> str:
     """Render observation as plain text."""
     parts: list[str] = []
@@ -1449,14 +1485,8 @@ def format_observation(obs: Observation) -> str:
     parts.append("")
     parts.extend(_format_network_lines(obs.network))
 
-    # Console
     parts.append("")
-    if obs.console:
-        parts.append(f"console ({len(obs.console)} messages):")
-        for msg in obs.console:
-            parts.append(f"  {msg}")
-    else:
-        parts.append("console (0 messages)")
+    parts.extend(_format_console_lines(obs.console))
 
     return "\n".join(parts)
 
@@ -1532,7 +1562,7 @@ async def post_observe(
     # after every observed mutation. `CDPSession.query` takes a fresh cursor
     # precisely so it can be called from another thread while the loop keeps
     # writing through the main connection.
-    net_entries, console_lines = await asyncio.gather(
+    net_entries, console_entries = await asyncio.gather(
         asyncio.to_thread(network_delta, all_tabs_post, pre.snapshots),
         asyncio.to_thread(console_delta, all_tabs_post, pre.snapshots),
     )
@@ -1549,7 +1579,7 @@ async def post_observe(
         settle_ms=settle_ms,
         tree=tree_lines,
         network=net_entries,
-        console=console_lines,
+        console=console_entries,
         changes=changes,
         dialogs=dialogs,
         filechoosers=filechoosers,

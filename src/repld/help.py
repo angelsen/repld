@@ -1257,7 +1257,9 @@ MCP browser tools (browser_click, browser_type, browser_navigate, etc.) run
   "changes: none" means the page visibly ignored the action; a
   presentational reveal the AX tree can't see falls back to a
   "dom: +N −M elements" line from a MutationObserver) + tree +
-  network delta + console delta.  This means each MCP call returns only
+  network delta + console delta (each distinct error once, "(xN)" when it
+  repeated; warnings, logs and the other levels as one count line, read in
+  full with browser_console).  This means each MCP call returns only
   after the page is stable — the next call's auto-wait (2s) rarely fires
   because the element is already in the DOM.
 
@@ -3206,7 +3208,8 @@ remote-debugging port.
 - Selectors resolve strictly: several matches with no single visible winner
   is an error listing the candidates, never a guess. Narrow the selector.
 - Every mutation settles, then returns a receipt (what was actually hit), a
-  `changes:` diff, the network delta and the console delta. Read the receipt
+  `changes:` diff, the network delta and the console's errors (other levels
+  are one count line; `browser_console` has them all). Read the receipt
   before the next action.
 - For data, the page's own API beats the DOM: `tab.network(url="*api*")`
   finds the calls, and `tab.fetch(path)` repeats one with the tab's session.
