@@ -1001,6 +1001,8 @@ def phase_5_search_dir(_kernel: Kernel) -> None:
                 f"and serves the shadow's value without a restart (got {out!r})",
             )
             print("  ✓ a new shadow in a higher-precedence dir wins on the next import")
+
+            _check_load(tmp, extra, local)
         finally:
             k.stop()
             (tmp / "gists" / "plugin_math.py").unlink(missing_ok=True)
@@ -1074,3 +1076,51 @@ def phase_5_search_dir(_kernel: Kernel) -> None:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(extra, ignore_errors=True)
+
+
+def _check_load(tmp: Path, extra: Path, local: Path) -> None:
+    """`gists.load(path)` runs a copy the search dirs shadow under its own name, reloads it, and leaves `import NAME` alone."""
+    import time
+
+    copy = extra / "plugin_math.py"
+    load = f"from repld import gists\nm = gists.load({str(copy)!r})\n"
+    out = _exec(
+        tmp,
+        load
+        + "import plugin_math\nprint(m.add(2, 3), plugin_math.add(2, 3), m.__name__)",
+    )
+    assert_true(
+        "999 local plugin_math@" in out,
+        f"the loaded copy runs beside the search-dir gist (got {out!r})",
+    )
+    assert_true(
+        f"`import plugin_math` still gives {local}" in out,
+        f"the clash is stated (got {out!r})",
+    )
+    time.sleep(0.05)
+    copy.write_text("def add(a, b):\n    return 'edited'\n")
+    out = _exec(tmp, load + "print(m.add(2, 3))")
+    assert_true("edited" in out, f"an edit re-runs the loaded copy (got {out!r})")
+    out = _exec(
+        tmp,
+        f"import plugin_math\nprint(gists.load({str(local)!r}) is plugin_math)",
+    )
+    assert_true(
+        "True" in out, f"the search-dir path loads that gist by name (got {out!r})"
+    )
+    print(
+        "  ✓ gists.load() runs a shadowed copy as NAME@hash, says so, reloads it on edit"
+    )
+
+    pkg = extra / "wt_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("from .sub import VALUE\n")
+    (pkg / "sub.py").write_text("VALUE = 1\n")
+    code = f"from repld import gists\nprint('V=', gists.load({str(pkg)!r}).VALUE)"
+    out = _exec(tmp, code)
+    assert_true("V= 1" in out, f"a package dir loads with its submodule (got {out!r})")
+    time.sleep(0.05)
+    (pkg / "sub.py").write_text("VALUE = 2\n")
+    out = _exec(tmp, code)
+    assert_true("V= 2" in out, f"a submodule edit re-runs the package (got {out!r})")
+    print("  ✓ gists.load() of a package dir reloads it on a submodule edit")

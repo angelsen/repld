@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `gists.load(path)` (`from repld import gists`) imports a gist from a path the kernel does not search, such as a worktree's copy under edit, as the module `NAME@<hash>`: `import NAME` and whatever already imported the search-dir gist keep that copy, and each run prints which file each name gives. Calling it again re-runs it when any of its files changed, a package's submodules included. `gists.add_search_dir()` does not serve this case: it searches its dir last, for every session.
+
+- `repld gist new NAME` also writes `tests/test_NAME.py`, a pytest test on `repld.testing`'s `repld_standin` fixture, in a project that declares pytest (a `pytest.ini`, a `[tool.pytest]` table, or a `pytest` requirement in `pyproject.toml`). It never writes over an existing file and says when it wrote none.
+
 - `repld bridge --user-gists none` (or `--user-gists NAME,NAME`) in a project's MCP entry keeps the other `~/.repld/gists` gists out of what that session is told: no skill, no line in the server instructions, and no `_tool_*` MCP tools. It limits context only; the kernel still imports any of them, and a session without the flag is unaffected. A kernel already running from an earlier version ignores it until `repld restart`.
 
 - `__repld_skill__ = {...}` in a gist with no `SKILL.md` sets its skill's frontmatter from Python: `description`, `when_to_use`, `disable-model-invocation`, `user-invocable`, `argument-hint`, `arguments`, and the skill's body under `"body"`. It is how a single-file gist opts in to, or out of, being loaded by the model, and says what to do with the arguments of `/repld:NAME ...`. `repld gist lint` has a `skill-fields` rule for a key with no effect (one Claude Code ignores on an MCP skill, `name`, an unknown one), a value of the wrong type (a bool for the two switches, a string for the rest), and a `__repld_skill__` beside a `SKILL.md`; such an entry is not served.

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import hashlib
 import importlib
 import importlib.abc
 import importlib.machinery
@@ -58,6 +59,7 @@ __all__ = [
     "gists_dir_of",
     "hint_for_name",
     "install",
+    "load",
     "registry",
     "registry_summary",
     "remove_stale_registry_entries",
@@ -78,6 +80,7 @@ _managed: dict[str, Path] = {}                 # fullname to source .py path
 _mtimes: dict[str, tuple[int, int, int]] = {}  # fullname to last `_file_key`
 _importers: dict[str, set[str]] = {}           # gist to the managed gists that imported it
 _installed_dirs: list[Path] = []               # set by install()
+_loaded: dict[str, Path] = {}                  # `load`'s private module name to its entry file
 _reload_lock = threading.Lock()
 
 # Subset of _managed sourced from a 'path:' dep directory rather than a real
@@ -538,11 +541,14 @@ class _GistFinder(importlib.abc.MetaPathFinder):
         hit = self._find_in(self._dirs, parts)
         if hit is not None:
             return self._track(fullname, hit[0], hit[1])
-        # Cross-project linked gist (exact name only; local dirs win above,
-        # same precedence rule as _find_gist and _iter_gist_files).
-        linked = gist_links.linked_path(parts[0])
+        # A gist loaded by path, else a cross-project linked one (exact name
+        # only; local dirs win above, same precedence rule as _find_gist and
+        # _iter_gist_files). A loaded package's module name is not its dir's.
+        linked = _loaded.get(parts[0]) or gist_links.linked_path(parts[0])
         if linked is not None and linked.name == "__init__.py":
-            hit = self._find_in([linked.parent.parent], parts)
+            hit = self._find_in(
+                [linked.parent.parent], [linked.parent.name, *parts[1:]]
+            )
             if hit is not None:
                 return self._track(fullname, hit[0], hit[1])
         elif linked is not None and len(parts) == 1:
@@ -1187,6 +1193,34 @@ def add_search_dir(d: Path) -> None:
     s = str(d)
     if s not in sys.path:
         sys.path.append(s)
+
+
+def load(path: Path | str) -> types.ModuleType:
+    """The gist at *path* (`NAME.py`, or a package dir) as a module, re-run when any of its files changed.
+
+    For a gist outside the search dirs, such as a worktree's copy under edit.
+    It is imported as `NAME@<hash of the path>`, so `import NAME`, and every
+    module that already imported the search-dir gist, keep that one; each run
+    of such a clash prints which is which. Absolute imports inside it
+    resolve on the search dirs as usual. A path the search dirs already resolve
+    `NAME` to is imported by name.
+    """
+    p = Path(path).expanduser().resolve()
+    entry = p / "__init__.py" if p.is_dir() else p
+    if entry.suffix != ".py" or not entry.is_file():
+        raise FileNotFoundError(f"no gist at {p}: expected NAME.py or NAME/__init__.py")
+    name = entry.parent.name if entry.name == "__init__.py" else entry.stem
+    winner = _find_gist(name)
+    if winner is not None and winner.resolve() == entry:
+        return _import_gist(winner)
+    fullname = f"{name}@{hashlib.sha256(str(entry).encode()).hexdigest()[:8]}"
+    _loaded[fullname] = entry
+    _check_reload(fullname)
+    fresh = fullname not in sys.modules
+    mod = importlib.import_module(fullname)
+    if fresh and winner is not None:
+        print(f"note: {fullname} is {entry}; `import {name}` still gives {winner}")
+    return mod
 
 
 def search_dirs() -> list[Path]:

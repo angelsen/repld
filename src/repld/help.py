@@ -2223,6 +2223,15 @@ Both on sys.path at kernel startup; ./gists wins over ~/.repld/gists for a name 
 both, and the import prints a `note: ... shadows ...` line naming the copy it hid.
 A gist in another repo's gists/ is not seen until linked (`repld gist add NAME`, or
 a symlink in ~/.repld/gists/). Auto-reload: edit file, re-import → fresh module.
+
+A gist at a path the kernel does not search (a worktree's copy under edit):
+  from repld import gists
+  wt = gists.load("../wt/gists/foo.py")   # or a package dir; call again after an edit
+It is the module `foo@<hash>`: `import foo` and whatever imported foo keep the
+search-dir copy, and while both exist each run prints which file each name
+gives. Calling it again re-runs it when any of its files changed. `gists.add_search_dir(DIR)`
+(for `repld_init.py`) adds a dir for every session, searched last, so it never
+replaces a gist of the same name.
 Module-level state does not survive a reload; keep it in __main__:
   STATE = __main__.__dict__.setdefault("_<gist>_state", {})
 
@@ -2375,6 +2384,9 @@ Testing (outside a kernel):
   setting `standin.confirms`, `.asks_queue`, `.choices`, `.forms` lists. A gate with
   nothing queued declines (confirm returns False, the rest raise GateDeclined)
   unless given default=. peers, peer_caller, browser and the session helpers are not faked.
+  `repld gist new NAME` writes tests/test_NAME.py on the fixture when the project
+  declares pytest (pytest.ini, [tool.pytest], or a pytest requirement in
+  pyproject.toml), and never over an existing file.
 
 Linting:
   repld gist lint [name...]   Check gist(s) for common authoring gaps

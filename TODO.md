@@ -35,14 +35,16 @@
   pin, since fixed in `b6b2758e`). A static scan of installed `.so` files' `cpython-NNN`
   tags against the actually-running interpreter's version would catch this class of bug
   before it manifests as a confusing runtime import error for a compiled extension.
-- [ ] **`repld gist new` scaffolds no test** (Fredrik's question 2026-11-23, from voice-api's
+- [x] **`repld gist new` scaffolds no test** (Fredrik's question 2026-11-23, from voice-api's
   `phonecall` and `phoneloop` wiring gists). Shipped as `repld.testing` (the stand-in
   and `repld_standin` fixture), `NotInKernelError` for the kernel-only builtins outside a
   kernel, and the "Testing (outside a kernel)" section of `repld://help/gists`. Left: have
   `gist new` write a `tests/test_<name>.py` using it; it writes into the project's own test
   layout, so it needs a rule for a project with no pytest and for an existing file. Related:
   "Gist durable state" below, where a hook subprocess that cannot import repld must find a
-  path without a kernel.
+  path without a kernel. Done: `gist new` writes `tests/test_<name>.py` only when the project
+  declares pytest (`pytest.ini`, `[tool.pytest]`, a `pytest` requirement in `pyproject.toml`),
+  and keeps an existing file; phase 12 (`_check_new_test`).
 - [x] **Should a project's gist win over a global one of the same name?** (Fredrik's question
   2026-12-16, from vpkit.) Today the global one wins, the skill included: `paths.gist_dirs()`
   returns global, then local. When vpkit got its own `gists/extension/`, the kernel there kept
@@ -305,7 +307,7 @@ infinite scroll.
 - [ ] Browser audit follow-ups held until the lend path runs with real parties (browser-audit run 2026-11-05, fixes in 7bfa59a2): the long-run, loop-blocking and hostile-page lenses returned mostly refuted or dropped findings, so `.claude/workflows/browser-audit.js` is rerun with `args: {lenses: [...]}` after a real shared-browser session, not before. Also left unfixed on purpose: the serial `find_frame_owner`/child-tree awaits over iframe children (`observe.py` `_discover_iframe_children`, `pre_observe`, `compose_aria_tree`; 0-1 OOPIF children is typical, gathering adds ordering risk), and the parallel re-attach on reconnect (`_reconnect` re-attaches serially; gathering deadlocks on `_reconnect_lock` until the driver guard tracks a set of tasks). The `release_owned_by`/`cleanup()` watcher test gap is closed by `phase_6_teardown_clears_pending`.
 - [x] `Tab.js` whose page navigates mid-call surfaces the raw CDP error "Cannot find context with specified id" (supervise-04, prelo module case A1 via `prelo_modules.run_local`, 2026-11-05; no handling of that text in `src/`). Done: `NavigatedError`, `phase_6_navigated_error`; unreleased. A named error would let a gist tell "the page moved" from "the script threw" without parsing CDP text; `is_session_invalidated`/re-attach already covers later calls, only the in-flight evaluate is uninterpreted.
 - [x] `[controls]` pushes follow the tab's live `owner` (the opener), so a second session driving a tab another session opened gets the pushes in the opener (supervise-04: %1 drove a tab %56 opened; %56 spent ~12 turns answering "not mine"). This is `CDPSession.route_to` working as designed (owner outranks the action in flight), so the ask is a decision: for a read-style push like `controls`, prefer the action in flight over an `open()` owner, or add a sender field a hook can filter on. Done: `route_to` lets an action in flight outrank an `open()`/`watch()` owner (a `taken` owner still wins), `phase_6_owned_tab_action_routing`; unreleased.
-- [ ] No way to load a gist from a path outside the kernel's search dirs: a round that edits a gist in a worktree hand-rolls `importlib.util.spec_from_file_location` (supervise-04, prelo-live-branch round). A `gist.load(path)` or a per-call search-dir override would be one line and keep the loaded object attributable. Check against `gists.add_search_dir()` (bootstrap-wired third tier) before adding anything.
+- [x] No way to load a gist from a path outside the kernel's search dirs: a round that edits a gist in a worktree hand-rolls `importlib.util.spec_from_file_location` (supervise-04, prelo-live-branch round). A `gist.load(path)` or a per-call search-dir override would be one line and keep the loaded object attributable. Check against `gists.add_search_dir()` (bootstrap-wired third tier) before adding anything. Done: `add_search_dir()` covered a new name only (it searches last, so the trunk copy of an edited gist shadows the worktree's, and it is kernel-wide); `gists.load(path)` imports the copy as `NAME@<hash>`, states the clash, reloads on mtime, a package as one; `phase_5_search_dir`.
 
 ## Server instructions: waiting
 

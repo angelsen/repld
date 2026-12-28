@@ -2,6 +2,7 @@
 
 import contextlib
 import importlib.metadata
+import importlib.util
 import io
 import json
 import os
@@ -2112,8 +2113,40 @@ def _package_gists() -> None:
                 1,
                 "a module beside the package is refused",
             )
+            _check_new_test(proj)
         finally:
             os.chdir(cwd)
         print(
             "  ✓ gist new --package scaffolds gists/<name>/__init__.py; a same-named module is refused"
         )
+        print(
+            "  ✓ gist new writes a passing tests/test_<name>.py only where pytest is declared, never over a file"
+        )
+
+
+def _check_new_test(proj: Path) -> None:
+    """`gist new` in the cwd *proj* writes its test only for a project declaring pytest, keeps an existing one, and the test passes."""
+    from repld.testing import installed
+
+    tests = proj / "tests"
+    assert_true(not tests.exists(), "no pytest declared: no test written")
+    (proj / "pyproject.toml").write_text(
+        '[project]\nname = "p"\nversion = "0"\n'
+        '[dependency-groups]\ndev = ["pytest>=8", "repld-tool"]\n'
+    )
+    assert_eq(_quiet(gist_cmd._gist_new, ["probe"]), 0, "new with pytest declared")
+    test = tests / "test_probe.py"
+    assert_true(test.is_file(), "pytest declared: tests/test_<name>.py written")
+    (tests / "test_mine.py").write_text("# mine\n")
+    assert_eq(_quiet(gist_cmd._gist_new, ["mine"]), 0, "new beside a test file")
+    assert_eq((tests / "test_mine.py").read_text(), "# mine\n", "existing test kept")
+    spec = importlib.util.spec_from_file_location("test_probe", test)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+        with installed() as standin:
+            mod.test_example(standin)
+    finally:
+        sys.path.remove(str((proj / "gists").resolve()))
+        sys.modules.pop("probe", None)

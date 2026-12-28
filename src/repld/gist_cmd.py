@@ -6,10 +6,12 @@ peer forwarding shims; `add`/`rm`/`list` manage cross-project links (see
 `cli.py`'s `_SUBCOMMANDS` table.
 """
 
+import re
 import shutil
 import sys
 import tempfile
 import textwrap
+import tomllib
 from pathlib import Path
 
 from . import cli_args, gist_git, paths
@@ -47,6 +49,23 @@ async def _tool_{name}_example(
 ) -> dict:
     """TODO: what this tool does."""
     return await example(id)
+'''
+
+_TEST_TEMPLATE = '''\
+"""{name} outside a kernel: `repld_standin` stands in for `repld` (needs repld-tool in this venv)."""
+
+import asyncio
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gists"))
+
+
+def test_example(repld_standin):
+    import {name}
+
+    assert asyncio.run({name}._tool_{name}_example(1)) == {{"id": 1}}
+    assert repld_standin.notified == []
 '''
 
 _GIST_HOSTS = ("gist.github.com", "gist.githubusercontent.com")
@@ -161,6 +180,7 @@ def _gist_new(argv: list[str]) -> int:
         skill_md = path.parent / "SKILL.md"
         skill_md.write_text(_SKILL_TEMPLATE.format(name=name))
         print(f"created: {skill_md}")
+    print(_write_test(cwd, name))
     print()
     print("Next steps:")
     print(f"  1. Edit {path}: rename the example tool, add your logic")
@@ -168,6 +188,45 @@ def _gist_new(argv: list[str]) -> int:
     print("  3. Tools appear in tools/list automatically on next MCP call")
     print("  4. Read skill://gists/production.md when ready to graduate")
     return 0
+
+
+def _write_test(root: Path, name: str) -> str:
+    """Write `tests/test_<name>.py` for a project that runs pytest, never over a file; the line saying which happened."""
+    test = root / "tests" / f"test_{name}.py"
+    if not _has_pytest(root):
+        return "no test written: pyproject.toml and pytest.ini declare no pytest"
+    if test.exists():
+        return f"kept: {test} already exists"
+    test.parent.mkdir(exist_ok=True)
+    test.write_text(_TEST_TEMPLATE.format(name=name))
+    return f"created: {test}"
+
+
+def _has_pytest(root: Path) -> bool:
+    """Whether the project at *root* declares pytest: a `pytest.ini`, a `[tool.pytest]` table, or a `pytest` requirement."""
+    if (root / "pytest.ini").is_file():
+        return True
+    try:
+        data = tomllib.loads((root / "pyproject.toml").read_text())
+    except OSError, ValueError:
+        return False
+    if "pytest" in data.get("tool", {}):
+        return True
+    project = data.get("project", {})
+    reqs = [
+        *project.get("dependencies", []),
+        *(
+            r
+            for group in project.get("optional-dependencies", {}).values()
+            for r in group
+        ),
+        *(r for group in data.get("dependency-groups", {}).values() for r in group),
+    ]
+    return any(
+        isinstance(r, str)
+        and re.split(r"[^A-Za-z0-9._-]", r, maxsplit=1)[0].lower() == "pytest"
+        for r in reqs
+    )
 
 
 def _usage(verb: str) -> str:
@@ -1209,7 +1268,9 @@ _GIST_COMMANDS = {
         "scaffold ./gists/<name>.py",
         (
             "--package scaffolds ./gists/<name>/__init__.py instead; --skill adds\n"
-            "a SKILL.md beside it, served as the skill repld:<name> (`_` read as `-`)."
+            "a SKILL.md beside it, served as the skill repld:<name> (`_` read as `-`).\n"
+            "A project that declares pytest also gets tests/test_<name>.py on\n"
+            "repld.testing's `repld_standin` fixture; an existing one is kept."
         ),
     ),
     "fetch": (
