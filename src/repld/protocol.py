@@ -1151,20 +1151,21 @@ class Dispatcher(BrowserDispatchMixin):
         except Exception as exc:
             return _tool_error(rid, f"{name}: {exc}")
 
-    # ------------------------------------------------------------------
-    # Resource dispatch
-    # ------------------------------------------------------------------
-
     def _unknown_tool(self, name: str) -> str:
         """The refusal for a tool no gist serves, naming the gists the current scan failed to import."""
         if tool_listing_state() != _gist_tools_state:
             refresh_gist_tools_on_loop(self.ctx.loop)
-        if not _gist_import_failures:
+        failed = _gist_import_failures
+        if not failed:
             return f"unknown tool: {name}"
         return (
             f"unknown tool: {name}. Gists that failed to import: "
-            f"{', '.join(_gist_import_failures)} (`import NAME` in exec shows the traceback)"
+            f"{', '.join(failed)} (`import NAME` in exec shows the traceback)"
         )
+
+    # ------------------------------------------------------------------
+    # Resource dispatch
+    # ------------------------------------------------------------------
 
     def _read_resource(self, rid, params: dict) -> dict:
         """Resolve a `repld://` URI and return its text content."""
