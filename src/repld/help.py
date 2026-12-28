@@ -425,57 +425,6 @@ method list and signatures.  This guide is the non-obvious behavior and the
 workflow patterns on top of it; read it instead of diving into source code.
 How it works underneath: skill://browser/internals.md.
 
-== Behavior recap ==
-
-Watch by URL pattern. Short target IDs (9222:a1b2c3). Multi-browser:
-browser.connect(port) adds Chrome instances; target IDs route by port prefix.
-Selectors resolve strictly (Playwright engine): >1 match with no single
-visible winner errors with a candidate list instead of guessing; input waits
-for visible/enabled/stable; click/type return a receipt line naming what was
-actually hit. type verifies the value landed, falling back to the native
-setter for framework-controlled inputs. browser_select drives dropdowns
-(native <select> or custom listbox; an aria-autocomplete field gets the option
-typed in as a filter, reaching virtualized lists). browser_hover parks the
-pointer on an element, selector or 'x,y' (hover-revealed UI stays up);
-browser_drag runs press->moves->release atomically in one call (selectors or
-'x,y' endpoints, micro-stepped out of small origins). browser_tree default is
-an aria snapshot with [ref=eN] handles, reuse as aria-ref=eN selectors until
-the next snapshot or navigation; mode='ax' is the raw CDP tree; at='x,y' hit-
-tests a coordinate instead and returns a small elided tree rooted there, with
-real [ref=eN] handles usable the same way (an iframe hit reports the redirect
-instead). Mutations (click/type/select/hover/drag/navigate/key/open) settle
-then return receipt + a changes: AX-diff (what appeared/disappeared/changed
-state) + tree + network delta + console delta. Tree crosses iframes. Network
-separates API calls from assets. get()/open() capture request/response bodies;
-watch() attaches lightweight. Read workflow: network -> request -> body.
-browser object available in exec for chaining. every(seconds, tab=pattern)(fn)
-resolves browser.get(pattern) fresh on every tick and passes the live Tab to
-fn, for a ticker that touches a tab across hours/days, since a Tab captured
-once goes stale across a navigation or crash. For repeated browser
-interactions, write a gist (gists/*.py) to capture the API pattern. tab.pin()
-guards the session; tab.confirm()/choose() gate mutations in the browser.
-Controls: apps exposing window.controls get browser_controls (discover) and
-browser_invoke (act) MCP tools. Action observations push as channel messages.
-Console errors from watched tabs push as [console:error] channel messages
-automatically (cross-tab duplicates within 2s are collapsed;
-browser.suppress(substring) mutes matching errors). Tabs are `agent`
-(browser_open) or `shared` (any tab you attach to: a human may be on it).
-browser_take/browser_release switch it; browser_tabs shows it. A native dialog
-(alert/confirm/prompt/beforeunload) that your own action opens, on either kind
-of tab, is dismissed the instant it opens so nothing hangs, but
-confirm()/prompt() reject by default and the triggering call errors rather
-than returning a receipt, since accepting one is never guessed. Pre-arm
-browser_dismiss_dialog(target, accept=true) first, then repeat the action, to
-accept it. alert() (only one option) and beforeunload (governed by the pin's
-guard_unload) don't error. A dialog that opens outside your action (a page
-timer, between your calls) is the human's: it waits, you are told, calls that
-need the page fail fast, and browser_dismiss_dialog answers it. Only a tab
-held by browser_take has every dialog answered. A native file chooser your
-action opens on an agent tab is intercepted rather than opened for real, it
-stays open until tab.set_files(paths) answers it, or pre-arm with
-tab.expect_file_chooser(paths)/browser_expect_file_chooser before the click
-(the way to answer one on a shared tab, whose picker otherwise stays native).
-
 == Getting tabs ==
 
   tab = await browser.get("*example.com*")          # URL glob
@@ -906,12 +855,14 @@ Console errors (console.error) and uncaught exceptions (Runtime.exceptionThrown)
   the tab's live claim: the session holding it by take(), else the action in
   flight, else its owner (whoever opened or watched it), else the cell or
   defer() task that last acted on it (click, type, navigate, screenshot;
-  reads like js/tree claim nothing) while that task runs, else a short grace
-  tail after the last action (REPLD_BROWSER_ACTION_GRACE_S, 1.5 s). So a
-  second session driving a tab you opened gets its own action's pushes; you
-  get the ones between actions. A tab nobody claims
-  pushes nobody — a human's own browsing is silent; watch() or take() a tab
-  to hear it between your actions.
+  reads like js/tree claim nothing) while that task runs, else the grace
+  tail. The grace tail is how long a tab's pushes still go to the session
+  whose action returned last: REPLD_BROWSER_ACTION_GRACE_S seconds (default
+  1.5, from the kernel's environment), so an error the page logs just after
+  a click reaches whoever clicked. So a second session driving a tab you
+  opened gets its own action's pushes; you get the ones between actions. A
+  tab nobody claims pushes nobody: a human's own browsing is silent;
+  watch() or take() a tab to hear it between your actions.
 
     [console:error] 9222:af5ae1: TypeError: Cannot read property 'x' of null
 
@@ -1121,12 +1072,16 @@ Captchas (reCAPTCHA v2/v3, hCaptcha, Turnstile, Arkose):
   up, `→ solved` once the response field holds a token; a scored reCAPTCHA
   v3 reads `→ scored invisibly on submit, nothing to tick`. repld never
   solves one. Hand off: tell the human which tab, then `await
-  tab.wait_captcha()` (polls each second, TimeoutError after 600 s) and
-  finish the action yourself; `tab.captchas()` is the one-shot read. A
-  `[captcha] target: <vendor> solved` push also goes to the tab's live claim
-  (a cell or defer() task that acted on it) when the token lands, so a
-  running cell can await the push instead. Not seen: a captcha inside a
-  same-process child iframe of the page (the query does not cross frames).
+  tab.wait_captcha()` (polls each second) and finish the action yourself;
+  `tab.captchas()` is the one-shot read. A `[captcha] target: <vendor>
+  solved` push also goes to the tab's live claim (a cell or defer() task
+  that acted on it) when the token lands, so a running cell can await the
+  push instead. Both give up after 600 s: wait_captcha raises TimeoutError
+  naming what is still unsolved (pass timeout= for a longer wait), and the
+  solved push is not sent for a captcha solved more than 600 s after it was
+  first reported, until an observation reports it again. Not seen: a
+  captcha inside a same-process child iframe of the page (the query does
+  not cross frames).
 
 HTTP Basic/Digest auth (a 401 with WWW-Authenticate):
   Only intercepted on a tab with Fetch enabled (get()/open(), or explicit

@@ -8,7 +8,7 @@
   placeholder default in `SEO.astro`.
 
 - [x] `site/src/content/docs/**` audited against `help.py` and the code (branch agent-agent-site-audit); `getting-started.md`'s `.env` passage cut to one sentence pointing at the `exec` skill's `guide.md`. Left: `docs/guides/upgrading.md` is a 0.1 to 0.2 note, held only against the paths it names.
-- [ ] `repld://docs/browser`'s `== Behavior recap ==` (3.6 KB) still restates the `browser` topic and the tool descriptions, and `REPLD_BROWSER_ACTION_GRACE_S` and the 600 s `wait_captcha` limit are named only in passing (recap 665cf1dd).
+- [x] `BROWSER_GUIDE`'s `== Behavior recap ==` (3,619 bytes) restated the `browser` topic, the tool descriptions, later guide sections, the skill body and `GUIDE_EXEC`; deleted whole, as every statement in it had one of those homes. `REPLD_BROWSER_ACTION_GRACE_S` now has its sentence in "Console error push" and the 600 s limit (`wait_captcha` and the solved watcher's `WATCH_S`) in "Captchas" (recap 665cf1dd).
 
 ## macOS
 
@@ -901,13 +901,13 @@ rather than an architectural one — the exact pattern already exists twice in t
   (`harness.ThrowawayChrome`), so a CI image just needs the binary installed, not an
   already-running debug instance — but it still skips silently if that binary is missing,
   same open question as phase 16.
-- [ ] No gate runs lint, format or types: the smoketest is the only check, so fef9a4aa landed with a line `ruff format` rewraps and the next round's format check went red on it. `make fmt && basedpyright` is a round's own step, and nothing refuses a commit that skipped it.
+- [ ] Format drift fails no check. The land check (`smoketest --phase 19 && make fmt && basedpyright && ruff ... PLR1702`) fails on a type error, a lint `ruff check --fix` cannot fix (`make fmt` exit 2 on an F821) and nesting past depth 4, but `make fmt` rewrites format drift and fixable lint in place and exits 0 (measured 2026-12-28 in a scratch copy of ff22336f: `_DRIFT = [1,2 ,3]` and an unused `import os`, exit 0 both, the file rewritten), so the fix lands only if the commit comes after the check, and no git hook refuses a commit that skipped it.
 - [ ] `.claude/hooks/cc-check-hook` (forked from supervise's copy; fix here): two findings from the review of 6adabc01: its comment says the holder's re-run checks the last edit, but an edit that lands during the re-run only writes `$dirty` and is never checked; and its header line has an em dash (House style rule 10).
 - [ ] GitHub Actions build pipeline for site — add when docs generation from `help.py` lands
 - [ ] `scripts/gen-reference.py` — import `_TOPICS` + `GUIDE` from `help.py`, emit Starlight markdown at build time
 - [ ] `~/.claude/settings.json` no longer pins Opus, so the `[1m]` context variant is gone. If long sessions hit the context limit, re-add `claude-opus-5-5[1m]` (recap b5f1b364).
 - [ ] Leftovers of the elicitation probe (recap 2a4b9560): `elicit_probe.py` and `probe.json` sit in that session's scratchpad, so copy them somewhere durable before rerunning the probe, and the scratchpad folder stays trusted in Claude Code's config until removed by hand.
-- [ ] A cold `resources/read` of an unknown `repld://docs/*` URI spawns a kernel before it is refused: `bridge._try_bridge_intercept` returns `False` for any URI `_static_docs()` lacks, as it must for a gist or browser resource (recap a5fb7c4e).
+- [x] A cold `resources/read` of an unknown `repld://docs/*` URI spawned a kernel before it was refused (recap a5fb7c4e). `bridge._read_resource` now refuses any non-skill URI outside `core_schemas.KERNEL_RESOURCE_URIS` with `-32002` before a kernel is looked for; run 2026-12-28 on a cold bridge, `repld://docs/nope` answered `-32002` and left no project dir and no kernel. Pinned by phase 8 `_old_uris_cold` and phase 15.
 - [x] A `--socket` path too long for `AF_UNIX` made the spawned kernel die with `AF_UNIX path too long` while the bridge waited out its 5 s (recap a5fb7c4e). `paths.resolve_socket_path` now refuses a path over `SOCKET_PATH_MAX` (107 bytes), `REPLD_SOCKET` included; phase 2 `_socket_path_length` and phase 3 cover it. A hand-started `repld --socket LONG` does not go through it and still fails on the OS error, in the terminal.
 - [ ] Other repos, stale after `repld_init.py` replaced `--init` and after project-venv binding: `~/Projects/private/oversikt-ai/tools/devpanel/CLAUDE.md` (lines 134-192, `repl.py` + `--init`) and the comment at `~/Projects/private/termtap2/repld_init.py:14` ("runs under repld's own interpreter") (recap 01e56d59).
 
