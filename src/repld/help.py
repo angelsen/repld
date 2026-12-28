@@ -1835,7 +1835,7 @@ def build_instruction_parts() -> dict:
         "tail": [_PEERS_MODEL, _deps_hint(), _PLAYBOOK, _reference()],
         "tools": [[t["name"], gist] for gist, t in gists.scan_owned_tools()],
         "gists": [
-            [name, f"  {gists.import_hint(name)}  {doc[:70]}"]
+            [name, f"  {gists.import_hint(name, defaults=False)}  {doc[:70]}"]
             for name, doc in gists.scan()
         ],
     }

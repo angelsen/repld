@@ -22,8 +22,10 @@ from pathlib import Path
 _parse_cache: dict[str, tuple[float, ast.Module | None]] = {}
 _surface_cache: dict[str, tuple[tuple[float | None, ...], ast.Module]] = {}
 _SENTENCE_END = re.compile(r"[.!?:](?=\s|$)")
-# A default longer than this renders as `...`: a signature line stays one line.
+# A default longer than this renders as `<long>`, which no Python expression spells
+# (`...` is a real default): a signature line stays one line.
 _DEFAULT_MAX = 40
+_LONG_DEFAULT = "<long>"
 
 
 def _parse(path: Path) -> ast.Module | None:
@@ -185,11 +187,11 @@ def _extract_doc(path: Path) -> str:
     return _parse_summary(doc, limit=80)
 
 
-def _init_args(node: ast.ClassDef) -> str:
-    """Formatted `__init__` argument list of *node*, excluding `self`."""
+def _init_args(node: ast.ClassDef, defaults: bool = True) -> str:
+    """Formatted `__init__` argument list of *node*, excluding `self`; `defaults=False` marks a default with a bare `=`."""
     for item in node.body:
         if isinstance(item, ast.FunctionDef) and item.name == "__init__":
-            return _format_args(item.args, skip_self=True)
+            return _format_args(item.args, skip_self=True, defaults=defaults)
     return ""
 
 
@@ -257,15 +259,25 @@ def _format_function(
     lines.append(sig)
 
 
-def _format_args(args: ast.arguments, skip_self: bool = False) -> str:
-    """Compact argument string: names, annotations and each default's source text, a long one cut to `...`."""
+def _format_args(
+    args: ast.arguments, skip_self: bool = False, defaults: bool = True
+) -> str:
+    """Compact argument string as Python spells it, `/` included: names, annotations and each default's source text, a long one cut to `<long>`.
+
+    `defaults=False` gives a default a bare `=` instead of its text, the form
+    the server instructions use to stay short.
+    """
     pos_args = args.posonlyargs + args.args
-    defaults: list[ast.expr | None] = [None] * (len(pos_args) - len(args.defaults))
-    defaults += args.defaults
-    positional = list(zip(pos_args, defaults, strict=True))
+    values: list[ast.expr | None] = [None] * (len(pos_args) - len(args.defaults))
+    values += args.defaults
+    positional = list(zip(pos_args, values, strict=True))
+    posonly = len(args.posonlyargs)
     if skip_self:
         positional = positional[1:]
-    parts = [_format_param(a, d) for a, d in positional]
+        posonly = max(posonly - 1, 0)
+    parts = [_format_param(a, d, defaults) for a, d in positional]
+    if posonly:
+        parts.insert(posonly, "/")
 
     if args.vararg:
         parts.append(f"*{args.vararg.arg}")
@@ -273,7 +285,7 @@ def _format_args(args: ast.arguments, skip_self: bool = False) -> str:
         parts.append("*")
 
     parts.extend(
-        _format_param(a, d)
+        _format_param(a, d, defaults)
         for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True)
     )
 
@@ -283,16 +295,18 @@ def _format_args(args: ast.arguments, skip_self: bool = False) -> str:
     return ", ".join(parts)
 
 
-def _format_param(arg: ast.arg, default: ast.expr | None) -> str:
-    """One parameter as `name`, `name: T`, `name=default` or `name: T = default`."""
+def _format_param(arg: ast.arg, default: ast.expr | None, defaults: bool = True) -> str:
+    """One parameter as `name`, `name: T`, `name=default` or `name: T = default`; with `defaults=False`, `name=` or `name: T=`."""
     text = arg.arg
     if arg.annotation:
         text += f": {ast.unparse(arg.annotation)}"
     if default is None:
         return text
+    if not defaults:
+        return f"{text}="
     value = ast.unparse(default)
     if len(value) > _DEFAULT_MAX:
-        value = "..."
+        value = _LONG_DEFAULT
     return f"{text} = {value}" if arg.annotation else f"{text}={value}"
 
 
@@ -387,11 +401,12 @@ def _is_exception_class(node: ast.ClassDef) -> bool:
     return False
 
 
-def signature_for_path(path: Path) -> str:
+def signature_for_path(path: Path, defaults: bool = True) -> str:
     """Constructor signature of the first public non-exception class at *path*.
 
     Returns `ClassName(init_args)` with an ` [async]` suffix when the class
     has async methods, or `""` when no qualifying class is found.
+    `defaults=False` gives a default a bare `=` (see `_format_args`).
     """
     tree = surface_tree(path)
     if tree is None:
@@ -405,22 +420,24 @@ def signature_for_path(path: Path) -> str:
             has_async = any(
                 isinstance(item, ast.AsyncFunctionDef) for item in node.body
             )
-            sig = f"{node.name}({_init_args(node)})"
+            sig = f"{node.name}({_init_args(node, defaults)})"
             if has_async:
                 sig += " [async]"
             return sig
     return ""
 
 
-def import_hint_for_path(path: Path, name: str) -> str:
+def import_hint_for_path(path: Path, name: str, defaults: bool = True) -> str:
     """The shortest correct import line for gist *name* at *path*.
 
     Examples: 'from gigahost import Gigahost; gh = Gigahost.from_env()' or
     'import gigahost' when there is no public class/usage to show. Shared by
     the instructions and a gist's skill and its `api.md`, so none of
-    them can show different import advice for the same gist.
+    them can show different import advice for the same gist. The
+    instructions pass `defaults=False`: they are held to a budget, and the
+    defaults are a read of `api.md` away.
     """
-    sig = signature_for_path(path)
+    sig = signature_for_path(path, defaults)
     tree = surface_tree(path)
     usage = _usage_value(tree) if tree is not None else None
     if usage and sig:

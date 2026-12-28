@@ -866,7 +866,7 @@ def usage_for(name: str) -> str | None:
     return _usage_value(tree)
 
 
-def import_hint(name: str) -> str:
+def import_hint(name: str, defaults: bool = True) -> str:
     """Build the shortest correct import line for gist *name*.
 
     Examples: 'from gigahost import Gigahost; gh = Gigahost.from_env()' or
@@ -874,10 +874,11 @@ def import_hint(name: str) -> str:
 
     Shared by `build_instructions()` and `introspect()` so the always-loaded
     instructions and the on-demand `api.md` of the gist's skill can't
-    show different (or no) import advice for the same gist.
+    show different (or no) import advice for the same gist; the instructions
+    pass `defaults=False` (see `import_hint_for_path`).
     """
     path = _find_gist(name)
-    return import_hint_for_path(path, name) if path else f"import {name}"
+    return import_hint_for_path(path, name, defaults) if path else f"import {name}"
 
 
 # -- tool schema inference ----

@@ -265,18 +265,39 @@ def _render() -> None:
 
 
 def _format_args() -> None:
-    def fmt(src: str, skip_self: bool = False) -> str:
+    def fmt(src: str, skip_self: bool = False, defaults: bool = True) -> str:
         fn = ast.parse(src).body[0]
         assert isinstance(fn, ast.FunctionDef)
-        return gist_api._format_args(fn.args, skip_self=skip_self)
+        return gist_api._format_args(fn.args, skip_self=skip_self, defaults=defaults)
 
     assert_eq(
         fmt("def f(a, b: int, c=1): ..."), "a, b: int, c=1", "defaults align right"
     )
     assert_eq(
         fmt("def f(a, /, b=2, *, k, o: str = 'x'): ..."),
-        "a, b=2, *, k, o: str = 'x'",
+        "a, /, b=2, *, k, o: str = 'x'",
         "posonly + kwonly",
+    )
+    assert_eq(
+        fmt("def f(a, b=1, /, c=2, *, d, e=3): ..."),
+        "a, b=1, /, c=2, *, d, e=3",
+        "the positional-only marker where Python puts it",
+    )
+    assert_eq(
+        fmt("def f(a, b, /): ..."), "a, b, /", "every positional one positional-only"
+    )
+    assert_eq(
+        fmt("def f(self, a, /, b): ...", skip_self=True),
+        "a, /, b",
+        "skip_self keeps the marker after the remaining positional-only ones",
+    )
+    assert_eq(
+        fmt("def f(self, /, b): ...", skip_self=True),
+        "b",
+        "skip_self of the only positional-only parameter drops the marker",
+    )
+    assert_eq(
+        fmt("def f(a, /, *args, k=1): ..."), "a, /, *args, k=1", "marker before *args"
     )
     assert_eq(
         fmt("def f(*args, k=None, **kw): ..."),
@@ -295,8 +316,18 @@ def _format_args() -> None:
     )
     assert_eq(
         fmt(f"def f(x={list(range(30))!r}): ..."),
-        "x=...",
-        "a default past the limit is cut to ...",
+        "x=<long>",
+        "a default past the limit is cut to <long>",
+    )
+    assert_eq(
+        fmt("def f(x=..., y: int = ...): ..."),
+        "x=..., y: int = ...",
+        "an Ellipsis default reads as itself, apart from the cut",
+    )
+    assert_eq(
+        fmt("def f(a, /, b: int = 2, *, c=3): ...", defaults=False),
+        "a, /, b: int=, *, c=",
+        "defaults=False marks a default with a bare =",
     )
     assert_eq(
         fmt("def f(cfg={\n 'a': 1,\n 'b': [2, 3],\n}, s=\"l1\\nl2\"): ..."),
@@ -321,11 +352,53 @@ def _format_args() -> None:
         assert_eq(
             gist_api.signature_for_path(gist),
             "Spring(k: float = 2.0)",
-            "the instructions' constructor line names its default",
+            "signature_for_path names its default",
         )
+    _instructions_constructor_lines()
     print(
         "  ✓ gist_api._format_args: positional, keyword-only, variadic, skip_self, "
-        "defaults as source text in api.md and the instructions"
+        "the / marker, <long> for a cut default, defaults in api.md and not in "
+        "the instructions"
+    )
+
+
+def _instructions_constructor_lines() -> None:
+    """Six gists with a six-parameter constructor each get a full line in the instructions, without defaults; their api.md keeps them."""
+    from repld import help as h
+
+    names = [f"repld_smoke_sig{i}" for i in range(6)]
+    saved_dirs = gists._installed_dirs
+    with tempfile.TemporaryDirectory() as d:
+        for name in names:
+            Path(d, f"{name}.py").write_text(
+                '"""Talks to a service that needs six settings."""\n'
+                "class Client:\n"
+                "    def __init__(self, base_url: str = 'https://api.example.com',"
+                " timeout: float = 30.0, retries: int = 3, verify: bool = True,"
+                " region: str = 'eu-north-1', user_agent: str = 'repld'): ...\n"
+            )
+        gists._installed_dirs = [Path(d)]
+        try:
+            parts = h.build_instruction_parts()
+            api = gists.introspect(names[0])
+        finally:
+            gists._installed_dirs = saved_dirs
+    parts["gists"] = [row for row in parts["gists"] if row[0] in names]
+    if h._BROWSER_MODEL not in parts["head"]:
+        parts["head"].insert(1, h._BROWSER_MODEL)
+    text = h.render_instructions(parts)
+    line = (
+        "from repld_smoke_sig0 import Client(base_url: str=, timeout: float=,"
+        " retries: int=, verify: bool=, region: str=, user_agent: str=)"
+    )
+    assert_true(
+        "Available gists:" in text and line in text,
+        f"six constructors fit as full lines without defaults {text[-1500:]!r}",
+    )
+    assert_true(
+        "Client(base_url: str = 'https://api.example.com', timeout: float = 30.0,"
+        in api,
+        f"api.md keeps the defaults {api!r}",
     )
 
 
