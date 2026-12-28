@@ -767,34 +767,35 @@ def _check_skill_served(skill_md: Path, entry: Path | None) -> Finding | None:
 
 
 def _find_name_taker(root: Path, name: str) -> Path | None:
-    """The gist entry or `SKILL.md` that `skills.build_skills` serves (or reserves) skill *name* from in place of code-free skill dir *root*, or None when *root* serves it or would serve nothing anyway."""
+    """The gist entry or `SKILL.md` that `skills.build_skills` serves (or reserves) skill *name* from in place of code-free skill dir *root*, or None when *root* serves it or would serve nothing anyway.
+
+    `build_skills` says whether the name is served at all; which source holds
+    it is decided by identity, walking its order, since two copies of one
+    skill build equal values.
+    """
     dirs, linked = _resolve_skill_scope(root.parent)
-    try:
-        own = skills._build_skill(
-            root.name, None, root, menu_only=root.parent != paths.global_gists_dir()
-        )
-    except OSError, UnicodeDecodeError:
-        return None
     served = skills.build_skills(dirs, linked).get(name)
-    if own is None or served == own:
-        return None
+    claimed: set[str] = set()
     for gist, entry, source_root, user in _list_name_sources(dirs, linked, name):
-        if source_root == root:
+        # `build_skills` keeps the first source per raw name, then the first
+        # of those that builds per served name.
+        if gist in claimed:
             continue
-        # Nothing serves the name when its holder builds no skill: then the
-        # taker is the source that claimed the same raw name first.
-        if served is None:
-            if gist == root.name:
-                return entry or (
-                    source_root / skills.SKILL_FILE if source_root else None
+        claimed.add(gist)
+        if served is None and gist != root.name:
+            continue
+        if served is not None:
+            try:
+                built = skills._build_skill(
+                    gist, entry, source_root, menu_only=not user
                 )
-            continue
-        try:
-            built = skills._build_skill(gist, entry, source_root, menu_only=not user)
-        except OSError, UnicodeDecodeError:
-            continue
-        if built == served:
-            return entry or (source_root / skills.SKILL_FILE if source_root else None)
+            except OSError, UnicodeDecodeError:
+                continue
+            if built is None:
+                continue
+        if entry is None and source_root == root:
+            return None
+        return entry or (source_root / skills.SKILL_FILE if source_root else None)
     return None
 
 

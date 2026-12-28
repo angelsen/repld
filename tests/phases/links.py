@@ -1110,6 +1110,18 @@ def _lint_shadowed_skill_dir() -> None:
             (d / name / "SKILL.md").write_text(
                 f"---\ndescription: Dir {d.name} {name}. Use when x.\n---\nBody.\n"
             )
+        # Identical copies build equal skills: only the source tells them apart.
+        for d, name in (
+            (src, "twin"),
+            (src, "twin_dir"),
+            (src, "twin-dir"),
+            (user, "twin"),
+        ):
+            (d / name).mkdir()
+            (d / name / "SKILL.md").write_text(
+                "---\ndescription: Twin. Use when x.\n"
+                "disable-model-invocation: true\n---\nBody.\n"
+            )
         (src / "my_tool.py").write_text('"""Gist my_tool."""\n')
         (src / "cross_tool.py").write_text('"""Gist cross_tool."""\n')
         (src / "held.py").write_text("X = 1\n")
@@ -1121,6 +1133,10 @@ def _lint_shadowed_skill_dir() -> None:
             user / "cross-tool": src / "cross_tool.py",
             user / "both": src / "both" / "SKILL.md",
             src / "both": None,
+            src / "twin_dir": src / "twin-dir" / "SKILL.md",
+            src / "twin-dir": None,
+            user / "twin": src / "twin" / "SKILL.md",
+            src / "twin": None,
         }
         with (
             unittest.mock.patch("repld.paths.global_gists_dir", return_value=user),
@@ -1153,7 +1169,7 @@ def _lint_shadowed_skill_dir() -> None:
     assert_eq(
         {
             n: served.get(f"skill://{n}/SKILL.md")
-            for n in ("my-tool", "dup-dir", "held", "cross-tool", "both")
+            for n in ("my-tool", "dup-dir", "held", "cross-tool", "both", "twin-dir")
         },
         {
             "my-tool": "Gist my_tool.",
@@ -1161,13 +1177,15 @@ def _lint_shadowed_skill_dir() -> None:
             "held": None,
             "cross-tool": "Gist cross_tool.",
             "both": "Dir gists both. Use when x.",
+            "twin-dir": "Twin. Use when x.",
         },
         "the bridge serves each name from the taker lint names",
     )
     print(
         "  ✓ gist lint: a code-free skill dir shadowed by my_tool.py, by a sibling "
         "dup-dir, by a held.py serving nothing, and from user scope by a project gist "
-        "or dir: one skill-name naming the taker, the bridge agreeing"
+        "or dir, identical copies included: one skill-name naming the taker, the "
+        "bridge agreeing"
     )
 
 
