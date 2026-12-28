@@ -3000,7 +3000,7 @@ def phase_6_oopif_crash(kernel: Kernel) -> None:
                     f'src="http://localhost:{port_box[0]}/frame"></iframe>'
                     "<button id=warn onclick=\"console.warn('parent warning');"
                     "f.contentWindow.postMessage('x','*')\">Warn</button>"
-                    "<button id=push onclick=\"history.pushState({},'','/pushed')\">Push</button>"
+                    "<button id=push onclick=\"history.pushState({},'','/pushed'+location.search)\">Push</button>"
                     '<button id=kill onclick="const x=new XMLHttpRequest();'
                     "x.open('GET','/kill',false);x.send()\">Kill</button>"
                 ).encode()
