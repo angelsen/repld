@@ -13,6 +13,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from harness import (
@@ -466,6 +467,90 @@ def _user_gists_flag() -> None:
         plain.close()
         stop_kernel_at(tmp)
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _failed_gists_by_scope() -> None:
+    """A gist whose import fails is named in the failed line only for a session it is not hidden from:
+    `--user-gists none` names the project's alone, `--user-gists usr_finn` adds that user gist and
+    not `usr_partners`; a same-version `kernel.cache` with no `failed` part still answers discovery."""
+    tmp = Path(tempfile.mkdtemp(prefix="repld-fs-"))
+    home = tmp / "home"
+    ug = home / ".repld" / "gists"
+    ug.mkdir(parents=True)
+    (tmp / "gists").mkdir()
+    (tmp / "calendar.py").write_text("X = 1\n")
+    for path in (
+        tmp / "gists" / "loc_fail.py",
+        ug / "usr_finn.py",
+        ug / "usr_partners.py",
+    ):
+        tool = path.stem
+        path.write_text(
+            f'"""Smoketest gist {tool}: imports the stdlib calendar."""\n\n'
+            "from calendar import timegm\n\n\n"
+            f"def _tool_{tool}_ping() -> str:\n"
+            '    """Never listed."""\n'
+            "    return str(timegm)\n"
+        )
+    cache = subprocess.run(
+        ["uv", "cache", "dir"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    env: dict[str, str | None] = {"HOME": str(home), "UV_CACHE_DIR": cache}
+
+    def failed_line(flags: tuple[str, ...]) -> str:
+        b = Bridge(tmp, *flags, env=env)
+        try:
+            resp = b.call("server/discover", {}, timeout=30)
+        finally:
+            b.close()
+        assert_true("result" in resp, f"discover answers with {flags} ({resp!r})")
+        said = resp["result"]["instructions"].split("\n\n")
+        return next((p for p in said if p.startswith("Gists that failed")), "")
+
+    first = Bridge(tmp, env=env)
+    try:
+        _handshake(first)
+        assert_eq(content_text(first.exec("print('up')")).strip(), "up", "kernel up")
+        line = failed_line(("--user-gists", "none"))
+        assert_true(
+            "loc_fail (" in line
+            and "usr_finn" not in line
+            and "usr_partners" not in line,
+            f"--user-gists none names the project's failed gist alone ({line!r})",
+        )
+        line = failed_line(("--user-gists", "usr_finn"))
+        assert_true(
+            "loc_fail (" in line
+            and "usr_finn (" in line
+            and "usr_partners" not in line,
+            f"--user-gists usr_finn adds usr_finn, not usr_partners ({line!r})",
+        )
+        first.close()
+        stop_kernel_at(tmp)
+        _cache_without_failed_key(tmp, env, failed_line)
+        print(
+            "  ✓ failed gists named per --user-gists, kernel up; "
+            "a cache with no failed part still answers discovery"
+        )
+    finally:
+        first.close()
+        stop_kernel_at(tmp)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _cache_without_failed_key(
+    tmp: Path, env: dict[str, str | None], failed_line: Callable[[tuple[str, ...]], str]
+) -> None:
+    """A `kernel.cache` of this version from before `instruction_parts` carried `failed` is
+    rendered by a `--user-gists none` bridge with no kernel, with no failed line."""
+    cache = paths.cache_for(paths.socket_path(tmp))
+    cached = json.loads(cache.read_text())
+    cached["instruction_parts"].pop("failed")
+    cache.write_text(json.dumps(cached))
+    assert_eq(
+        failed_line(("--user-gists", "none")), "", "no failed line from the old cache"
+    )
+    assert_true(not lock_path_for(tmp).exists(), "the cached answer spawned none")
 
 
 def _bridge_served_tools(tmp: Path) -> None:
@@ -1572,6 +1657,7 @@ def phase_15_headless(_kernel: Kernel) -> None:
         _autospawn_and_heal()
         _skills_served_cold()
         _user_gists_flag()
+        _failed_gists_by_scope()
         _bridge_served_tools(tmp)
         _stale_cached_resources_refused(tmp)
         _lazy_discovery_from_cache(tmp)

@@ -1813,8 +1813,9 @@ def render_instructions(parts: dict, hidden: Collection[str] = ()) -> str:
     )
     if tools:
         tail.insert(0, tools)
+    # `.get`: a same-version `kernel.cache` written before the key existed passes `bridge._load_cache`.
     failed = _format_failed_line(
-        [entry for name, entry in parts["failed"] if name not in hidden]
+        [entry for name, entry in parts.get("failed", []) if name not in hidden]
     )
     if failed:
         tail.insert(0, failed)
@@ -1849,7 +1850,7 @@ def _format_failed_line(entries: list[str]) -> str | None:
         "(`import NAME` in exec shows the traceback): "
     )
     room = _FAILED_LINE_MAX - len(lead) - 1
-    # Each entry held to half the room, so the first is always shown whole.
+    # Each entry held to half the room, so the first is always shown, cut if longer.
     cut = [e if len(e) <= room // 2 else e[: room // 2 - 4] + " ..." for e in entries]
     return f"{lead}{_fit_names(cut, room, ' and {n} more')}."
 

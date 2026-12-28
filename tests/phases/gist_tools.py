@@ -5,7 +5,7 @@ import json
 import re
 import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -31,6 +31,8 @@ def phase_9_gist_tools(kernel: Kernel) -> None:
         _oversized_result_spills(b, gists_dir)
         _image_result(b, gists_dir)
         _bad_tool_calls(b)
+        _gist_exits_on_call(b, gists_dir)
+        _failed_reason_follows_edits(b, gists_dir)
         _tool_input_validation(b, gists_dir)
         _reserved_tool_names(b, gists_dir)
         _list_changed(b, gists_dir)
@@ -453,6 +455,89 @@ def _bad_tool_calls(b: Bridge) -> None:
         f"error says 'missing tool name' (got {resp['error']['message']!r})",
     )
     print("  ✓ missing tool name → MCP error")
+
+
+def _gist_exits_on_call(b: Bridge, gists_dir: Path) -> None:
+    """A tool gist edited to raise `SystemExit` at import, called again at once, is an unknown tool
+    and the kernel's loop runs on."""
+    source = (
+        '"""Smoketest gist: exits once edited."""\n\n\n'
+        "def _tool_smoke_rtool() -> str:\n"
+        '    """Answer."""\n'
+        '    return "r ok"\n'
+    )
+    with _gist(gists_dir, "smoke_rg", source) as path:
+        assert_eq(content_text(_call(b, "smoke_rtool", {})), "r ok", "smoke_rtool v1")
+        _write(
+            path, source.replace("\n\n\n", '\n\nraise SystemExit("rg exits")\n\n\n', 1)
+        )
+        resp = _call(b, "smoke_rtool", {})
+        assert_eq(
+            resp.get("error"),
+            {"code": -32602, "message": "unknown tool: smoke_rtool"},
+            "a gist that exits at import serves no tool",
+        )
+        assert_eq(
+            content_text(b.exec("print('alive')")).strip(), "alive", "kernel alive"
+        )
+    print("  ✓ a tool gist raising SystemExit at import: unknown tool, kernel alive")
+
+
+def _failed_reason_follows_edits(b: Bridge, gists_dir: Path) -> None:
+    """`kernel.cache`'s failed line takes a failing gist's second reason, then drops the gist once it
+    imports, and its tool is listed."""
+
+    def source(body: str) -> str:
+        return (
+            '"""Smoketest gist: fails, then mends."""\n\n'
+            + body
+            + "\n\ndef _tool_smoke_mended() -> str:\n"
+            '    """Mended."""\n'
+            '    return "ok"\n'
+        )
+
+    cache = paths.cache_for(paths.socket_path(gists_dir.parent))
+    with _gist(
+        gists_dir, "smoke_mend", source('raise ValueError("first failure")\n')
+    ) as path:
+        assert_true(
+            _cache_failed_line(cache, lambda line: "first failure" in line),
+            "the cache's failed line names the first reason",
+        )
+        _write(path, source('raise ValueError("second failure")\n'))
+        assert_true(
+            _cache_failed_line(
+                cache,
+                lambda line: "second failure" in line and "first failure" not in line,
+            ),
+            "the cache's failed line takes the second reason",
+        )
+        _write(path, source(""))
+        assert_true(
+            _cache_failed_line(cache, lambda line: "smoke_mend (" not in line),
+            "the cache's failed line drops the mended gist",
+        )
+        assert_true(
+            _cache_lists(cache, "smoke_mended", present=True),
+            "kernel.cache lists the mended gist's tool",
+        )
+    print(
+        "  ✓ a failing gist's reason follows its edits in kernel.cache, then its tool is listed"
+    )
+
+
+def _cache_failed_line(
+    cache: Path, ok: Callable[[str], bool], timeout: float = 6.0
+) -> bool:
+    """Whether the failed-gists line of `kernel.cache`'s instructions (empty with none) comes to satisfy *ok* within *timeout*."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        said = json.loads(cache.read_text())["instructions"].split("\n\n")
+        line = next((p for p in said if p.startswith("Gists that failed")), "")
+        if ok(line):
+            return True
+        time.sleep(0.2)
+    return False
 
 
 def _tool_input_validation(b: Bridge, gists_dir: Path) -> None:
