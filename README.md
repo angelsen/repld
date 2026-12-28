@@ -11,7 +11,7 @@ uv tool install repld-tool
 - **Persistent kernel** — one long-running Python process in your project directory. State survives across turns.
 - **Shared namespace** — you and the agent operate on the same `__main__`. Inspect its variables, patch its functions, take over mid-task.
 - **Push** — a slow cell becomes a background task whose result comes back by itself; deferred jobs, timers, file watchers, and webhooks push a message to the session. The agent reacts; it never polls.
-- **Browser** — attach to your logged-in Chrome via CDP. Every mutation settles, then returns the accessibility tree, network delta, and console delta.
+- **Browser** — attach to your logged-in Chrome via CDP. Every mutation settles, then returns what changed in the accessibility tree, the network delta, and the console delta.
 - **Gists** — plain Python files the kernel hot-reloads. Reverse-engineer an API once, import it forever, link it across projects, register it as an MCP tool.
 
 ## Install

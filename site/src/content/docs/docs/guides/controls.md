@@ -141,7 +141,7 @@ schema = await tab.controls()
 
 ## Invocation from repld
 
-The `browser_invoke` MCP tool runs the full observation pipeline — settle, accessibility tree, network delta, console delta:
+The `browser_invoke` MCP tool runs the full observation pipeline — settle, tree diff, network delta, console delta:
 
 ```python
 # MCP tool call
@@ -160,7 +160,7 @@ Returns the action result plus state diff:
 }
 ```
 
-Plus the observation text (tree + network + console delta), same as any browser mutation.
+Plus the observation text (tree diff + network + console delta), same as any browser mutation.
 
 From Python:
 

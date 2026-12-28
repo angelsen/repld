@@ -3101,8 +3101,8 @@ def phase_6_oopif_crash(kernel: Kernel) -> None:
         resp = b.tool("browser_click", {"target": parent, "selector": "h1"}, timeout=20)
         text = content_text(resp)
         assert_true(
-            not _tool_error_text(resp) and "crashed" in text,
-            f"an observed mutation on the parent survives, showing the crashed frame ({str(resp)[:300]!r})",
+            not _tool_error_text(resp) and "changes:" in text,
+            f"an observed mutation on the parent survives the crashed frame ({str(resp)[:300]!r})",
         )
         print(
             "  ✓ oopif crash: parent js/screenshot/tree/click survive a crashed frame"
@@ -5698,11 +5698,13 @@ def phase_6_viewport_param(kernel: Kernel) -> None:
 
 def phase_6_observation_diff(kernel: Kernel) -> None:
     """Mutation observations carry a changes: AX-diff — appeared/gone/state —
-    and suppress it across a navigation, where the whole tree is new."""
+    and suppress it across a navigation, where the whole tree is new. The tree
+    itself is printed only where no diff stands for it: an open, a navigation;
+    a diffed receipt carries its node count."""
     _check_chrome("phase 6 observation diff")
     h = _BridgeHarness(kernel)
     try:
-        tid = h.open_tab(
+        html = (
             '<button id=go onclick="this.disabled=true;'
             "document.getElementById('bye').remove();"
             "for(let i=0;i<3;i++){const b=document.createElement('button');"
@@ -5710,8 +5712,27 @@ def phase_6_observation_diff(kernel: Kernel) -> None:
             "<a href='x' id=bye>Bye</a>"
             "<button id=noop>Noop</button>"
         )
+        opened = content_text(
+            h.tool("browser_open", {"url": f"data:text/html,{html}<i>{_MARKER}</i>"})
+        )
+        assert_true(
+            "Noop" in opened,
+            f"browser_open prints the whole tree (got {opened[:400]!r})",
+        )
+        m = re.search(r"target: (\S+)", opened)
+        assert m is not None
+        tid = m.group(1)
         resp = h.tool("browser_click", {"target": tid, "selector": "#go"})
         text = content_text(resp)
+        assert_true(
+            re.search(r"^tree \(\d+ nodes\): browser_tree", text, re.MULTILINE)
+            is not None,
+            f"a diffed receipt names the tree by its node count (got {text!r})",
+        )
+        tree_part = text[text.index("\ntree (") + 1 :].split("\n\n")[0]
+        assert_eq(
+            len(tree_part.splitlines()), 1, "a diffed receipt prints no tree line"
+        )
         assert_true(
             "changes: 3 appeared, 1 gone, 1 changed" in text,
             f"diff header counts the mutation (got {text[:400]!r})",
@@ -5745,7 +5766,14 @@ def phase_6_observation_diff(kernel: Kernel) -> None:
             "changes: (page navigated" in text,
             f"a navigation suppresses the diff instead of dumping it (got {text[:300]!r})",
         )
-        print("  ✓ observation diff: appeared ×N, gone, state change, none, navigation")
+        assert_true(
+            f"{_MARKER}-nav" in text,
+            f"a navigation prints the new page's tree (got {text[:400]!r})",
+        )
+        print(
+            "  ✓ observation diff: appeared ×N, gone, state change, none, navigation;"
+            " tree only on open and navigation"
+        )
     finally:
         h.close()
 

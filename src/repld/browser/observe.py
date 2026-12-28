@@ -1269,6 +1269,7 @@ def console_delta(tabs: list[Tab], pre_ids: dict[str, int]) -> list[ConsoleEntry
 # ---------------------------------------------------------------------------
 
 _DIFF_MAX_LINES = 12
+_NAVIGATED_LINE = "changes: (page navigated, tree replaced)"
 
 
 def _diff_one(pre: TreeSig, post: TreeSig) -> tuple[Counter, Counter, list[tuple]]:
@@ -1345,7 +1346,7 @@ def tree_diff_lines(
     header = f"changes: {totals[0]} appeared, {totals[1]} gone, {totals[2]} changed"
     if len(detail) > _DIFF_MAX_LINES:
         hidden = len(detail) - _DIFF_MAX_LINES
-        detail = detail[:_DIFF_MAX_LINES] + [f"... +{hidden} more (full tree below)"]
+        detail = detail[:_DIFF_MAX_LINES] + [f"... +{hidden} more (browser_tree)"]
     return [header] + ["  " + d for d in detail]
 
 
@@ -1424,7 +1425,7 @@ def _format_console_lines(console: list[ConsoleEntry]) -> list[str]:
 
 
 def format_observation(obs: Observation) -> str:
-    """Render observation as plain text."""
+    """Format the receipt as plain text, the whole tree only where no diff stands for it (an open, a navigation)."""
     parts: list[str] = []
 
     # Header
@@ -1467,7 +1468,7 @@ def format_observation(obs: Observation) -> str:
     if obs.captchas:
         parts.append("")
 
-    # Changes: what this mutation did to the AX tree, before the full tree.
+    # Changes: what this mutation did to the AX tree.
     if obs.changes is not None:
         if obs.changes:
             parts.extend(obs.changes)
@@ -1475,11 +1476,16 @@ def format_observation(obs: Observation) -> str:
             parts.append("changes: none (AX tree unchanged)")
         parts.append("")
 
-    # Tree
+    # A diffed receipt names the tree by its size: the tree carries no refs and
+    # on a heavy page would push the receipt past the inline preview.
     tree_count = len(obs.tree)
-    parts.append(f"tree ({tree_count} nodes):")
-    for line in obs.tree:
-        parts.append("  " + line)
+    if obs.changes is not None and obs.changes != [_NAVIGATED_LINE]:
+        parts.append(
+            f"tree ({tree_count} nodes): browser_tree for the tree and its refs"
+        )
+    else:
+        parts.append(f"tree ({tree_count} nodes):")
+        parts.extend("  " + line for line in obs.tree)
 
     # Network
     parts.append("")
@@ -1532,7 +1538,7 @@ async def post_observe(
     dom_rec = await inject.read_dom_watch(tab) if pre.dom_watch else None
     changes: list[str] | None = None
     if pre.tree_sigs is not None and tab.url != pre.url:
-        changes = ["changes: (page navigated, tree replaced)"]
+        changes = [_NAVIGATED_LINE]
     elif pre.tree_sigs is not None:
         changes = tree_diff_lines(pre.tree_sigs, post_sigs, tab.target_id)
         if not changes and dom_rec:

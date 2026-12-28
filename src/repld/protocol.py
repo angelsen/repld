@@ -210,7 +210,7 @@ TOOLS = [
     {
         "name": "browser_navigate",
         "description": (
-            "Navigate a tab to a URL. Returns observation (tree + network + console delta). "
+            "Navigate a tab to a URL. Returns observation (the tree, then network + console delta). "
             "Blocked on iframe targets (would destroy embedded app session). Use click/fetch instead. "
             "Pass force=true to override."
         ),
@@ -255,8 +255,8 @@ TOOLS = [
             "Send key presses. Named keys (Enter, Escape, Backspace, "
             "ArrowDown), printable characters, and Ctrl/Alt/Shift/Cmd combos "
             "('Ctrl+A', 'Shift+Tab'). Pass keys=[...] for a whole sequence in "
-            "one call. Returns observation (tree + network + console delta "
-            "after settle)."
+            "one call. Returns observation (changes: diff, tree node count, "
+            "network + console delta after settle)."
         ),
         "inputSchema": {
             "type": "object",
@@ -360,8 +360,8 @@ TOOLS = [
             "one element (with no single visible winner) errors with a "
             "candidate list instead of guessing. Auto-waits 2s for presence, "
             "then for visible/enabled/stable. Returns a receipt line naming "
-            "what the click actually hit, plus the observation (tree + "
-            "network + console delta after settle). A selector of the form "
+            "what the click actually hit, plus the observation (changes: diff, "
+            "tree node count, network + console delta after settle). A selector of the form "
             "'x,y' clicks that viewport point (CSS px) with no resolution, "
             "for a canvas or remote-screen viewer that has no DOM to target. "
             + _BROWSER_SKILL_POINTER
@@ -574,7 +574,7 @@ TOOLS = [
             "Invoke a control action on a tab. Returns {result, observation}. `result` is "
             "whatever window.controls.invoke() returned (by convention "
             "{returned, stateBefore, stateAfter, duration}), `observation` is the full "
-            "observation pipeline (settle + tree + network + console delta) after the action."
+            "observation pipeline (settle + changes: diff + network + console delta) after the action."
         ),
         "inputSchema": {
             "type": "object",

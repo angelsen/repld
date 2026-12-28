@@ -52,9 +52,9 @@ await browser.detach()  # detach everything
 Every mutation — `click`, `type_text`, `navigate` — **settles** before returning, then reports what changed:
 
 - **Changes** — an AX-tree diff of the mutation itself: what appeared, disappeared, or changed state (`+ button 'port' ×8`, `~ button 'Save' [disabled] → [none]`). A presentational reveal the AX tree can't see (SVG ports mounting on hover) falls back to a `dom: +N −M elements` line; `changes: none` means the page visibly ignored the action.
-- **Accessibility tree** — the page's semantic structure
+- **Tree size** — the accessibility tree's node count; the tree itself comes after an open or a navigation, where there is no diff, and `browser_tree` has it with refs
 - **Network delta** — requests fired since the last observation
-- **Console delta** — log messages and errors
+- **Console delta** — each distinct error once, the other levels as one count line
 
 This is what makes repld's browser different from Playwright: the agent sees exactly what its action changed, in one round-trip.
 
