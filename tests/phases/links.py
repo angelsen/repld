@@ -176,7 +176,13 @@ def _link_manifest_and_boot() -> None:
                 "VAL= 7" in text,
                 f"linked gist imports at boot + sibling resolves (got {text!r})",
             )
-            print("  ✓ linked gist imports at kernel boot, sibling resolves")
+            assert_true(
+                "Widget gist." not in text and "def val" not in text,
+                f"importing a gist prints no API listing (got {text!r})",
+            )
+            print(
+                "  ✓ linked gist imports at kernel boot, sibling resolves, no API printed"
+            )
         finally:
             b.close()
             sub.stop()
