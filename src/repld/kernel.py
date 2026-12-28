@@ -1838,6 +1838,11 @@ def run_kernel(
         _install_import_paths()
         dashboard_port = _start_services(loop, sock_path, display)
         stop = _start_watchdog(loop, loop_thread_id, sock_path, dashboard_port)
+        from .protocol import refresh_gist_tools_on_loop
+
+        # On the loop first: the cache's scan, on this thread, then finds the
+        # gists already imported instead of naming one that needs a running loop as failed.
+        refresh_gist_tools_on_loop(loop)
         # A slow or failed bootstrap must not leave a cold bridge with no cache.
         _write_cache(sock_path)
 
@@ -1855,8 +1860,6 @@ def run_kernel(
         # through. A kernel nobody can run code in cannot be repaired.
         loop.call_soon_threadsafe(_init_done.set)
         # After the bootstrap, which may create `browser` or register tools.
-        from .protocol import refresh_gist_tools_on_loop
-
         refresh_gist_tools_on_loop(loop)
         _write_cache(sock_path)
         _watch_listings(stop, sock_path, loop)

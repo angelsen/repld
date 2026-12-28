@@ -54,7 +54,6 @@ from .state import atomic_write_json
 __all__ = [
     "add_search_dir",
     "dir_gists",
-    "failed_imports",
     "gist_in_dir",
     "gist_name",
     "gist_sources",
@@ -125,9 +124,6 @@ _unusable_venvs: set[Path] = set()
 # A top-level import that failed even after recovery, with the sys.path state
 # it failed against.
 _missing: dict[str, tuple[tuple, ModuleNotFoundError]] = {}
-
-# A gist whose import raised during the last `scan_owned_tools`, by name: its file and the reason.
-_failed: dict[str, tuple[Path, str]] = {}
 
 # -- registry ----
 
@@ -1047,8 +1043,10 @@ def _import_gist(p: Path) -> types.ModuleType:
     return mod
 
 
-def _try_import_gist(p: Path) -> types.ModuleType | None:
-    """`_import_gist`, or None when the import raised, the reason kept for `failed_imports`."""
+def _try_import_gist(
+    p: Path, failed: list[tuple[str, Path, str]] | None = None
+) -> types.ModuleType | None:
+    """`_import_gist`, or None when the import raised, its name, file and reason appended to *failed*."""
     try:
         return _import_gist(p)
     # SystemExit too: a shadowing project module that exits would otherwise end
@@ -1056,7 +1054,8 @@ def _try_import_gist(p: Path) -> types.ModuleType | None:
     # or KeyboardInterrupt must still stop what it stops.
     except (Exception, SystemExit) as exc:
         name, reason = gist_name(p), _format_import_failure(exc)
-        _failed[name] = (p, reason)
+        if failed is not None:
+            failed.append((name, p, reason))
         _warn_once(
             f"{p}:import", f"repld: gist {name} ({p}) failed to import: {reason}"
         )
@@ -1075,32 +1074,29 @@ def _format_import_failure(exc: BaseException) -> str:
     return f"{reason}, at {frames[-1].filename}:{frames[-1].lineno}"
 
 
-def failed_imports() -> list[tuple[str, Path, str]]:
-    """Each gist whose tools were left out because its last import raised: name, file, reason."""
-    return [(name, p, reason) for name, (p, reason) in _failed.items()]
-
-
 def scan_tools() -> list[dict]:
     """The inferred schema of every gist `_tool_*` function, as `scan_owned_tools` finds them."""
     return [schema for _, schema in scan_owned_tools()]
 
 
-def scan_owned_tools() -> list[tuple[str, dict]]:
+def scan_owned_tools(
+    failed: list[tuple[str, Path, str]] | None = None,
+) -> list[tuple[str, dict]]:
     """Discover ``_tool_*`` functions in gist files; each inferred tool schema with the gist that serves it.
 
     Schemas come from ``inspect.signature`` plus the docstring's summary, so
     the owning gist has to be imported. A gist that fails to import or whose
     signature can't be inspected is skipped with a warning rather than crashing
-    the scan (and with it, ``tools/list`` / ``discover``).
+    the scan (and with it, ``tools/list`` / ``discover``); each one that failed
+    to import is appended to *failed* as (name, file, reason).
     """
     results: list[tuple[str, dict]] = []
     seen: set[str] = set()
-    _failed.clear()
     for p in _iter_gist_files():
         declared = _declared_tools(p)
         if not declared:
             continue
-        mod = _try_import_gist(p)
+        mod = _try_import_gist(p, failed)
         if mod is None:
             continue
         for tname in declared:

@@ -1781,6 +1781,8 @@ def build_instruction_parts() -> dict:
 
     from . import gists
 
+    failed: list[tuple[str, Path, str]] = []
+    owned = gists.scan_owned_tools(failed)
     head = [_EXEC_MODEL]
     # Browser section only if the browser object exists in the namespace
     if "browser" in __main__.__dict__:
@@ -1789,11 +1791,8 @@ def build_instruction_parts() -> dict:
     return {
         "head": head,
         "tail": [_PEERS_MODEL, _deps_hint(), _PLAYBOOK, _reference()],
-        "tools": [[t["name"], gist] for gist, t in gists.scan_owned_tools()],
-        "failed": [
-            [name, f"{name} ({p}: {reason})"]
-            for name, p, reason in gists.failed_imports()
-        ],
+        "tools": [[t["name"], gist] for gist, t in owned],
+        "failed": [[name, f"{name} ({p}: {reason})"] for name, p, reason in failed],
         "gists": [
             [name, f"  {gists.import_hint(name, defaults=False)}  {doc[:70]}"]
             for name, doc in gists.scan()
@@ -1842,16 +1841,17 @@ def _format_tool_line(owners: list[str]) -> str | None:
 
 
 def _format_failed_line(entries: list[str]) -> str | None:
-    """One line naming each gist whose import raised and why, held to `_FAILED_LINE_MAX`; None with none."""
+    """One line naming each gist whose import raised and why, held to `_FAILED_LINE_MAX` and counting the entries cut; None with none."""
     if not entries:
         return None
-    line = (
+    lead = (
         "Gists that failed to import, so their tools are missing "
-        f"(`import NAME` in exec shows the traceback): {'; '.join(entries)}."
+        "(`import NAME` in exec shows the traceback): "
     )
-    if len(line) <= _FAILED_LINE_MAX:
-        return line
-    return line[: _FAILED_LINE_MAX - 4] + " ..."
+    room = _FAILED_LINE_MAX - len(lead) - 1
+    # Each entry held to half the room, so the first is always shown whole.
+    cut = [e if len(e) <= room // 2 else e[: room // 2 - 4] + " ..." for e in entries]
+    return f"{lead}{_fit_names(cut, room, ' and {n} more')}."
 
 
 def _gist_listing(gists: list[tuple[str, str]], room: int) -> str | None:

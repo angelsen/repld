@@ -691,8 +691,9 @@ def _instruction_budget() -> None:
         len(text) <= h.INSTRUCTIONS_BUDGET
         and text.endswith(h._reference())
         and "failed to import" in text
-        and "bad0 (" in text,
-        f"60 tools, 60 gists and five long import failures: {len(text)} fits, the failures named",
+        and "bad0 (" in text
+        and "and 4 more." in text,
+        f"60 tools, 60 gists and five long import failures: {len(text)} fits, the first named, the rest counted",
     )
     hid = h.render_instructions(failed, hidden={f"bad{i}" for i in range(5)})
     assert_true(
