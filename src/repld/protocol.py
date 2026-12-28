@@ -210,7 +210,8 @@ TOOLS = [
     {
         "name": "browser_navigate",
         "description": (
-            "Navigate a tab to a URL. Returns observation (the tree, then network + console delta). "
+            "Navigate a tab to a URL. Returns observation (the new page's tree, or a changes: diff and "
+            "the tree's node count when the URL is unchanged, then network + console delta). "
             "Blocked on iframe targets (would destroy embedded app session). Use click/fetch instead. "
             "Pass force=true to override."
         ),
