@@ -1554,3 +1554,18 @@ Seen and not changed: the service pane prints the gist's API listing after every
 (four calls, four listings); the stub's docstring cuts the peer's first line mid-word
 ("the calle (peer stub for peer-svc)"); `--check` ends an `unchecked` stub with
 "regenerate with `repld gist stub ... --force`", which is not what a stopped peer needs.
+
+## Pre-release folds, 2026-12-28
+
+Six slices, each a builder seat's branch landed by `s2 detach land` with the check green
+(phase 19, `make fmt`, basedpyright, nesting depth 4). One line per slice; the evidence is the
+land's log under `~/.local/state/s2/detach/`.
+
+| Slice | Landed | Tester | Evidence |
+|---|---|---|---|
+| sig-render: a gist signature renders the positional-only `/`, a long default as `<long>`, no defaults in the instructions | ff22336f | none | `s2-detach-land-3dd9b7ab-1798445330.log` |
+| site-audit: the docs site held against `help.py` and the code | 8d841571 | none | `s2-detach-land-e641de9f-1798445991.log` |
+| lint-shadow: `gist lint` names a shadowed skill dir, an unserved gist gets only why | c4aa4928 | none | `s2-detach-land-9af96a70-1798446906.log`; the first attempt's log (`...-1798446469.log`) ends unfinished, cause not confirmed |
+| import-quiet-2: importing a gist prints no API; stub `--check`, staticmethod, registry guard (finished the OOM-dead `import-quiet` seat's branch) | edb23b3f | none | `s2-detach-land-98cf7244-1798449054.log`; the first attempt (`...-1798448135.log`) failed in phase 6 beside another suite |
+| doc-dedup-2: the browser guide's Behavior recap dropped, one home per doc text (finished the OOM-dead `doc-dedup` seat's branch) | e4657c04 | none | `s2-detach-land-b1ab0500-1798450173.log` |
+| boot-shadow-keep: a project file named like a stdlib module cannot kill boot (`-P` on kernel launches, `kernel._install_import_paths`), with the tester's three kept cases ported | e69c2cc9 | `test-boot-shadow-2`: LAND, three Keep cases; `test-boot-shadow` died with a partial report | `s2-detach-land-25b8ecab-1798454532.log`; tester dirs `~/.claude/jobs/0c1c9ab5/tmp`, `~/.claude/jobs/7359efaf/tmp` |
