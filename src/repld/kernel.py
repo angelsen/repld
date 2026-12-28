@@ -1430,7 +1430,7 @@ def _start_loop() -> tuple[asyncio.AbstractEventLoop, int]:
 
 
 def _boot_runtime(sock_path: Path, display: bool) -> None:
-    """Event queue, event log, tee, .env, gists: everything before user code runs."""
+    """Event queue, event log, tee, .env, venv: everything before the builtins and gists."""
     _raise_nofile_limit()
     # The queue is the TUI's, and only the TUI's. Headless, the event log's
     # sink is the sole consumer, so skip the queue rather than paying a put +
@@ -1490,27 +1490,6 @@ def _boot_runtime(sock_path: Path, display: bool) -> None:
 
     # Before gists and `repld_init.py`: every user cell runs guarded from byte 1.
     killguard.install()
-
-    # The project's own packages import in every kernel, not only one run as
-    # `python -m repld`; first, as `-m` puts it, so the gist dirs land before it.
-    cwd = os.getcwd()
-    if cwd not in sys.path:
-        sys.path.insert(0, cwd)
-
-    # 2c. Set up gist directories on sys.path with auto-reload.
-    from . import gists as _gists
-
-    # `paths.gist_dirs()` defines this precedence (local before global);
-    # `gist_lint` resolves against the same call.
-    _gists.install(paths.gist_dirs())
-
-    # 2d. Check gist dependencies before IPC starts. Prompts when this kernel
-    # has a terminal; headless it reports what's missing and installs nothing.
-    from . import gist_deps as _gist_deps
-
-    missing = _gist_deps.scan_deps()
-    if missing:
-        _gist_deps.install_deps(missing)
 
 
 _NOFILE_CAP = 65536
@@ -1598,6 +1577,31 @@ def _inject_builtins(loop: asyncio.AbstractEventLoop) -> None:
             "`repld`.",
             file=sys.stderr,
         )
+
+
+def _install_import_paths() -> None:
+    """Put the gist dirs, then the project dir, ahead of the stdlib on `sys.path`.
+
+    Runs after every import repld makes for itself at boot (`_inject_builtins`
+    loads pydoc, peer, runtime and browser; dashboard and the gist modules load
+    here), and kernels start under `python -P` (`bind.repld_argv`), so a
+    project `pydoc.py` shadows the stdlib for user code only.
+    """
+    from . import dashboard, gist_deps, gists  # noqa: F401
+
+    cwd = os.getcwd()
+    if cwd not in sys.path:
+        sys.path.insert(0, cwd)
+
+    # `paths.gist_dirs()` defines this precedence (local before global);
+    # `gist_lint` resolves against the same call.
+    gists.install(paths.gist_dirs())
+
+    # Prompts when this kernel has a terminal; headless it reports what's
+    # missing and installs nothing. Before IPC starts.
+    missing = gist_deps.scan_deps()
+    if missing:
+        gist_deps.install_deps(missing)
 
 
 def _start_services(
@@ -1824,6 +1828,7 @@ def run_kernel(
     try:
         _boot_runtime(sock_path, display)
         _inject_builtins(loop)
+        _install_import_paths()
         dashboard_port = _start_services(loop, sock_path, display)
         stop = _start_watchdog(loop, loop_thread_id, sock_path, dashboard_port)
         # A slow or failed bootstrap must not leave a cold bridge with no cache.

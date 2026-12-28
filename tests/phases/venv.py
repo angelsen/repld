@@ -485,7 +485,7 @@ def phase_16_venv_binding(_kernel: Kernel) -> None:
         # when ours is one: unbound, sys.executable is the stable interpreter ---
         assert_eq(
             bind.repld_argv(["--no-display"]),
-            [sys.executable, "-m", "repld", "--no-display"],
+            [sys.executable, "-P", "-m", "repld", "--no-display"],
             "unbound: the running interpreter launches the child",
         )
         os.environ[bind.SENTINEL] = "1"

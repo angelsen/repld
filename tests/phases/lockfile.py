@@ -590,6 +590,7 @@ def phase_5_init(_kernel: Kernel) -> None:
         _init_tool_cached(tmp)
 
         _init_guide_example(tmp)
+        _stdlib_named_files(tmp)
 
         # 6. The flag is gone, not silently ignored.
         rc = _repld(tmp, "--init", "repld_init.py")
@@ -763,6 +764,38 @@ def _check_guide_example(tmp: Path, how: str) -> None:
         ["server"],
         f"{how}: one task, labelled server",
     )
+
+
+def _stdlib_named_files(tmp: Path) -> None:
+    """A project holding `pydoc.py`, `traceback.py` and `shutil.py` boots hand-started and under `repld start`,
+    while user code still imports the project's `calendar.py` and `mymod`."""
+    shadows = ("pydoc", "traceback", "shutil")
+    for name in shadows:
+        (tmp / f"{name}.py").write_text(f"raise SystemExit('SHADOWED {name}')\n")
+    (tmp / "calendar.py").write_text("WHOSE = 'project'\n")
+    (tmp / "mymod.py").write_text("Y = 1\n")
+    probe = "import calendar, mymod; print(calendar.WHOSE, mymod.Y)"
+    try:
+        k = Kernel(tmp)
+        try:
+            ran = _repld(tmp, "exec", probe)
+            assert_eq(ran.stdout.strip(), "project 1", f"hand-started ({ran.stderr!r})")
+        finally:
+            k.stop()
+        started = _repld(tmp, "start")
+        assert_eq(started.returncode, 0, f"repld start ({started.stderr!r})")
+        try:
+            ran = _repld(tmp, "exec", probe)
+            assert_eq(ran.stdout.strip(), "project 1", f"repld start ({ran.stderr!r})")
+        finally:
+            _repld(tmp, "stop")
+        print(
+            "  ✓ a project pydoc.py/traceback.py/shutil.py boots hand-started and "
+            "under repld start; calendar.py and mymod still import from the project"
+        )
+    finally:
+        for name in (*shadows, "calendar", "mymod"):
+            (tmp / f"{name}.py").unlink()
 
 
 def _init_tool_cached(tmp: Path) -> None:

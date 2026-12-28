@@ -389,8 +389,8 @@ def clean_env(environ: dict[str, str], dotenv_keys: set[str]) -> dict[str, str]:
 
 
 def start_command(cwd: str) -> list[str]:
-    """The argv that starts a headless kernel for the project at `cwd`."""
-    return [sys.executable, "-m", "repld", "--project", cwd, "start"]
+    """The argv that starts a headless kernel for the project at `cwd`; `-P` keeps the caller's cwd off `sys.path`."""
+    return [sys.executable, "-P", "-m", "repld", "--project", cwd, "start"]
 
 
 def _control_path() -> str:

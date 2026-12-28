@@ -43,6 +43,7 @@ import importlib
 import importlib.metadata
 import importlib.util
 import sys
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -219,8 +220,6 @@ def ensure_deps_on_path() -> None:
 
 def _read_project_name(pyproject: Path) -> str | None:
     """Read `[project] name` from pyproject.toml."""
-    import tomllib
-
     try:
         data = tomllib.loads(pyproject.read_text("utf-8"))
         return data.get("project", {}).get("name")
