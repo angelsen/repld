@@ -3967,8 +3967,9 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
     presses, one whose target never gets one fails unpressed, and a click that
     gets none says the page may be painting slowly, in a visible iframe too.
     After such a check a drop target the press shows is pressed toward, and
-    one that never holds still fails unpressed. A fixed iframe inside a
-    zero-height clipping box is rendered, and a click in it lands.
+    one that never holds still fails unpressed, as does one that by its second
+    check matches twice, has left the DOM or is behind an open dialog. A fixed
+    iframe inside a zero-height clipping box is rendered, and a click in it lands.
     """
     _check_chrome("phase 6 unrendered frame")
     import http.server
@@ -3998,7 +3999,7 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
             elif path == "/drop":
                 body = (
                     "<script>drops=0</script><button id=src>src</button>"
-                    "<div id=z style='width:200px;height:100px'"
+                    "<div id=z class=z style='width:200px;height:100px'"
                     " onmouseup='drops++'></div>"
                 )
             elif path == "/reveal":
@@ -4007,6 +4008,19 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
                     "<div id=z style='display:none;width:200px;height:100px'"
                     " onmouseup='drops++'></div>"
                     "<script>src.onmousedown=()=>z.style.display='block'</script>"
+                )
+            elif path == "/zone":
+                body = (
+                    "<div id=z style='display:none;width:200px;height:100px'"
+                    " onmouseup=\"parent.postMessage('drop','*')\"></div>"
+                    "<script>onmessage=()=>z.style.display='block'</script>"
+                )
+            elif path == "/reveal-frame":
+                body = (
+                    "<button id=src>src</button>"
+                    f"{frame.replace('/frame', '/zone')}"
+                    "<script>src.onmousedown=()=>frames[0].postMessage('show','*')"
+                    "</script>"
                 )
             elif path == "/moving":
                 body = (
@@ -4130,11 +4144,12 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
             "print(f\"mounted|{await page.js('[downs, drops]')}\")\n"
             "await page.close()\n"
             "from repld.browser import inject as _inj\n"
-            "_call, _checks, _stalled = _inj.call_engine, 0, {2}\n"
+            "_call, _checks, _stalled, _during = _inj.call_engine, 0, {2}, {}\n"
             "async def _stalling(tab, fn, *a, **kw):\n"
             "    global _checks\n"
             "    if fn is _inj._ACTIONABLE_FN:\n"
             "        _checks += 1\n"
+            "        if _checks in _during: await _during[_checks]()\n"
             "        if _checks in _stalled: await asyncio.sleep(60)\n"
             "    return await _call(tab, fn, *a, **kw)\n"
             f"page = await browser.open('http://127.0.0.1:{ports[0]}/drop')\n"
@@ -4237,6 +4252,49 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
         assert_true(
             rows.get("cancel") == "1|0|True",
             f"a click cancelled mid-wait takes its engine call with it ({out!r})",
+        )
+
+        # Check 2 is the stalled target. The twin comes during it, since check 3
+        # follows the second lookup; the other two come as check 3 starts. The
+        # dialog closes once check 3 has failed on it: left open, it would refuse
+        # a wrong press too, and `downs` would prove nothing.
+        out = h.exec(
+            "async def _twin(): await page.js('z.after(z.cloneNode())')\n"
+            "async def _gone(): await page.js('setTimeout(()=>z.remove(),300)')\n"
+            "async def _dialog():\n"
+            "    page._session._open_dialog = {'type': 'alert', 'message': 'hi'}\n"
+            "    asyncio.get_running_loop().call_soon(setattr, page._session, '_open_dialog', None)\n"
+            "_inj.call_engine = _stalling\n"
+            "try:\n"
+            "    for name, path, to, during in (\n"
+            "        ('twin', 'drop', '.z', {2: _twin}),\n"
+            "        ('gone', 'moving', '#z', {3: _gone}),\n"
+            "        ('dialog', 'drop', '#z', {3: _dialog}),\n"
+            "        ('frame', 'reveal-frame', '#z', {}),\n"
+            "    ):\n"
+            f"        page = await browser.open(f'http://127.0.0.1:{ports[0]}/{{path}}')\n"
+            "        _checks, _stalled, _during = 0, {2}, during\n"
+            "        try: r = await page.drag('#src', to)\n"
+            "        except RuntimeError as e: r = f'{type(e).__name__}: {e}'\n"
+            "        await asyncio.sleep(0.2)\n"
+            "        print(f\"{name}|{await page.js('[downs, msgs]')}|{r}\")\n"
+            "        await page.close()\n"
+            "finally: _inj.call_engine = _call\n"
+        )
+        rows = dict(re.findall(r"^([\w-]+)\|(.*)$", out, re.MULTILINE))
+        for name, error in (
+            ("twin", "AmbiguousSelectorError"),
+            ("gone", "detached from the DOM mid-action"),
+            ("dialog", "DialogPendingError"),
+        ):
+            assert_true(
+                rows.get(name, "").startswith("[0, []]|") and error in rows[name],
+                f"a drag after a stalled check fails unpressed on {name} ({out!r})",
+            )
+        assert_true(
+            rows.get("frame", "").startswith("[1, ['drop']]|"),
+            f"a drag after a stalled check to a frame's target its press shows"
+            f" presses and drops once ({out!r})",
         )
         print("  ✓ unrendered frame: below the fold the click lands, else it says why")
     finally:

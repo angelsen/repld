@@ -21,7 +21,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - `browser.open()` and `browser_open` returned the blank tab (a 1-node `RootWebArea` receipt, `location.href` `about:blank`) when the document took longer than about half a second to arrive. The call now waits for the tab to leave its blank document (up to 15 s) before the ready signal is read.
-- A click, hover, drag, type or select in a cross-origin iframe outside the viewport hung for 30 s: Chrome renders no such frame, and the wait for the element to be stable needs one. The element is now scrolled into view and the action goes on; a frame that stays clipped or hidden, or a hidden tab with `auto_front = False`, is an error saying so after about 2.5 s. A click or other action on a page that paints fewer than two frames in about 2.5 s is an error too, saying the page may be painting very slowly, in a visible iframe as on the top page; a drag whose drop target gets no such frame fails without pressing.
+- A click, hover, drag, type or select in a cross-origin iframe outside the viewport hung for 30 s: Chrome renders no such frame, and the wait for the element to be stable needs one. The element is now scrolled into view and the action goes on; a frame that stays clipped or hidden, or a hidden tab with `auto_front = False`, is an error saying so after about 2.5 s. A click or other action on a page that paints fewer than two frames in about 2.5 s is an error too, saying the page may be painting very slowly, in a visible iframe as on the top page; a drag whose drop target gets no such frame before the press fails without pressing.
 
 ### Removed
 
