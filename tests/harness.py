@@ -80,6 +80,12 @@ class ThrowawayChrome:
         if self.binary is None:
             return False
         self.profile_dir = Path(tempfile.mkdtemp(prefix="repld-test-chrome-"))
+        # The kernel subscribes with `Browser.setDownloadBehavior` "default",
+        # which follows the profile's folder: unset, the developer's ~/Downloads.
+        prefs = self.profile_dir / "Default" / "Preferences"
+        prefs.parent.mkdir()
+        download_dir = str(self.profile_dir / "downloads")
+        prefs.write_text(json.dumps({"download": {"default_directory": download_dir}}))
         self.proc = subprocess.Popen(
             [
                 self.binary,
