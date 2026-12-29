@@ -82,7 +82,7 @@
 
 - [ ] **A click in an in-process `visibility:hidden` iframe says "clicked" and delivers nothing** (tester `repld.oopif-raf-test`, 2 of 2, 2026-12-29; on master before ce54a82f too).
 
-- [ ] **`_kill_test_renderers` (`tests/phases/browser.py`) kills the renderers of every `repld-test-chrome-` profile on the machine**, so two phase 6 runs at once can crash each other's tabs (the oopif-raf tester saw 3 tab crashes, 2026-12-29; read in the code plus timing, not isolated).
+- [x] **`_kill_test_renderers` (`tests/phases/browser.py`) kills the renderers of every `repld-test-chrome-` profile on the machine**, so two phase 6 runs at once can crash each other's tabs (the oopif-raf tester saw 3 tab crashes, 2026-12-29; read in the code plus timing, not isolated). Scoped to the run's own profile (`REPLD_TEST_CHROME_PROFILE`, exact `--user-data-dir`), `phase_6_renderer_kill_scope` its case; two concurrent `--phases 6` runs passed 6 of 6 over 3 rounds (15c5abf6).
 
 - [ ] **Closing a tab mid-wait ends the action up to 2.2 s later, and at 2.4 s the error says "iframe is clipped or hidden" for a closed tab** (oopif-raf tester, 7ada755d, 2026-12-29; master not compared).
 
