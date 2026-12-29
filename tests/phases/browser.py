@@ -3288,8 +3288,9 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
     child is in `browser.tabs`, its console error reaches `browser_console`,
     the tree inlines it, a navigate that creates one still completes quickly,
     and closing the parent leaves no child. A `get()` or `watch()` tab on the
-    same page gains none. The frames' ends, nesting, owner, churn, downloads,
-    reconnect and auth are the `_check_frame_*` helpers' below."""
+    same page gains none. The frames' ends, nesting, owner, crash, hold on the
+    tab's receipts, churn, downloads, reconnect and auth are the
+    `_check_frame_*` helpers' below."""
     _check_chrome("phase 6 open attaches frames")
     import http.server
     import threading
@@ -3309,6 +3310,9 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
                 self.end_headers()
                 self.wfile.write(b"x")
                 return
+            if self.path == "/hang":
+                time.sleep(20)
+                return
             if self.path.startswith("/auth") and not self.headers.get("Authorization"):
                 self.send_response(401)
                 self.send_header("WWW-Authenticate", 'Basic realm="r"')
@@ -3321,6 +3325,9 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
                 body = (
                     "<button>frame-button</button><script>console.error('frame boom');"
                     "onmessage = e => { if (e.data === 1) console.error('frame poked');"
+                    " else if (e.data === 2) fetch('/hang');"
+                    " else if (e.data === 3)"
+                    " { const t = Date.now(); while (Date.now() - t < 6000); }"
                     " else location.href = e.data }</script>"
                 )
             elif self.path.startswith("/n1"):
@@ -3335,6 +3342,7 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
                 body = (
                     "<h1>parent-heading</h1>"
                     "<button id=poke onclick=\"f.contentWindow.postMessage(1, '*')\">poke</button>"
+                    "<button id=busy onclick=\"f.contentWindow.postMessage(3, '*')\">busy</button>"
                     '<button id=dl onclick="f.contentWindow.postMessage('
                     "'/dl' + location.pathname, '*')\">dl</button>"
                     f'<iframe id=f src="http://localhost:{port_box[0]}/frame"></iframe>'
@@ -3460,10 +3468,13 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
         _check_frame_nested_late(h, base, port)
         _check_frame_owner_follows_tab(h, base)
         _check_frame_console_log_only(h, base)
+        _check_frame_crash_log_only(h, base)
+        _check_frame_never_holds_tab(h, base)
         _check_frame_churn(h, base, port)
         _check_frame_download_routing(kernel, h, base)
         _check_frame_watcher_leaves(kernel, h, base)
         _check_frame_auth(h, base, port)
+        _check_frame_give_up_spares_redial(h, base)
         _check_frame_reconnect(h, base, port)
     finally:
         h.b.close()
@@ -3661,6 +3672,82 @@ def _check_frame_console_log_only(h: _BridgeHarness, base: str) -> None:
     )
 
 
+def _check_frame_crash_log_only(h: _BridgeHarness, base: str) -> None:
+    """An auto-attached frame's renderer crash pushes nothing; the tab's next
+    receipt names it. A watched frame's push is `phase_6_oopif_crash`'s."""
+    tid = _open_for_frames(h, f"{base}/crash")
+    frame = _wait_iframes(h, 1)[0][0]
+    pid = _renderer_pid_of(h, frame)
+    if pid is None or pid == _renderer_pid_of(h, tid):
+        print(f"  - open frames: frame renderer not pinned down ({pid}), skipping")
+        return
+    os.kill(pid, signal.SIGKILL)
+    assert_true(
+        not _heard_push(h, "tab_crashed", "", 2),
+        "an auto-attached frame's crash pushes nothing",
+    )
+    receipt = content_text(h.tool("browser_click", {"target": tid, "selector": "h1"}))
+    assert_true(
+        f"(tab {frame} has crashed; " in receipt,
+        f"and its tab's receipt names it ({receipt!r})",
+    )
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ open frames: an auto-attached frame's crash is log-only")
+
+
+def _check_frame_never_holds_tab(h: _BridgeHarness, base: str) -> None:
+    """A click on a tab returns without waiting for its auto-attached frame's
+    pending fetch (else the 5 s settle timeout) or busy main thread (else until
+    it is free), which the receipt and the tree name; a watched frame's fetch
+    is waited for."""
+
+    def click(selector: str) -> tuple[float, str]:
+        t0 = time.monotonic()
+        resp = h.tool("browser_click", {"target": tid, "selector": selector})
+        return time.monotonic() - t0, content_text(resp)
+
+    tid = _open_for_frames(h, f"{base}/busy")
+    frame = _wait_iframes(h, 1)[0][0]
+    unread = f"(frame {frame} did not answer in "
+    took, receipt = click("#busy")
+    assert_true(
+        took < 3 and unread in receipt and "changes: none" in receipt,
+        f"a click that makes its frame busy for 6 s returns first ({took:.2f} s, {receipt!r})",
+    )
+    tree = content_text(h.tool("browser_tree", {"target": tid}))
+    assert_true(
+        "parent-heading" in tree and unread in tree,
+        f"browser_tree names the frame it could not read ({tree!r})",
+    )
+    tree = content_text(h.tool("browser_tree", {"target": frame}))
+    assert_true("frame-button" in tree, f"the frame's own waits for it ({tree!r})")
+    tree = content_text(h.tool("browser_tree", {"target": tid}))
+    assert_true(
+        "frame-button" in tree and unread not in tree,
+        f"and the tab's reads it once it answers ({tree!r})",
+    )
+
+    poll = "f.contentWindow.postMessage(2, '*'); 1"
+    h.tool("browser_js", {"target": tid, "code": poll})
+    time.sleep(0.3)
+    fast, _ = click("h1")
+    host = base.replace("127.0.0.1", "localhost")
+    h.tool("browser_watch", {"pattern": f"{host}/frame*"})
+    slow, _ = click("h1")
+    assert_true(
+        fast < 3 and slow > 5,
+        f"a pending fetch holds no click until its frame is watched ({fast:.2f} s, {slow:.2f} s)",
+    )
+    h.tool("browser_detach", {"pattern": f"{host}/frame*"})
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    h.exec(
+        "for _b in browser.peek()._browsers.values(): _b._session._pattern_owners.clear()"
+    )
+    print(
+        f"  ✓ open frames: a click waits for no busy ({took:.2f} s) or polling ({fast:.2f} s) frame"
+    )
+
+
 def _check_frame_churn(h: _BridgeHarness, base: str, port: int) -> None:
     """Of 120 frames added 15 ms apart, 110 removed within 60 ms, exactly the
     ten that stay are attached, each once."""
@@ -3728,6 +3815,42 @@ def _check_frame_download_routing(kernel: Kernel, a: _BridgeHarness, base: str) 
             a.exec(behavior % {"behavior": "default", "eventsEnabled": True})
             b.b.close()
     print("  ✓ open frames: a frame's download is told to whoever clicked its tab")
+
+
+def _check_frame_give_up_spares_redial(h: _BridgeHarness, base: str) -> None:
+    """Giving up on a busy frame's tree while its read redials a dropped
+    WebSocket leaves the redial running: no tab is lost. `connect` is slowed
+    to a remote browser's, or the redial ends before the wait does."""
+    tid = _open_for_frames(h, f"{base}/redial")
+    assert_eq(len(_wait_iframes(h, 1)), 1, "the frame is attached")
+    out = h.exec(
+        "import asyncio\n"
+        "from repld.browser.observe import compose_tree\n"
+        f"_t = await browser.get({tid!r})\n"
+        "await _t.js(\"f.contentWindow.postMessage(3, '*'); 1\")\n"
+        "_s = _t._session.browser_session\n"
+        "_connect, _ws, _had = _s.connect, _s._ws, len(_s._sessions)\n"
+        "async def _slow(**kw):\n"
+        "    await asyncio.sleep(1)\n"
+        "    return await _connect(**kw)\n"
+        "_s.connect = _slow\n"
+        "_tree = asyncio.create_task(compose_tree(_t, _s, frame_wait_s=0.6))\n"
+        "await asyncio.sleep(0.3)\n"
+        "_ws.transport.abort()\n"
+        "_lines = (await _tree)[0]\n"
+        "for _ in range(100):\n"
+        "    if _s._is_connected() and len(_s._sessions) == _had: break\n"
+        "    await asyncio.sleep(0.1)\n"
+        "_s.connect = _connect\n"
+        "print(any('did not answer in 0.6 s' in ln for ln in _lines), len(_s._sessions) == _had)"
+    )
+    assert_eq(
+        out.strip().splitlines()[-1],
+        "True True",
+        "the frame is given up on, and every tab is attached again",
+    )
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ open frames: giving up on a frame leaves the redial it started running")
 
 
 def _check_frame_reconnect(h: _BridgeHarness, base: str, port: int) -> None:

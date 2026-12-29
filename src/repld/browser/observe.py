@@ -12,8 +12,9 @@ import asyncio
 import base64
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import urlparse
 
 from . import captcha as captcha_mod
@@ -162,6 +163,15 @@ _IFRAME_ROLES = frozenset({"Iframe", "IframePresentational"})
 # Guards a pathological/cyclic frame graph, not a depth seen in practice.
 # Real nesting (an embedded widget inside an embedded widget) runs 2-3 deep.
 _MAX_FRAME_DEPTH = 6
+
+# How long a receipt waits with no answer from any frame its tab attached by
+# itself. Measured on headless Chrome 159: 2-10 ms for a small frame, 100-142 ms
+# for 1,200 nodes.
+_RECEIPT_FRAME_WAIT_S = 0.25
+
+# The same for `browser_tree`, whose caller asked for the tree: the first
+# snapshot of 30 frames injects 30 engines and took 0.58 s to its first answer.
+_TREE_FRAME_WAIT_S = 2.0
 
 
 async def _content_frame_id(tab: Tab, backend_node_id: int) -> str | None:
@@ -321,15 +331,64 @@ async def compose_aria_tree(
     if not iframe_children:
         return lines, []
 
-    child_trees: dict[str, list[str]] = {}
-    for child in iframe_children:
+    async def read(child: Tab) -> list[str]:
         try:
-            child_trees[child.target_id] = await build_aria_tree(child)
+            return await build_aria_tree(child)
         except TabCrashedError as exc:
-            child_trees[child.target_id] = [f"({exc})"]
+            return [f"({exc})"]
+
+    read_trees = await _read_children(iframe_children, read, _TREE_FRAME_WAIT_S)
+    child_trees = {
+        tid: [_unread_line(tid, _TREE_FRAME_WAIT_S)] if t is None else t
+        for tid, t in read_trees.items()
+    }
     return (
         _inline_iframe_lines(lines, iframe_children, child_trees),
         iframe_children,
+    )
+
+
+async def _read_children[T](
+    children: list[Tab], read: Callable[[Tab], Coroutine[Any, Any, T]], wait_s: float
+) -> dict[str, T | None]:
+    """`read` of each child by target_id, None for a frame given up on.
+
+    Only a frame its tab attached by itself (`CDPSession.is_inherited_frame`)
+    is given up on, once no such frame has answered for `wait_s`: nobody asked
+    for it, so its busy renderer must not hold up its tab. One somebody watched
+    or took is waited for.
+    """
+    result: dict[str, T | None] = dict.fromkeys(c.target_id for c in children)
+    tasks = {
+        asyncio.create_task(read(c), name="repld-frame-read"): c.target_id
+        for c in children
+        if c._session.is_inherited_frame
+    }
+    pending = set(tasks)
+    try:
+        while pending:
+            done, pending = await asyncio.wait(
+                pending, timeout=wait_s, return_when=asyncio.FIRST_COMPLETED
+            )
+            if not done:
+                break
+            for task in done:
+                result[tasks[task]] = task.result()
+    finally:
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    for child in children:
+        if child.target_id not in tasks.values():
+            result[child.target_id] = await read(child)
+    return result
+
+
+def _unread_line(target_id: str, wait_s: float) -> str:
+    """The line that stands for the tree of a frame `_read_children` gave up on."""
+    return (
+        f"(frame {target_id} did not answer in {wait_s:g} s, its tree was not read; "
+        f"browser_tree {target_id} waits for it)"
     )
 
 
@@ -476,25 +535,29 @@ async def compose_tree(
     tab: Tab,
     session: BrowserSession,
     max_depth: int = 8,
-) -> tuple[list[str], list[Tab], dict[str, TreeSig]]:
+    frame_wait_s: float = _TREE_FRAME_WAIT_S,
+) -> tuple[list[str], list[Tab], dict[str, TreeSig | None]]:
     """Build accessibility tree with iframe children inlined.
 
-    Returns (lines, iframe_child_tabs, signatures keyed by target_id).
+    Returns (lines, iframe_child_tabs, signatures keyed by target_id), a
+    signature None for a frame `_read_children` gave up on after `frame_wait_s`.
     """
 
     # Get base tree
     lines, sig = await build_tree_sig(tab, max_depth=max_depth)
-    sigs: dict[str, TreeSig] = {tab.target_id: sig}
+    sigs: dict[str, TreeSig | None] = {tab.target_id: sig}
     iframe_children = await _discover_iframe_children(tab, session)
 
     if not iframe_children:
         return lines, [], sigs
 
     child_trees: dict[str, list[str]] = {}
-    for child in iframe_children:
-        child_lines, child_sig = await _child_tree_sig(child, max_depth - 2)
-        child_trees[child.target_id] = child_lines
-        sigs[child.target_id] = child_sig
+    read_trees = await _read_children(
+        iframe_children, lambda c: _child_tree_sig(c, max_depth - 2), frame_wait_s
+    )
+    for tid, read in read_trees.items():
+        unread = [_unread_line(tid, frame_wait_s)], None
+        child_trees[tid], sigs[tid] = read or unread
     return (
         _inline_iframe_lines(lines, iframe_children, child_trees),
         iframe_children,
@@ -1089,9 +1152,9 @@ class Observation:
     filechoosers: list[dict] = field(default_factory=list)
     # Captcha widgets in the page after the mutation (see `captcha.detect`).
     captchas: list[captcha_mod.Captcha] = field(default_factory=list)
-    # One `TabCrashedError` text per crashed iframe child, which a diffed
+    # One line per iframe child that crashed or did not answer, which a diffed
     # receipt prints in place of the tree lines that carry them.
-    crashed_frames: list[str] = field(default_factory=list)
+    frame_notes: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -1109,10 +1172,11 @@ class PreObservation:
     # sufficient. These were two separate fields until the cutoff moved to
     # `events`; they only ever held the same values, in both construction sites.
     snapshots: dict[str, int] = field(default_factory=dict)
-    # target_id to AX-tree signature for the observation diff. None (the
-    # browser_open path constructs PreObservation directly) suppresses the
-    # diff rather than reporting a fresh document as all-appeared.
-    tree_sigs: dict[str, TreeSig] | None = None
+    # target_id to AX-tree signature for the observation diff, None for a frame
+    # that did not answer. None for the whole (the browser_open path constructs
+    # PreObservation directly) suppresses the diff rather than reporting a
+    # fresh document as all-appeared.
+    tree_sigs: dict[str, TreeSig | None] | None = None
     url: str = ""
     # The armed MutationObserver's token, None when the engine can't inject.
     # `post_observe` reads it back to catch presentational reveals the AX
@@ -1170,11 +1234,14 @@ async def pre_observe(tab: Tab, session: BrowserSession) -> PreObservation:
     for t in all_tabs:
         t._session._dialog_log.clear()
         t._session._filechooser_log.clear()
-    tree_sigs: dict[str, TreeSig] | None = {}
+    tree_sigs: dict[str, TreeSig | None] | None = {}
     try:
         _, tree_sigs[tab.target_id] = await build_tree_sig(tab, max_depth=8)
-        for child in iframe_children:
-            _, tree_sigs[child.target_id] = await _child_tree_sig(child, 6)
+        read_trees = await _read_children(
+            iframe_children, lambda c: _child_tree_sig(c, 6), _RECEIPT_FRAME_WAIT_S
+        )
+        for tid, read in read_trees.items():
+            tree_sigs[tid] = read[1] if read else None
     except Exception:
         tree_sigs = None
     return PreObservation(
@@ -1311,23 +1378,26 @@ def _diff_one(pre: TreeSig, post: TreeSig) -> tuple[Counter, Counter, list[tuple
 
 
 def tree_diff_lines(
-    pre_sigs: dict[str, TreeSig],
-    post_sigs: dict[str, TreeSig],
+    pre_sigs: dict[str, TreeSig | None],
+    post_sigs: dict[str, TreeSig | None],
     main_target: str,
 ) -> list[str]:
     """Render the appeared/gone/changed summary, main tab first.
 
     An iframe present on only one side reads as its whole tree
     appearing/disappearing, which is accurate: the frame itself came or went.
+    One whose signature is None on either side was not read, and is left out.
     """
     detail: list[str] = []
     totals = [0, 0, 0]
     targets = [main_target] + [t for t in post_sigs if t != main_target]
     targets += [t for t in pre_sigs if t not in post_sigs]
     for target in targets:
-        added, removed, changed = _diff_one(
-            pre_sigs.get(target) or Counter(), post_sigs.get(target) or Counter()
-        )
+        pre = pre_sigs.get(target, Counter())
+        post = post_sigs.get(target, Counter())
+        if pre is None or post is None:
+            continue
+        added, removed, changed = _diff_one(pre, post)
         totals[0] += sum(added.values())
         totals[1] += sum(removed.values())
         totals[2] += sum(n for *_, n in changed)
@@ -1511,7 +1581,7 @@ def format_observation(obs: Observation, *, tree: bool = False) -> str:
         )
         if not diffed:
             parts.extend("  " + line for line in obs.tree[:1])
-        parts.extend(f"  ({crash})" for crash in obs.crashed_frames)
+        parts.extend("  " + note for note in obs.frame_notes)
 
     # Network
     parts.append("")
@@ -1547,7 +1617,9 @@ async def post_observe(
     all_tabs = [tab] + pre.iframe_children
 
     # Settle across target + iframe children
-    settle_ms = await settle(all_tabs, timeout=timeout, quiet=quiet)
+    settle_ms = await settle(
+        [tab] + _settling_frames(pre.iframe_children), timeout=timeout, quiet=quiet
+    )
 
     if tab._session.crashed:
         # A mutation that ran on a crashed tab raised before reaching here, so this crash was this action's.
@@ -1557,7 +1629,9 @@ async def post_observe(
 
     # Build composed tree. Re-discovers iframes, which may differ from
     # pre.iframe_children if the mutation added/removed one.
-    tree_lines, fresh_iframes, post_sigs = await compose_tree(tab, session)
+    tree_lines, fresh_iframes, post_sigs = await compose_tree(
+        tab, session, frame_wait_s=_RECEIPT_FRAME_WAIT_S
+    )
 
     # Diff needs a pre signature *and* the same document. After a navigation
     # the whole tree is new, and reporting it as a few hundred appearances
@@ -1585,8 +1659,8 @@ async def post_observe(
     # target_id rather than object identity.
     pre_ids = {t.target_id for t in all_tabs}
     new_iframes = [f for f in fresh_iframes if f.target_id not in pre_ids]
-    if new_iframes:
-        settle_ms += await settle(new_iframes, timeout=timeout, quiet=quiet)
+    if settling := _settling_frames(new_iframes):
+        settle_ms += await settle(settling, timeout=timeout, quiet=quiet)
 
     # Deltas use the post-mutation iframe set so a newly-appeared iframe's
     # network/console activity isn't silently dropped (a stale/missing
@@ -1621,11 +1695,9 @@ async def post_observe(
         dialogs=dialogs,
         filechoosers=filechoosers,
         captchas=captchas,
-        crashed_frames=[
-            str(f._session._crashed_error())
-            for f in fresh_iframes
-            if f._session.crashed
-        ],
+        frame_notes=_build_frame_notes(
+            fresh_iframes, pre.tree_sigs or {}, post_sigs, changes
+        ),
     )
 
     text = format_observation(obs, tree=tree)
@@ -1640,3 +1712,32 @@ async def post_observe(
         text = extra_header + "\n\n" + text
 
     return text
+
+
+def _settling_frames(frames: list[Tab]) -> list[Tab]:
+    """The frames an action on their tab waits for: not one the tab attached by
+    itself, whose long poll would hold every receipt to the settle timeout."""
+    return [f for f in frames if not f._session.is_inherited_frame]
+
+
+def _build_frame_notes(
+    frames: list[Tab],
+    pre_sigs: dict[str, TreeSig | None],
+    post_sigs: dict[str, TreeSig | None],
+    changes: list[str] | None,
+) -> list[str]:
+    """A line per frame whose part of the receipt is missing: it crashed, or
+    its tree was not read after the action, or not before it."""
+    notes: list[str] = []
+    for frame in frames:
+        tid = frame.target_id
+        if frame._session.crashed:
+            notes.append(f"({frame._session._crashed_error()})")
+        elif post_sigs[tid] is None:
+            notes.append(_unread_line(tid, _RECEIPT_FRAME_WAIT_S))
+        elif pre_sigs.get(tid, Counter()) is None and changes != [_NAVIGATED_LINE]:
+            notes.append(
+                f"(frame {tid} did not answer before the action, "
+                "its changes are not listed)"
+            )
+    return notes

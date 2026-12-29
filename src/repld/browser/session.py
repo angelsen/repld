@@ -478,8 +478,13 @@ class BrowserSession:
                 async with self._reconnect_lock:
                     pass
             else:
-                # Connection died. Reconnect and retry.
-                await self._reconnect()
+                # Connection died. Reconnect and retry. In a task of its own: a caller
+                # cancelled midway (`observe._read_children`) would lose every tab.
+                redial = asyncio.create_task(self._reconnect(), name="repld-reconnect")
+                # Retrieved here, or a failure after that cancel is pushed as `bg_task_error`.
+                redial.add_done_callback(lambda t: t.cancelled() or t.exception())
+                await asyncio.wait({redial})
+                redial.result()
             # Remap session_id if it changed during reconnect
             if session_id and session_id in self._session_remap:
                 session_id = self._session_remap[session_id]

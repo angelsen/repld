@@ -1378,6 +1378,9 @@ nested inside another OOPIF is attached but not inlined).
 A browser.open() or tab.take() tab attaches its own out-of-process iframes as
 it finds them; a get() or watch() tab's are attached only by a browser.watch
 pattern, since a human may be on that tab.  release() keeps the attached ones.
+An action on the tab does not wait for frames it attached by itself: their
+requests are left running, and one too busy to give its tree is a line saying
+so in place of it.  Watch a frame's URL to have actions wait for it.
 """
 
 

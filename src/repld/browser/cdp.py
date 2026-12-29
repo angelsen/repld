@@ -1081,8 +1081,9 @@ class CDPSession:
     @property
     def is_inherited_frame(self) -> bool:
         """Whether this is an iframe attached only because its tab is `agent`,
-        by no watch and no `take()` of its own: its console and its end are
-        log-only, since nobody asked to be told of it."""
+        by no watch and no `take()` of its own. Nobody asked for it, so its
+        console, its crash and its end are log-only, and an action on its tab
+        does not wait for it (`observe._read_children`, `_settling_frames`)."""
         return self.owner_from_opener and self.target_info.get("type") == "iframe"
 
     def _task_claim(self) -> Session | None:
@@ -1543,7 +1544,8 @@ class CDPSession:
                     self.browser_session.fail_tab_pending(
                         self._session_id, self._crashed_error
                     )
-                _push_tab_crashed(self)
+                if not self.is_inherited_frame:
+                    _push_tab_crashed(self)
 
             if method == "Inspector.targetReloadedAfterCrash":
                 self.crashed = False
