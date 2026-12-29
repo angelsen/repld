@@ -3352,6 +3352,10 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
                     + ("-acts" if self.path.startswith("/acts") else "")
                     + '"></iframe>'
                 )
+                if self.path.startswith("/acts"):
+                    body += "<input id=own type=file aria-label=own-upload>"
+                if self.path.startswith("/acts-two"):
+                    body += f'<iframe src="http://a.localhost:{port_box[0]}/frame"></iframe>'
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
@@ -3477,6 +3481,10 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
         _check_frame_never_holds_tab(h, base)
         _check_frame_ref_routing(h, base)
         _check_frame_ref_watched(h, base)
+        _check_frame_ref_gate(h, base)
+        _check_frame_ref_drag_refused(h, base)
+        _check_frame_ref_touch(h, base)
+        _check_frame_ref_choosers(h, base)
         _check_frame_churn(h, base, port)
         _check_frame_download_routing(kernel, h, base)
         _check_frame_watcher_leaves(kernel, h, base)
@@ -3910,6 +3918,146 @@ def _check_frame_ref_watched(h: _BridgeHarness, base: str) -> None:
         "for _b in browser.peek()._browsers.values(): _b._session._pattern_owners.clear()"
     )
     print("  ✓ frame refs: a watched frame's ref works on its shared tab")
+
+
+def _js_value(h: _BridgeHarness, tid: str, code: str) -> object:
+    """What `code` evaluates to in the target `tid`, through `browser_js`."""
+    return json.loads(
+        content_text(h.tool("browser_js", {"target": tid, "code": code}))
+    )["result"]
+
+
+def _check_frame_ref_gate(h: _BridgeHarness, base: str) -> None:
+    """A click planned on a pinned tab with its frame's ref asks on the tab's
+    pill, not in the frame: declined it raises with no click delivered,
+    accepted it clicks once."""
+    tid = _open_for_frames(h, f"{base}/acts")
+    frame = _wait_iframes(h, 1)[0][0]
+    ref = _act_refs(h, tid)["act-button"]
+    _js_value(h, frame, "clicks = 0; b.addEventListener('click', () => clicks++); 1")
+    prompt = (
+        "(a => a && a.style.display === 'block' ?"
+        " document.getElementById('__repld_gate_prompt').textContent : '')"
+        "(document.getElementById('__repld_gate_area'))"
+    )
+    h.exec(f"t = await browser.get({tid!r})\nawait t.pin('frame gate')")
+    for answer, outcome, clicks in (
+        (False, "ActionDeclined", 0),
+        (True, "clicked:", 1),
+    ):
+        out = h.exec(
+            "import asyncio, json\n"
+            "import repld.gates as _g\n"
+            "_ids = []\n"
+            f"_act = await t.plan_click({ref!r})\n"
+            "_task = asyncio.ensure_future(_act.gate(on_open=_ids.append))\n"
+            "_shown = ''\n"
+            "for _ in range(100):\n"
+            f"    _shown = await t.js({prompt!r})\n"
+            "    if _ids and _shown: break\n"
+            "    await asyncio.sleep(0.05)\n"
+            f"_in_frame = await _act.tab.js(\"!!document.getElementById('__repld_gate_prompt')\")\n"
+            "_before = await _act.tab.js('clicks')\n"
+            f"_g.resolve_gate(_ids[0], {answer})\n"
+            "try: _res = str(await _task)\n"
+            "except Exception as _e: _res = type(_e).__name__\n"
+            "print('GATE', json.dumps([_act.tab.target_id, _shown, _in_frame, _before, _res]))"
+        )
+        m = re.search(r"GATE (\[.*\])", out)
+        assert m, f"the gate cell printed its result ({out!r})"
+        target, shown, in_frame, before, res = json.loads(m.group(1))
+        assert_eq(target, frame, "the click is planned in the frame")
+        assert_true(
+            "Allow this action?" in shown and "act-button" in shown and not in_frame,
+            f"the prompt is on the page alone ({shown!r}, in the frame: {in_frame})",
+        )
+        assert_eq(before, 0, "nothing is clicked while the gate is open")
+        assert_true(res.startswith(outcome), f"answered {answer}: {outcome} ({res!r})")
+        assert_eq(_js_value(h, frame, "clicks"), clicks, f"clicks after {answer}")
+    h.exec("await t.unpin()\nawait t.close()")
+    print("  ✓ frame refs: a gated click asks on the tab's pill, clicks once accepted")
+
+
+def _check_frame_ref_drag_refused(h: _BridgeHarness, base: str) -> None:
+    """A drag with one end a frame's ref and the other in a second frame, at a
+    point or at a plain selector is refused with no press in any document."""
+    tid = _open_for_frames(h, f"{base}/acts-two")
+    docs = [tid, *(frame for frame, _ in _wait_iframes(h, 2))]
+    assert_eq(len(docs), 3, "both frames are attached")
+    refs = _act_refs(h, tid)
+    for doc in docs:
+        _js_value(h, doc, "downs = 0; onmousedown = () => { downs++ }; 1")
+    for source, to in (
+        (refs["act-button"], refs["frame-button"]),
+        (refs["act-button"], "20,20"),
+        (refs["act-button"], "#poke"),
+        ("#poke", refs["act-button"]),
+    ):
+        text = content_text(
+            h.tool("browser_drag", {"target": tid, "from": source, "to": to})
+        )
+        assert_true(
+            "cannot drag between frames" in text,
+            f"a drag from {source} to {to} is refused ({text!r})",
+        )
+    downs = [_js_value(h, doc, "downs") for doc in docs]
+    assert_eq(downs, [0, 0, 0], "with no press in any document")
+    for name in ("poke", "act-button", "frame-button"):
+        h.tool("browser_click", {"target": tid, "selector": refs[name]})
+    downs = [_js_value(h, doc, "downs") for doc in docs]
+    assert_eq(downs, [1, 1, 1], "each counter counts a click in its own document")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ frame refs: a drag to a second frame, a point or a selector is refused")
+
+
+def _check_frame_ref_touch(h: _BridgeHarness, base: str) -> None:
+    """`tap` and `scroll` on the tab with its frame's ref touch and scroll the
+    frame, leaving the tab, itself tall enough to scroll, where it was."""
+    tid = _open_for_frames(h, f"{base}/acts")
+    frame = _wait_iframes(h, 1)[0][0]
+    refs = _act_refs(h, tid)
+    for doc in (tid, frame):
+        _js_value(
+            h,
+            doc,
+            "touched = 0; addEventListener('touchstart', () => { touched++ });"
+            " document.body.style.height = '3000px'; 1",
+        )
+    h.exec(f"await (await browser.get({tid!r})).tap({refs['act-button']!r})")
+    touched = [_js_value(h, doc, "touched") for doc in (tid, frame)]
+    assert_eq(touched, [0, 1], "the tap's touchstart fires in the frame alone")
+    h.exec(f"await (await browser.get({tid!r})).scroll({refs['act-drop']!r}, dy=60)")
+    deadline = time.monotonic() + 3
+    while not _js_value(h, frame, "scrollY > 0") and time.monotonic() < deadline:
+        time.sleep(0.1)
+    moved = [_js_value(h, doc, "scrollY > 0") for doc in (tid, frame)]
+    assert_eq(moved, [False, True], "the scroll moves the frame, not the tab")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ frame refs: tap and scroll land in the frame")
+
+
+def _check_frame_ref_choosers(h: _BridgeHarness, base: str) -> None:
+    """With the tab's chooser open and then its frame's, `browser_set_files` on
+    the tab answers the frame's first and the tab's own next."""
+    tid = _open_for_frames(h, f"{base}/acts")
+    frame = _wait_iframes(h, 1)[0][0]
+    refs = _act_refs(h, tid)
+    for name in ("own-upload", "act-upload"):
+        h.tool("browser_click", {"target": tid, "selector": refs[name]})
+
+    def names() -> list[object]:
+        return [
+            _js_value(h, tid, "[...own.files].map(f => f.name).join()"),
+            _js_value(h, frame, "[...u.files].map(f => f.name).join()"),
+        ]
+
+    first, second = Path(__file__), Path(__file__).with_name("core.py")
+    h.tool("browser_set_files", {"target": tid, "paths": [str(first)]})
+    assert_eq(names(), ["", first.name], "the first files go to the frame's input")
+    h.tool("browser_set_files", {"target": tid, "paths": [str(second)]})
+    assert_eq(names(), [second.name, first.name], "the second to the tab's own")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ frame refs: two open choosers are answered frame first, then tab")
 
 
 def _check_frame_churn(h: _BridgeHarness, base: str, port: int) -> None:
