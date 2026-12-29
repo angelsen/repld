@@ -274,7 +274,9 @@ function(selectors) {
   if (!all.length) throw new Error("repld:none");
   let el = all[0];
   if (all.length > 1) {
-    const visible = all.filter(e => injected.elementState(e, "visible").matches);
+    // Ranked as if this frame were visible (the `true`): a hidden iframe is
+    // `_ACTIONABLE_FN`'s refusal to name, not an ambiguity.
+    const visible = all.filter(e => injected.elementState(e, "visible", true).matches);
     if (visible.length !== 1)
       throw injected.strictModeViolationError(used, visible.length ? visible : all);
     el = visible[0];
@@ -511,12 +513,17 @@ async def selector_exists(tab: Tab, selector: str) -> bool:
 
 
 # Also collects the `__repld_note` expando a `defer_note` resolve left behind:
-# one call instead of a separate read.
+# one call instead of a separate read.  The engine judges visibility inside its
+# own document only, so the iframes around it are walked here; `frameElement` is
+# null in a cross-origin frame, which therefore counts as visible.
 _ACTIONABLE_FN = """
 async function(node, states) {
   const note = node.__repld_note;
   delete node.__repld_note;
-  return { state: await this.checkElementStates(node, states), note: note || 0 };
+  let frameVisible = true;
+  for (let w = this.window; frameVisible && w.frameElement; w = w.parent)
+    frameVisible = this.utils.isElementVisible(w.frameElement);
+  return { state: await this.checkElementStates(node, states, frameVisible), note: note || 0 };
 }
 """
 
@@ -803,14 +810,25 @@ def _to_repld_selector(sel: str) -> str:
     return " >> ".join(parts)
 
 
+# The 'ai' mode prints a link relative to the document's base.  The reader knows
+# that base from the tab's URL, except in a frame, under a `<base href>` and in
+# an `about:blank` popup (its opener's base), where a `/baseURI` line
+# (Playwright's own spelling) opens the snapshot.
+_SNAPSHOT_FN = """
+function(el) {
+  const doc = this.document;
+  const text = this.ariaSnapshot(el || doc.documentElement, { mode: "ai" });
+  const bare = url => url.split("#")[0];
+  const inferable = this.window === this.window.top && bare(doc.baseURI) === bare(doc.URL);
+  if (inferable || !text.includes("- /url: ") || !/^https?:/.test(doc.baseURI)) return text;
+  return "- /baseURI: " + doc.baseURI + "\\n" + text;
+}
+"""
+
+
 async def aria_snapshot(tab: Tab) -> str:
     """Playwright `ariaSnapshot` in 'ai' mode: YAML with `[ref=...]` handles."""
-    result = await call_engine(
-        tab,
-        "function() { return this.ariaSnapshot(this.document.documentElement,"
-        ' {mode: "ai"}); }',
-        [],
-    )
+    result = await call_engine(tab, _SNAPSHOT_FN, [])
     if "exceptionDetails" in result:
         detail = result["exceptionDetails"].get("exception", {}).get("description", "")
         raise RuntimeError(f"ariaSnapshot failed: {_strip_stack(detail)}")
@@ -837,11 +855,7 @@ async def scoped_aria_snapshot(tab: Tab, backend_node_id: int) -> str:
     object_id = resolved.get("object", {}).get("objectId")
     if object_id is None:
         raise RuntimeError(f"could not resolve backendNodeId {backend_node_id}")
-    result = await call_engine(
-        tab,
-        "function(el) { return this.ariaSnapshot(el, {mode: 'ai'}); }",
-        [{"objectId": object_id}],
-    )
+    result = await call_engine(tab, _SNAPSHOT_FN, [{"objectId": object_id}])
     if "exceptionDetails" in result:
         detail = result["exceptionDetails"].get("exception", {}).get("description", "")
         raise RuntimeError(f"ariaSnapshot failed: {_strip_stack(detail)}")

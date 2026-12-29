@@ -6078,8 +6078,8 @@ def phase_6_select_option(kernel: Kernel) -> None:
 
 
 def phase_6_aria_ref_roundtrip(kernel: Kernel) -> None:
-    """browser_tree refs act as selectors, die on navigation with a hint, and
-    mode='ax' keeps the ref-less CDP tree."""
+    """browser_tree refs act as selectors, outlive an at= read elsewhere on the
+    page, die on navigation with a hint, and mode='ax' keeps the ref-less CDP tree."""
     _check_chrome("phase 6 aria-ref roundtrip")
     h = _BridgeHarness(kernel)
     try:
@@ -6097,6 +6097,28 @@ def phase_6_aria_ref_roundtrip(kernel: Kernel) -> None:
             f"_t = await browser.get({tid!r})\nprint('HIT', await _t.js('window.hit'))"
         )
         assert_true("HIT 1" in out, f"the ref click landed (got {out!r})")
+
+        two = h.open_tab(
+            "<body style='margin:0'><button style='width:90px;height:40px'>One</button>"
+            "<button>Two</button>"
+        )
+        tree = content_text(h.tool("browser_tree", {"target": two}))
+        m = re.search(r'button "Two" \[ref=(f\d+e\d+)\]', tree)
+        assert_true(m is not None, f"the snapshot names the second button ({tree!r})")
+        seeded = content_text(h.tool("browser_tree", {"target": two, "at": "20,20"}))
+        assert_true(
+            '"One"' in seeded and '"Two"' not in seeded,
+            f"the at= read is rooted at the first button alone (got {seeded!r})",
+        )
+        resp = h.tool(
+            "browser_click",
+            {"target": two, "selector": f"aria-ref={m.group(1)}"},  # type: ignore[union-attr]
+        )
+        first = content_text(resp).splitlines()[0]
+        assert_true(
+            first.startswith("clicked:"),
+            f"an at= read keeps the page snapshot's other refs (got {first!r})",
+        )
 
         h.tool(
             "browser_navigate",
@@ -6118,6 +6140,115 @@ def phase_6_aria_ref_roundtrip(kernel: Kernel) -> None:
         print("  ✓ aria-ref roundtrip: click by ref, dead-ref hint, ax mode intact")
     finally:
         h.close()
+
+
+def phase_6_engine_frame_facts(kernel: Kernel) -> None:
+    """What the engine cannot know about a frame, repld tells it or the reader.
+
+    The engine judges visibility inside one document, so a `visibility:hidden`
+    same-origin iframe is refused by the walk over the iframes around it, where
+    the click used to report `clicked:` and deliver nothing. It prints links
+    relative to the document's base, so a tree whose base the tab's URL does not
+    give (`<base href>`, an `about:blank` popup, an inlined out-of-process frame)
+    opens with `/baseURI`.
+    """
+    _check_chrome("phase 6 engine frame facts")
+    import http.server
+    import threading
+
+    class _Frame(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            page = f"<iframe src='{frame_url}'></iframe>"
+            if self.path == "/frame":
+                page = "<a href=/checkout>pay</a>"
+            body = f"{page}<i>{_MARKER}</i>".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Frame)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    frame_url = f"http://localhost:{srv.server_port}/frame"
+    h = _BridgeHarness(kernel)
+    try:
+        inner = "<button id=b onclick=parent.hits++>b</button>"
+        for style, hits in (("", 1), ("visibility:hidden", 0)):
+            tid = h.open_tab(
+                f"<script>hits=0</script><iframe style='{style}' srcdoc='{inner}'></iframe>"
+            )
+            msg = content_text(
+                h.tool("browser_click", {"target": tid, "selector": "#b"})
+            )
+            want = "clicked:" if hits else "element not visible"
+            assert_true(want in msg, f"iframe style {style!r}: {want!r} (got {msg!r})")
+            out = h.exec(
+                f"_t = await browser.get({tid!r})\nprint('HITS', await _t.js('hits'))"
+            )
+            assert_true(
+                f"HITS {hits}" in out, f"style {style!r}: {hits} hits ({out!r})"
+            )
+
+        link = "<a href='https://cdn.example/b/x'>x</a>"
+        tid = h.open_tab(link)
+        tree = content_text(h.tool("browser_tree", {"target": tid}))
+        assert_true(
+            "/url: https://cdn.example/b/x" in tree and "/baseURI" not in tree,
+            f"a link off the page's origin stays absolute, with no base line ({tree!r})",
+        )
+        tid = h.open_tab(f"<base href='https://cdn.example/b/'>{link}")
+        tree = content_text(h.tool("browser_tree", {"target": tid}))
+        assert_true(
+            "- /baseURI: https://cdn.example/b/" in tree and "/url: x" in tree,
+            f"a <base href> page names the base its links are relative to ({tree!r})",
+        )
+
+        h.exec(f"await browser.watch({frame_url + '*'!r})")
+        out = h.exec(
+            f"_t = await browser.open('http://127.0.0.1:{srv.server_port}/frame#h')\n"
+            "print('OPENER', *await _t.tree(), sep='\\n')\n"
+            "await _t.js(\"document.body.innerHTML = '<a href=/pop>pop</a>';"
+            " history.replaceState(0, '', location.pathname);"
+            " const w = open('about:blank'); w.document.body.innerHTML = document.body.innerHTML; 1\")\n"
+            "_p = await browser.get('about:blank*')\n"
+            "print('POPUP', *await _p.tree(), sep='\\n')\n"
+            "await _p.close(); await _t.close()"
+        )
+        opener, _, popup = out.partition("POPUP")
+        assert_true(
+            "/url: /checkout" in opener and "/baseURI" not in opener,
+            f"a fragment in the URL calls for no base line ({out!r})",
+        )
+        assert_true(
+            f"- /baseURI: http://127.0.0.1:{srv.server_port}/frame" in popup,
+            f"an about:blank popup names the base it took from its opener ({out!r})",
+        )
+        page_url = f"http://127.0.0.1:{srv.server_port}/?{_MARKER}"
+        opened = content_text(h.tool("browser_open", {"url": page_url}))
+        m = re.search(r"target: (\S+)", opened)
+        assert_true(m is not None, f"browser_open names its target ({opened!r})")
+        tid = m.group(1)  # type: ignore[union-attr]
+        deadline = time.monotonic() + 5
+        while True:
+            tree = content_text(h.tool("browser_tree", {"target": tid}))
+            if "/checkout" in tree or time.monotonic() > deadline:
+                break
+            time.sleep(0.1)
+        assert_true(
+            re.search(
+                rf"iframe .*-> \S+\n\s+- /baseURI: {re.escape(frame_url)}\n", tree
+            )
+            is not None,
+            f"an inlined out-of-process frame names its own base ({tree!r})",
+        )
+        print("  ✓ engine frame facts: hidden iframe refused, /baseURI where needed")
+    finally:
+        h.exec(f"await browser.detach({frame_url + '*'!r})")
+        h.close()
+        srv.shutdown()
 
 
 def phase_6_engine_reinjection(kernel: Kernel) -> None:

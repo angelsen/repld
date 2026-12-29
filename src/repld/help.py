@@ -624,7 +624,11 @@ no entry does what its line says.
   tab.tree(mode='aria', *, at=None, in_crop=None)             → list[str]
       A standalone read: no settle, no observation pipeline.
       mode='aria' refs ([ref=eN], used as aria-ref=eN selectors) live until
-      the next snapshot, navigation, or reattach.  It cannot see inside a
+      the next whole-page snapshot, navigation, or reattach (an at= read
+      keeps them).  A link's /url is relative to the page's URL, or to the
+      /baseURI line when there is one (a frame, a <base href> page, an
+      about:blank popup); a link to
+      another origin stays absolute.  It cannot see inside a
       same-process cross-origin iframe; a tree stopping flat at a bare Iframe
       leaf is that gap, and mode='ax' (no refs) is the retry.  Both modes
       cross out-of-process iframes (one level: an OOPIF nested inside another
@@ -947,7 +951,7 @@ text= matching: exact (whitespace-normalized) text content, with an exact
   aria-label match as fallback when the text form matches nothing.
 
 aria-ref= lifetime: refs come from the last tab.tree() / browser_tree aria
-  snapshot and die on the next snapshot, navigation, or reattach — a dead ref
+  snapshot and die on the next whole-page one, navigation, or reattach; a dead ref
   errors telling you to take a fresh snapshot, it never polls.
 
 getBy*() chaining (.filter(), a second getBy*() call) is refused with

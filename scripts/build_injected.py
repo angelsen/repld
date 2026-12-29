@@ -13,7 +13,7 @@ from pathlib import Path
 BUILD_CACHE = Path("~/.cache/repld-build").expanduser()
 # The build refuses to run against any other checkout: the bundle must be
 # reproducible from the recorded pin, or the vendored engine can't be audited.
-PLAYWRIGHT_COMMIT = "4126cf5a4a22cc1cfab7d535bfceba6bcf131946"
+PLAYWRIGHT_COMMIT = "602ecb864aa7e1c362406cc23ed9820346c556d1"
 PLAYWRIGHT_URL = "https://github.com/microsoft/playwright.git"
 # Private to this script: a shared gclone checkout moves on `gclone update`.
 PLAYWRIGHT_CHECKOUT = BUILD_CACHE / f"playwright-{PLAYWRIGHT_COMMIT[:12]}"

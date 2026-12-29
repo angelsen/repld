@@ -17,9 +17,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A pushState or hash-only URL change is diffed like any mutation on the same document; it was labelled "page navigated, tree replaced".
 - A receipt's network section prints failed and 4xx/5xx requests each, the first 8 others, and the rest as one count line naming `browser_network`; it printed every request.
 - A receipt counts errors by their first line, so one Error message logged from two call sites is one line with `(x2)`.
+- The vendored Playwright engine is the 2026-12-28 one (was 2026-08-20). In `browser_tree`: a required field reads `[required]`; a dialog, table or other container keeps its name; text a closed `<details>` hides is left out; an `<option label>` reads as its label. A 2,811-line tree takes about 40 ms where it took about 56.
+- `browser_tree` prints a link to the page's own origin relative to it (`/url: /p/1`), and a relative `href` resolved (`/url: /x` for `href="x"`). A frame's tree, a page with a `<base href>` and an `about:blank` popup open with a `/baseURI:` line naming what their links are relative to.
+- Reading a point with `browser_tree(at=...)` no longer kills the refs of the last whole-page tree.
 
 ### Fixed
 
+- A click, type, select, hover or drag in a same-origin iframe its page hides (`visibility:hidden`) said it was done and delivered nothing. It is now an error, `element not visible after 2s`.
 - `browser.open()` and `browser_open` returned the blank tab (a 1-node `RootWebArea` receipt, `location.href` `about:blank`) when the document took longer than about half a second to arrive. The call now waits for the tab to leave its blank document (up to 15 s) before the ready signal is read.
 - A click, hover, drag, type or select in a cross-origin iframe outside the viewport hung for 30 s: Chrome renders no such frame, and the wait for the element to be stable needs one. The element is now scrolled into view and the action goes on; a frame that stays clipped or hidden, or a hidden tab with `auto_front = False`, is an error saying so after about 2.5 s. A click or other action on a page that paints fewer than two frames in about 2.5 s is an error too, saying the page may be painting very slowly, in a visible iframe as on the top page; a drag whose drop target gets no such frame before the press fails without pressing.
 
