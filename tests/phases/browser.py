@@ -3,7 +3,8 @@
 `smoketest.py` spawns a throwaway headless Chrome for this phase (see
 `harness.ThrowawayChrome`), isolated from whatever else is attached to the
 developer's own debug Chrome. A run without one fails; `REPLD_CHROME_PORT`
-is set to the spawned port. The checks touch only tabs they created
+is set to the spawned port and `REPLD_TEST_CHROME_PROFILE` to its profile
+dir. The checks touch only tabs they created
 themselves. Every one carries
 `_MARKER` in its URL, which is both how the watch pattern finds it and how
 `_close_marked_tabs` cleans up — including on the failure path, so a broken
@@ -2783,13 +2784,20 @@ def _proc_cmdline(d: Path) -> bytes:
         return b""
 
 
-def _test_renderer_pids() -> set[int]:
+def _test_renderer_pids(profile: str | None = None) -> set[int]:
+    """The renderer pids of the Chrome on `profile`, this run's throwaway one by default.
+
+    Matched on the exact `--user-data-dir` argument, so another run's throwaway
+    Chrome (its own `repld-test-chrome-` profile) is never listed. A renderer
+    rewrites its argv as one space-joined string, hence the split on both.
+    """
+    flag = f"--user-data-dir={profile or os.environ['REPLD_TEST_CHROME_PROFILE']}"
+    want = {b"--type=renderer", flag.encode()}
     return {
         int(d.name)
         for d in Path("/proc").iterdir()
         if d.name.isdigit()
-        and b"--type=renderer" in _proc_cmdline(d)
-        and b"repld-test-chrome-" in _proc_cmdline(d)
+        and want <= set(_proc_cmdline(d).replace(b"\0", b" ").split(b" "))
     }
 
 
@@ -2808,6 +2816,61 @@ def _kill_test_renderers() -> bool:
             break
         time.sleep(0.1)
     return bool(victims)
+
+
+def phase_6_renderer_kill_scope(kernel: Kernel) -> None:
+    """`_kill_test_renderers` kills this run's Chrome's renderers and never another
+    throwaway Chrome's: a second one's renderer pids stay and its tab still answers."""
+    _check_chrome("phase 6 renderer kill scope")
+    from harness import ThrowawayChrome
+    from websockets.sync.client import connect
+
+    other = ThrowawayChrome()
+    h = _BridgeHarness(kernel)
+    try:
+        assert_true(other.start(), "a second throwaway Chrome starts")
+        req = urllib.request.Request(
+            f"http://localhost:{other.port}/json/new?{_TEST_URL}", method="PUT"
+        )
+        with urllib.request.urlopen(req, timeout=5) as r:
+            ws_url = json.loads(r.read())["webSocketDebuggerUrl"]
+        deadline = time.monotonic() + 5
+        while not (spared := _test_renderer_pids(str(other.profile_dir))):
+            assert_true(time.monotonic() < deadline, "the second Chrome has a renderer")
+            time.sleep(0.1)
+        h.open_tab("<p>kill scope</p>")
+        mine = _test_renderer_pids()
+        assert_true(mine and not mine & spared, "each Chrome lists its own renderers")
+
+        assert_true(_kill_test_renderers(), "this run's renderers are killed")
+        assert_true(
+            not mine & _test_renderer_pids(), "this run's old renderers are gone"
+        )
+        survivors = _test_renderer_pids(str(other.profile_dir))
+        assert_true(
+            spared <= survivors,
+            f"every renderer of the other Chrome lives ({spared - survivors} gone)",
+        )
+        with connect(ws_url, max_size=None, open_timeout=5) as ws:
+            ws.send(
+                json.dumps(
+                    {
+                        "id": 1,
+                        "method": "Runtime.evaluate",
+                        "params": {"expression": "1 + 1"},
+                    }
+                )
+            )
+            reply = json.loads(ws.recv(timeout=5))
+        assert_eq(
+            reply.get("result", {}).get("result", {}).get("value"),
+            2,
+            f"the other Chrome's tab answers ({reply!r})",
+        )
+        print("  ✓ renderer kill scope: another throwaway Chrome's tab survives")
+    finally:
+        h.close()
+        other.stop()
 
 
 def phase_6_tab_lifecycle_pushes(kernel: Kernel) -> None:

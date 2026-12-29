@@ -85,6 +85,7 @@ from phases.browser import (
     phase_6_receipt_console,
     phase_6_reconnect_push,
     phase_6_renderer_busy,
+    phase_6_renderer_kill_scope,
     phase_6_request_compaction,
     phase_6_same_process_iframe_ax,
     phase_6_scoped_lease,
@@ -261,6 +262,7 @@ PHASES = {
         phase_6_download_routing(k),
         phase_6_reconnect_push(k),
         phase_6_screencast(k),
+        phase_6_renderer_kill_scope(k),
         phase_6_tab_lifecycle_pushes(k),
         phase_6_oopif_crash(k),
         phase_6_click_arrival(k),
@@ -369,6 +371,7 @@ def main() -> int:
             chrome = ThrowawayChrome()
             if chrome.start():
                 os.environ["REPLD_CHROME_PORT"] = str(chrome.port)
+                os.environ["REPLD_TEST_CHROME_PROFILE"] = str(chrome.profile_dir)
                 print(f"== throwaway chrome on port {chrome.port} ==")
             else:
                 print(
