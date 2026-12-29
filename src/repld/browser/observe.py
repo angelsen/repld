@@ -300,9 +300,10 @@ async def build_tree(tab: Tab, max_depth: int = 6) -> list[str]:
 async def build_aria_tree(tab: Tab) -> list[str]:
     """Playwright ariaSnapshot ('ai' mode): YAML lines with `[ref=...]` handles.
 
-    Refs are usable as `aria-ref=<ref>` selectors in click/type until the next
-    snapshot, navigation, or reattach. Falls back to the AX tree when the
-    engine can't inject on this page (the AX tree needs no in-page JS).
+    Refs are usable as `aria-ref=<ref>` selectors in click/type until navigation,
+    reattach or the element's removal; a later snapshot gives a renamed element a
+    new ref. Falls back to the AX tree when the engine can't inject on this page
+    (the AX tree needs no in-page JS).
     """
     from . import inject
 

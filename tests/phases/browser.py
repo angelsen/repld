@@ -7321,7 +7321,8 @@ def phase_6_hidden_frame_actions(kernel: Kernel) -> None:
     the prototype setter need no visible frame, and a click there reported
     `clicked:` and delivered nothing. A page that redefines `frameElement` must
     not make that walk endless in the main-world tier, nor one in an
-    out-of-process iframe that redefines `parent` too.
+    out-of-process iframe that redefines `parent` too, and the cap that ends it
+    must leave room to find a hidden iframe 50 levels up.
     """
     _check_chrome("phase 6 hidden frame actions")
     import http.server
@@ -7334,14 +7335,20 @@ def phase_6_hidden_frame_actions(kernel: Kernel) -> None:
     )
 
     redefined = (
-        "<body><button id=b onclick=hits++>b</button><script>hits=0;"
+        "<body><button id=b onclick=hits++ onmouseover=overs++ onmousedown=downs++>b</button>"
+        "<button id=e onmouseup=ups++>e</button><script>hits=overs=downs=ups=0;"
         "Object.defineProperty(window,'frameElement',{value:document.body});parent=%s</script>"
     )
     pages = {
         "/in": inner,
         "/self": redefined % "window",
         "/cycle": redefined % "{frameElement:document.body,parent:window}",
+        "/nest0": inner,
     }
+    for n in range(1, 50):
+        pages[f"/nest{n}"] = (
+            f"<body style='margin:0'><iframe src=/nest{n - 1} style='border:0'></iframe>"
+        )
 
     class _Pages(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -7355,13 +7362,15 @@ def phase_6_hidden_frame_actions(kernel: Kernel) -> None:
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Pages)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    nested_url = f"http://b.localhost:{srv.server_port}/self"
+    pages["/mid"] = f"<iframe src='{nested_url}'></iframe>"
     h = _BridgeHarness(kernel)
     try:
         h.exec(
             "import json\n"
-            "async def _framed(style, before=''):\n"
+            "async def _framed(style, before='', src='/in'):\n"
             f"    t = await browser.open('http://127.0.0.1:{srv.server_port}/')\n"
-            "    html = f\"{before}<iframe src=/in style='{style}'></iframe>\"\n"
+            "    html = f\"{before}<iframe src={src} style='{style}'></iframe>\"\n"
             "    await t.js(f'hits = changes = 0; document.body.innerHTML = {json.dumps(html)};'\n"
             "        ' await new Promise(r => document.querySelector(\"iframe\").onload = r); 1')\n"
             "    return t\n"
@@ -7414,7 +7423,20 @@ def phase_6_hidden_frame_actions(kernel: Kernel) -> None:
                 f"a click lands in an iframe {style or 'below the fold'} ({out!r})",
             )
 
-        def click_in_main_world(tid: str, what: str) -> None:
+        out = h.exec(
+            "_t = await _framed('visibility:hidden', src='/nest49')\n"
+            "print('click', await _try(_t.click('#b')))\n"
+            "print('HITS', await _t.js('hits'))\n"
+            "await _t.close()"
+        )
+        assert_true(
+            "click ERR element not visible after 2s" in out and "HITS 0" in out,
+            f"50 iframes deep, the outermost hidden: a click is refused ({out!r})",
+        )
+
+        def act_in_main_world(
+            tid: str, what: str, action: str, counters: str, want: str
+        ) -> None:
             out = h.exec(
                 "import asyncio\n"
                 "from repld.browser import inject as _inj\n"
@@ -7426,29 +7448,50 @@ def phase_6_hidden_frame_actions(kernel: Kernel) -> None:
                 "_t._exec = _no_world\n"
                 "_inj.invalidate(_t._session)\n"
                 "try:\n"
-                "    async with asyncio.timeout(6): print('click', await _try(_t.click('#b')))\n"
-                "    print('WORLD', _t._session._injected[None].world, await _t.js('hits'))\n"
+                f"    async with asyncio.timeout(6): print('did', await _try(_t.{action}))\n"
+                f"    print('WORLD', _t._session._injected[None].world, await _t.js({counters!r}), '.')\n"
                 "except TimeoutError: print('HUNG')\n"
             )
             assert_true(
-                "WORLD main 1" in out, f"{what}: a main-world click lands ({out!r})"
+                f"WORLD main {want} ." in out,
+                f"{what}: a main-world {action} lands once ({out!r})",
             )
+
+        def frame_target(src: str, url: str) -> str:
+            return h.exec(
+                f"_o = await _framed('', src='{src}')\n"
+                f"print((await browser.get('{url}', timeout=5)).target_id)"
+            ).split()[-1]
+
+        click = ("click('#b')", "hits", "1")
 
         for value in ("{}", "document.body"):
             tid = h.open_tab(
                 f"<script>hits=0;Object.defineProperty(window,'frameElement',{{value:{value}}})</script>"
                 "<body><button id=b onclick=hits++>b</button>"
             )
-            click_in_main_world(tid, f"frameElement = {value}")
+            act_in_main_world(tid, f"frameElement = {value}", *click)
         for path in ("/self", "/cycle"):
             url = f"http://localhost:{srv.server_port}{path}"
-            tid = h.exec(
-                f"_o = await _framed('')\n"
-                f"await _o.js(\"document.querySelector('iframe').src = '{url}'; 1\")\n"
-                f"print((await browser.get('{url}', timeout=5)).target_id)"
-            ).split()[-1]
-            click_in_main_world(tid, f"an out-of-process iframe's parent = {path[1:]}")
-            h.exec("await _o.close()")
+            what = f"an out-of-process iframe's parent = {path[1:]}"
+            for act in (
+                click,
+                ("hover('#b')", "overs", "1"),
+                ("drag('#b', '#e')", "[downs, ups]", "[1, 1]"),
+            ):
+                act_in_main_world(frame_target(url, url), what, *act)
+                h.exec("await _o.close()")
+        # Without the grant Chrome's Local Network Access check gives the inner
+        # frame an error page.
+        h.exec(
+            "_t = await _framed('')\n"
+            "await _t.grant_permissions(['loopbackNetwork'])\n"
+            "await _t.close()"
+        )
+        mid_url = f"http://a.localhost:{srv.server_port}/mid"
+        tid = frame_target(mid_url, nested_url)
+        act_in_main_world(tid, "an iframe two sites deep, parent = self", *click)
+        h.exec("await _o.close()")
         print("  ✓ hidden iframe: type and select land, a click is refused until shown")
     finally:
         h.close()
