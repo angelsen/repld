@@ -1439,8 +1439,10 @@ class Tab(TabQueryMixin):
 
         A drop target that only appears once the drag starts (drop zones) is
         handled: if *to* doesn't resolve up front, the drag begins and the
-        selector is re-resolved mid-gesture. So is a page painting too slowly
-        to check *to* up front; a *to* in a clipped iframe fails unpressed.
+        selector is re-resolved mid-gesture. A *to* that exists but gets no
+        painted frame in 0.5 s is checked again with the full wait before the
+        press; one that still gets none, or sits in a clipped iframe or a
+        hidden tab, fails unpressed.
 
         *dwell_ms* holds the pointer at the drop point (repeated same-position
         `mouseMoved` events) before releasing. Many editors run their own
@@ -1456,21 +1458,9 @@ class Tab(TabQueryMixin):
 
             # Resolve the drop point before pressing when it already exists;
             # a wrong-direction first nudge matters at 6 px drag scale.
-            deferred_target = False
-            try:
-                x2, y2, tgt_el, tgt_desc = await self._resolve_drag_point(
-                    to, timeout=0.5
-                )
-            except RuntimeError as exc:
-                # A press reveals neither a clipped iframe nor a hidden tab.
-                if (
-                    isinstance(exc, inject.NotRenderedError)
-                    and exc.cause != "slow_paint"
-                ):
-                    raise
-                deferred_target = True
-                x2 = y2 = 0.0
-                tgt_el, tgt_desc = None, str(to)
+            drop = await self._resolve_drop_before_press(to)
+            deferred_target = drop is None
+            x2, y2, tgt_el, tgt_desc = drop or (0.0, 0.0, None, str(to))
 
             await self._exec(
                 "Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x1, "y": y1}
@@ -1540,6 +1530,30 @@ class Tab(TabQueryMixin):
                 ),
                 warning=warning,
             )
+
+    async def _resolve_drop_before_press(
+        self, to: str | tuple[float, float]
+    ) -> tuple[float, float, inject.ResolvedElement | None, str] | None:
+        """The drop point, or None when *to* may be one the press mounts.
+
+        `NotRenderedError` propagates, so a drag that cannot check its target
+        never presses the source (a page may read press and release as a
+        click): a press reveals neither a clipped iframe nor a hidden tab, and
+        a slowly painting page gets its full wait here, not mid-gesture.
+        """
+        try:
+            return await self._resolve_drag_point(to, timeout=0.5)
+        except inject.NotRenderedError as exc:
+            if exc.cause != "slow_paint":
+                raise
+        except RuntimeError:
+            return None
+        try:
+            return await self._resolve_drag_point(to)
+        except inject.NotRenderedError:
+            raise
+        except RuntimeError:
+            return None
 
     async def _drag_initial_moves(
         self,

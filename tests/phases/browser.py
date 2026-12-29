@@ -3963,8 +3963,9 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
     click cancelled mid-wait leaves no `repld-actionable` task behind.
 
     A top-level page painting too slowly is stood in for by an engine call that
-    never answers: a drag whose first target check gets none presses and checks
-    again, and a click that gets none says the page may be painting slowly.
+    never answers: a drag whose first target check gets none checks again and
+    presses, one whose target never gets one fails unpressed, and a click that
+    gets none says the page may be painting slowly, in a visible iframe too.
     """
     _check_chrome("phase 6 unrendered frame")
     import http.server
@@ -3999,6 +4000,8 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
                 )
             elif path.startswith("/below"):
                 body = f'<div style="height:3000px"></div>{frame}'
+            elif path.startswith("/top"):
+                body = f"{frame}<button id=src>src</button>"
             else:
                 body = f'<div style="height:0;overflow:hidden">{frame}</div>'
                 body += "<button id=src>src</button>"
@@ -4116,8 +4119,26 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
             "    _checks, _stalled = 0, {1}\n"
             "    try: await page.click('#src')\n"
             "    except RuntimeError as e: print(f'slow-click|{e}')\n"
+            "    _checks, _stalled = 0, {2, 3}\n"
+            "    await page.js('downs = 0')\n"
+            "    try: await page.drag('#src', '#z')\n"
+            "    except RuntimeError as e: print(f\"slow-drag-fails|{await page.js('downs')}|{e}\")\n"
+            "    await page.close()\n"
+            "    for kind in ('oopif', 'inproc'):\n"
+            f"        page = await browser.open(f'http://127.0.0.1:{ports[0]}/top-{{kind}}')\n"
+            "        t = await _frame() if kind == 'oopif' else page\n"
+            "        _checks, _stalled = 0, {1}\n"
+            "        try: await t.click('#b')\n"
+            "        except RuntimeError as e: print(f'slow-frame-{kind}|{e}')\n"
+            "        if kind == 'inproc':\n"
+            "            _checks, _stalled = 0, {2}\n"
+            "            try: await page.drag('#src', '#b')\n"
+            "            except RuntimeError as e: print(f'slow-frame-drag-error|{e}')\n"
+            "            print(f\"slow-frame-drag|{_checks}|{await page.js('downs')}\")\n"
+            "        await page.close()\n"
+            "        while kind == 'oopif' and t._chrome_target_id in [k._chrome_target_id for k in browser.tabs]:\n"
+            "            await asyncio.sleep(0.05)\n"
             "finally: _inj.call_engine = _call\n"
-            "await page.close()\n"
             "def _waits(): return sum(k.get_name() == 'repld-actionable' for k in asyncio.all_tasks())\n"
             f"page = await browser.open('http://127.0.0.1:{ports[0]}/clipped-oopif')\n"
             "t = await _frame()\n"
@@ -4152,6 +4173,22 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
         assert_true(
             "may be painting very slowly" in rows.get("slow-click", ""),
             f"a click on a page that gave no frame says it may be slow ({out!r})",
+        )
+        assert_true(
+            rows.get("slow-drag-fails", "").startswith("0|")
+            and "may be painting very slowly" in rows["slow-drag-fails"],
+            f"a drag whose target never gets a frame fails before the press ({out!r})",
+        )
+        for kind in ("oopif", "inproc"):
+            assert_true(
+                "may be painting very slowly" in rows.get(f"slow-frame-{kind}", ""),
+                f"a click in a visible {kind} frame that gave no frame says it may"
+                f" be slow, not clipped ({out!r})",
+            )
+        # Check 1 is the source, 2 the stalled target, 3 the target again.
+        assert_true(
+            rows.get("slow-frame-drag") == "3|1",
+            f"a drag to a visible frame whose check got no frame presses ({out!r})",
         )
         assert_true(
             rows.get("cancel") == "1|0|True",

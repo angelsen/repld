@@ -55,8 +55,10 @@ class AmbiguousSelectorError(RuntimeError):
 class NotRenderedError(RuntimeError):
     """The element exists but Chrome painted too few frames to check it; `cause` says why.
 
-    `clipped_iframe` is inferred for any element in an iframe of a visible tab,
-    so a visible iframe on a slowly painting page reads as clipped too.
+    `clipped_iframe` is measured: the element's iframe has no part inside its
+    parent document's viewport and clip, or is hidden there, or its owner could
+    not be found. Only the immediate parent is measured, so a frame inside a
+    clipped frame that is itself in view reads as `slow_paint`.
     """
 
     def __init__(
@@ -614,7 +616,9 @@ async def _check_states(
             "is not being rendered by Chrome: its tab is hidden; bring the tab "
             "to the front"
         )
-    elif el.frame_id is not None or tab.type == "iframe":
+    elif (el.frame_id is not None or tab.type == "iframe") and await _is_frame_clipped(
+        tab, el
+    ):
         cause = "clipped_iframe"
         why = (
             "is not being rendered by Chrome: its iframe is clipped or hidden in "
@@ -630,6 +634,64 @@ async def _check_states(
     raise NotRenderedError(
         f"element not stable after {timeout:g}s: {selector} {why}", cause
     )
+
+
+# Runs on the iframe element in its parent document. Geometry only, so it
+# answers on a page that paints no frames; `checkVisibility` covers
+# `display: none`, `visibility: hidden` and `content-visibility`.
+_FRAME_IN_VIEW_FN = """
+function() {
+  if (!this.checkVisibility({visibilityProperty: true})) return false;
+  const win = this.ownerDocument.defaultView;
+  const r = this.getBoundingClientRect();
+  let l = Math.max(r.left, 0), t = Math.max(r.top, 0);
+  let rt = Math.min(r.right, win.innerWidth), b = Math.min(r.bottom, win.innerHeight);
+  for (let p = this.parentElement; p; p = p.parentElement) {
+    const s = win.getComputedStyle(p);
+    if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+    const q = p.getBoundingClientRect();
+    l = Math.max(l, q.left); t = Math.max(t, q.top);
+    rt = Math.min(rt, q.right); b = Math.min(b, q.bottom);
+  }
+  return rt > l && b > t;
+}
+"""
+
+
+async def _is_frame_clipped(tab: Tab, el: ResolvedElement) -> bool:
+    """True when the iframe holding `el` shows no part of itself in its parent.
+
+    An in-process frame's owner is in `tab`'s own session; an out-of-process
+    frame's is in its parent target's, found by `find_frame_owner`. An owner
+    that cannot be found or measured reads as clipped.
+    """
+    try:
+        if el.frame_id is not None:
+            cdp = tab._session
+            owner = await cdp.execute("DOM.getFrameOwner", {"frameId": el.frame_id})
+            backend_id = owner["backendNodeId"]
+        else:
+            browser_session = tab._session.browser_session
+            found = (
+                await browser_session.find_frame_owner(tab._chrome_target_id)
+                if browser_session is not None
+                else None
+            )
+            if found is None:
+                return True
+            cdp, backend_id = found
+        node = await cdp.execute("DOM.resolveNode", {"backendNodeId": backend_id})
+        result = await cdp.execute(
+            "Runtime.callFunctionOn",
+            {
+                "objectId": node["object"]["objectId"],
+                "functionDeclaration": _FRAME_IN_VIEW_FN,
+                "returnByValue": True,
+            },
+        )
+    except RuntimeError, KeyError:
+        return True
+    return result.get("result", {}).get("value") is not True
 
 
 async def resolve_actionable(
