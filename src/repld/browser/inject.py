@@ -19,7 +19,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from . import selector as selector_mod
 from .injected_source import SOURCE
@@ -53,7 +53,17 @@ class AmbiguousSelectorError(RuntimeError):
 
 
 class NotRenderedError(RuntimeError):
-    """The element exists but Chrome draws no frames for it; the message says why."""
+    """The element exists but Chrome painted too few frames to check it; `cause` says why.
+
+    `clipped_iframe` is inferred for any element in an iframe of a visible tab,
+    so a visible iframe on a slowly painting page reads as clipped too.
+    """
+
+    def __init__(
+        self, message: str, cause: Literal["hidden_tab", "clipped_iframe", "slow_paint"]
+    ) -> None:
+        super().__init__(message)
+        self.cause = cause
 
 
 class EngineUnavailable(RuntimeError):
@@ -599,17 +609,26 @@ async def _check_states(
         elif not call.cancelled():
             call.exception()  # retrieved, or asyncio reports it as unhandled
     if probe.get("result", {}).get("value") == "hidden":
-        why = "its tab is hidden; bring the tab to the front"
-    elif el.frame_id is not None or tab.type == "iframe":
+        cause = "hidden_tab"
         why = (
-            "its iframe is clipped or hidden in the parent page and scrolling did "
-            "not reveal it; reveal it there, or act through tab.js()"
+            "is not being rendered by Chrome: its tab is hidden; bring the tab "
+            "to the front"
+        )
+    elif el.frame_id is not None or tab.type == "iframe":
+        cause = "clipped_iframe"
+        why = (
+            "is not being rendered by Chrome: its iframe is clipped or hidden in "
+            "the parent page and scrolling did not reveal it; reveal it there, or "
+            "act through tab.js()"
         )
     else:
-        why = "the page produces no animation frames"
+        cause = "slow_paint"
+        why = (
+            "did not get the two painted frames the check needs in that time; "
+            "the page may be painting very slowly"
+        )
     raise NotRenderedError(
-        f"element not stable after {timeout:g}s: {selector} is not being "
-        f"rendered by Chrome: {why}"
+        f"element not stable after {timeout:g}s: {selector} {why}", cause
     )
 
 

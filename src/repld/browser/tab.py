@@ -1439,7 +1439,8 @@ class Tab(TabQueryMixin):
 
         A drop target that only appears once the drag starts (drop zones) is
         handled: if *to* doesn't resolve up front, the drag begins and the
-        selector is re-resolved mid-gesture.
+        selector is re-resolved mid-gesture. So is a page painting too slowly
+        to check *to* up front; a *to* in a clipped iframe fails unpressed.
 
         *dwell_ms* holds the pointer at the drop point (repeated same-position
         `mouseMoved` events) before releasing. Many editors run their own
@@ -1460,9 +1461,13 @@ class Tab(TabQueryMixin):
                 x2, y2, tgt_el, tgt_desc = await self._resolve_drag_point(
                     to, timeout=0.5
                 )
-            except inject.NotRenderedError:
-                raise  # mounted already, so starting the drag cannot reveal it
-            except RuntimeError:
+            except RuntimeError as exc:
+                # A press reveals neither a clipped iframe nor a hidden tab.
+                if (
+                    isinstance(exc, inject.NotRenderedError)
+                    and exc.cause != "slow_paint"
+                ):
+                    raise
                 deferred_target = True
                 x2 = y2 = 0.0
                 tgt_el, tgt_desc = None, str(to)

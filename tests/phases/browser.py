@@ -3898,6 +3898,10 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
     127.0.0.1, no watch) alike. Typing and selecting below the fold land the
     same way, a drop target the press itself mounts is still found, and a
     click cancelled mid-wait leaves no `repld-actionable` task behind.
+
+    A top-level page painting too slowly is stood in for by an engine call that
+    never answers: a drag whose first target check gets none presses and checks
+    again, and a click that gets none says the page may be painting slowly.
     """
     _check_chrome("phase 6 unrendered frame")
     import http.server
@@ -3923,6 +3927,12 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
                     "src.onmousedown=()=>{const z=document.createElement('div');"
                     "z.id='z';z.style='width:200px;height:100px';"
                     "z.onmouseup=()=>drops++;document.body.append(z)}</script>"
+                )
+            elif path == "/drop":
+                body = (
+                    "<script>drops=0</script><button id=src>src</button>"
+                    "<div id=z style='width:200px;height:100px'"
+                    " onmouseup='drops++'></div>"
                 )
             elif path.startswith("/below"):
                 body = f'<div style="height:3000px"></div>{frame}'
@@ -4026,6 +4036,25 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
             "await page.drag('#src', '#z')\n"
             "print(f\"mounted|{await page.js('[downs, drops]')}\")\n"
             "await page.close()\n"
+            "from repld.browser import inject as _inj\n"
+            "_call, _checks, _stalled = _inj.call_engine, 0, {2}\n"
+            "async def _stalling(tab, fn, *a, **kw):\n"
+            "    global _checks\n"
+            "    if fn is _inj._ACTIONABLE_FN:\n"
+            "        _checks += 1\n"
+            "        if _checks in _stalled: await asyncio.sleep(60)\n"
+            "    return await _call(tab, fn, *a, **kw)\n"
+            f"page = await browser.open('http://127.0.0.1:{ports[0]}/drop')\n"
+            "_inj.call_engine = _stalling\n"
+            "try:\n"
+            "    try: await page.drag('#src', '#z')\n"
+            "    except RuntimeError as e: print(f'slow-drag-error|{e}')\n"
+            "    print(f\"slow-drag|{_checks}|{await page.js('[downs, drops]')}\")\n"
+            "    _checks, _stalled = 0, {1}\n"
+            "    try: await page.click('#src')\n"
+            "    except RuntimeError as e: print(f'slow-click|{e}')\n"
+            "finally: _inj.call_engine = _call\n"
+            "await page.close()\n"
             "def _waits(): return sum(k.get_name() == 'repld-actionable' for k in asyncio.all_tasks())\n"
             f"page = await browser.open('http://127.0.0.1:{ports[0]}/clipped-oopif')\n"
             "t = await _frame()\n"
@@ -4051,6 +4080,15 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
         assert_true(
             rows.get("mounted") == "[1, 1]",
             f"a drag to a target its press mounts is one press, one drop ({out!r})",
+        )
+        # Check 1 is the source, 2 the stalled target, 3 the target after the press.
+        assert_true(
+            rows.get("slow-drag") == "3|[1, 1]",
+            f"a drag whose target check got no frame presses and drops once ({out!r})",
+        )
+        assert_true(
+            "may be painting very slowly" in rows.get("slow-click", ""),
+            f"a click on a page that gave no frame says it may be slow ({out!r})",
         )
         assert_true(
             rows.get("cancel") == "1|0|True",
