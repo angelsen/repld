@@ -2083,7 +2083,8 @@ class Tab(TabQueryMixin):
 
         `mode="aria"` (default): Playwright ariaSnapshot with `[ref=...]`
         handles, usable as `aria-ref=<ref>` selectors in click/type until
-        the next snapshot or navigation. `mode="ax"`: the raw CDP
+        navigation, reattach or the element's removal; a later snapshot gives
+        a renamed element a new ref. `mode="ax"`: the raw CDP
         accessibility tree (pierces same-process iframes, no refs).
 
         `at=(x, y)` / `'x,y'` hit-tests that point instead and returns a

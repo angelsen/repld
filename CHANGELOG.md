@@ -21,6 +21,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The vendored Playwright engine is the 2026-12-28 one (was 2026-08-20). In `browser_tree`: a required field reads `[required]`; a dialog, table or other container keeps its name; text a closed `<details>` hides is left out; an `<option label>` reads as its label.
 - `browser_tree` prints a link to the page's own origin relative to it (`/url: /p/1`), and a relative `href` resolved (`/url: /x` for `href="x"`). A frame's tree, a page with a `<base href>` and an `about:blank` popup open with a `/baseURI:` line naming what their links are relative to.
 - Reading a point with `browser_tree(at=...)` no longer kills the refs of the last whole-page tree.
+- The help, the `browser_tree` description and the browser skill say how long a ref lives: until navigation, reattach or the element's removal, with a new ref for a renamed element at a later snapshot. They said it died at the next snapshot.
 
 ### Fixed
 

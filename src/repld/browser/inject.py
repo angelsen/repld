@@ -728,8 +728,8 @@ async def _is_frame_clipped(tab: Tab, el: ResolvedElement) -> bool:
     """True when the iframe holding `el` shows no part of itself in its parent.
 
     An in-process frame's owner is in `tab`'s own session; an out-of-process
-    frame's is in its parent target's, found by `find_frame_owner`. An owner
-    that cannot be found or measured reads as clipped.
+    frame's is in its parent target's, which `find_frame_owner` locates. An
+    owner that cannot be found or measured reads as clipped.
     """
     try:
         if el.frame_id is not None:

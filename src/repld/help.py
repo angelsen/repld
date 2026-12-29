@@ -624,10 +624,11 @@ no entry does what its line says.
   tab.tree(mode='aria', *, at=None, in_crop=None)             → list[str]
       A standalone read: no settle, no observation pipeline.
       mode='aria' refs ([ref=eN], used as aria-ref=eN selectors) live until
-      the next whole-page snapshot, navigation, or reattach (an at= read
-      keeps them).  A link's /url is relative to the page's URL, or to the
-      /baseURI line when there is one (a frame, a <base href> page, an
-      about:blank popup); a link to
+      navigation, reattach or the element's removal; a later snapshot
+      replaces the ref of a renamed element ("aria-ref= lifetime" in
+      skill://browser/guide.md).  A link's /url is relative to the page's
+      URL, or to the /baseURI line when there is one (a frame, a <base href>
+      page, an about:blank popup); a link to
       another origin stays absolute.  It cannot see inside a
       same-process iframe; a tree stopping flat at a bare Iframe
       leaf is that gap, and mode='ax' (no refs) is the retry.  Both modes
@@ -952,9 +953,12 @@ role= name operators:
 text= matching: exact (whitespace-normalized) text content, with an exact
   aria-label match as fallback when the text form matches nothing.
 
-aria-ref= lifetime: refs come from the last tab.tree() / browser_tree aria
-  snapshot and die on the next whole-page one, navigation, or reattach; a dead ref
-  errors telling you to take a fresh snapshot, it never polls.  A ref read
+aria-ref= lifetime: a ref from tab.tree() / browser_tree lives until navigation,
+  reattach or the element's removal.  A later snapshot that shows the element
+  with another role or name gives it a new ref and ends the old one; a
+  whole-page one also ends the ref of an element it leaves out (a hidden one),
+  an at= read does not.  A dead ref errors telling you to take a fresh
+  snapshot, it never polls.  A ref read
   inside an attached iframe's inlined tree works on the tab it was read from:
   the action lands in the iframe (drag(): both ends in the same one).
 
@@ -2119,7 +2123,7 @@ Push kinds (each arrives as a message from repld-<kind> ending [repld push kind=
     "browser": """\
 Tab (async unless noted):
   tab.js(expr, await_promise=, user_gesture=, timeout=) → any (RendererBusyError, a TimeoutError, when the page's main thread is stuck and the browser still answers; NavigatedError when the page navigates mid-evaluate)
-  tab.tree(mode="aria", at=None, in_crop=None)  → list[str] (aria: [ref=eN] snapshot, JS-engine based, can't cross a cross-origin same-process iframe; "ax": raw CDP tree, recurses into same-process iframes at any depth, no refs; at="x,y": elided [ref=eN] tree + cropped screenshot, hit-tested at a point; in_crop=path: at= is a pixel within that earlier crop, no scale math needed)
+  tab.tree(mode="aria", at=None, in_crop=None)  → list[str] (aria: [ref=eN] snapshot, JS-engine based, can't cross a same-process iframe; "ax": raw CDP tree, recurses into same-process iframes at any depth, no refs; at="x,y": elided [ref=eN] tree + cropped screenshot, hit-tested at a point; in_crop=path: at= is a pixel within that earlier crop, no scale math needed)
   tab.captchas()                                → list[Captcha] (vendor, state unsolved|challenge|solved|invisible, visible, iframe, sitekey; detection only)
   tab.wait_captcha(timeout=600)                 → list[Captcha] (polls until no captcha needs a human; TimeoutError naming what is still unsolved)
   tab.click(selector_or_x_y, button=, click_count=) → Receipt (strict resolve + actionability wait; names what was hit; 'x,y' clicks a viewport point with no DOM to resolve)
@@ -2226,7 +2230,7 @@ Selectors (click/tap/type_text/select_option/hover/drag):
   placeholder=Search                    input by placeholder
   testid=x                              data-testid shorthand
   button:has-text('OK')                 CSS + text filter
-  aria-ref=e12                          ref from tab.tree() (dies on next snapshot/navigation)
+  aria-ref=e12                          ref from tab.tree() (dies on navigation, reattach or removal)
   getByRole('button', { name: 'OK' })   Playwright locator call — ambiguity-error suggestions paste as-is
 
   All forms resolve through the vendored Playwright engine (isolated world,
@@ -3229,8 +3233,8 @@ remote-debugging port.
 - Multi-step work is one exec cell on the `browser` object; the browser_*
   tools are for one-off looks.
 - Read before you act: `browser_tree` is an aria snapshot with `[ref=eN]`
-  handles, usable as `aria-ref=eN` selectors until the next snapshot or
-  navigation.
+  handles, usable as `aria-ref=eN` selectors until navigation, reattach or
+  the element's removal; a later snapshot gives a renamed element a new ref.
 - Selectors resolve strictly: several matches with no single visible winner
   is an error listing the candidates, never a guess. Narrow the selector.
 - Every mutation settles, then returns a receipt (what was actually hit), a
