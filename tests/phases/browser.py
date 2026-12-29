@@ -3282,6 +3282,135 @@ def phase_6_oopif_crash(kernel: Kernel) -> None:
         b.b.close()
 
 
+def phase_6_open_attaches_frames(kernel: Kernel) -> None:
+    """An `open()` tab attaches its own cross-site iframes with no watch: the
+    child is in `browser.tabs`, its console error reaches `browser_console`,
+    the tree inlines it, a navigate that creates one still completes quickly,
+    and closing the parent leaves no child. A `get()` or `watch()` tab on the
+    same page gains none."""
+    _check_chrome("phase 6 open attaches frames")
+    import http.server
+    import threading
+    import urllib.request
+
+    port_box: list[int] = []
+
+    class _TwoSites(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path.startswith("/frame"):
+                body = "<button>frame-button</button><script>console.error('frame boom')</script>"
+            elif self.path.startswith("/plain"):
+                body = "<h1>plain</h1>"
+            else:
+                body = (
+                    "<h1>parent-heading</h1>"
+                    f'<iframe src="http://localhost:{port_box[0]}/frame"></iframe>'
+                )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _TwoSites)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    port_box.append(port)
+    base = f"http://127.0.0.1:{port}"
+    frame_url = f"http://localhost:{port}/frame"
+    h = _BridgeHarness(kernel)
+
+    def frames_of() -> list[str]:
+        """The iframe targets `browser_tabs` lists under the frame URL, after
+        a 2 s window for an attach in flight, since a get()/watch() case
+        asserts none arrives."""
+        tabs = ""
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            tabs = content_text(h.tool("browser_tabs", {}))
+            time.sleep(0.2)
+        return re.findall(
+            r"(\d+:[0-9a-f]+)\s+iframe\s+\S+\s+" + re.escape(frame_url), tabs
+        )
+
+    try:
+        resp = h.tool("browser_open", {"url": f"{base}/?{_MARKER}"})
+        m = re.search(r"target: (\S+)", content_text(resp))
+        assert m, f"browser_open carries no target ({content_text(resp)[:200]!r})"
+        parent = m.group(1)
+        kids = frames_of()
+        assert_eq(
+            len(kids), 1, f"the open() tab's cross-site frame is attached ({kids!r})"
+        )
+        console = content_text(h.tool("browser_console", {"target": kids[0]}))
+        assert_true(
+            "frame boom" in console, f"the frame's console error is read ({console!r})"
+        )
+        tree = content_text(h.tool("browser_tree", {"target": parent}))
+        assert_true(
+            "parent-heading" in tree and "frame-button" in tree,
+            f"the parent's tree inlines the attached frame ({tree[:400]!r})",
+        )
+        print(
+            f"  ✓ open frames: {kids[0]} attached with no watch, console and tree read"
+        )
+
+        # The old frame outlives the navigate in the back-forward cache with no
+        # targetDestroyed, so the frame asserted on is the one not seen before.
+        h.tool("browser_navigate", {"target": parent, "url": f"{base}/plain?{_MARKER}"})
+        out = h.exec(
+            "import time\n"
+            f"p = next(t for t in browser.tabs if t.url.startswith({base + '/plain'!r}))\n"
+            "t0 = time.monotonic()\n"
+            f"await p.navigate({base + '/?again&' + _MARKER!r})\n"
+            "print(f\"{time.monotonic() - t0:.2f}|{await p.js('document.readyState')}\")"
+        )
+        took, state = out.strip().splitlines()[-1].split("|")
+        fresh = set(frames_of()) - set(kids)
+        assert_true(
+            float(took) < 1 and state == "complete" and len(fresh) == 1,
+            f"a navigate creating a frame completes ({took} s, {state!r}) and attaches it ({fresh!r})",
+        )
+        print(
+            f"  ✓ open frames: a navigate creating a frame took {took} s, the frame attached"
+        )
+
+        h.exec(
+            f"await next(t for t in browser.tabs if t.url.startswith({base + '/?again'!r})).close()"
+        )
+        assert_eq(frames_of(), [], "closing the parent leaves no attached frame")
+        print("  ✓ open frames: closing the parent leaves no frame")
+
+        for how in ("get", "watch"):
+            # No `&`: /json/new reads the URL from its query string.
+            url = f"{base}/?{how}-{_MARKER}"
+            req = urllib.request.Request(f"{_cdp()}/json/new?{url}", method="PUT")
+            with urllib.request.urlopen(req, timeout=5) as r:
+                tid = json.loads(r.read())["id"]
+            short = f"{os.environ['REPLD_CHROME_PORT']}:{tid[:6].lower()}"
+            attach = (
+                f"await browser.get({short!r})"
+                if how == "get"
+                else f"await browser.watch({url + '*'!r})"
+            )
+            h.exec(f"{attach}\nNone")
+            tabs = content_text(h.tool("browser_tabs", {}))
+            assert_true(short in tabs, f"the {how}() tab is attached ({tabs!r})")
+            assert_eq(frames_of(), [], f"a {how}() tab gains no frame")
+            with urllib.request.urlopen(f"{_cdp()}/json/list", timeout=5) as r:
+                listed = [t for t in json.loads(r.read()) if t.get("url") == frame_url]
+            assert_true(listed != [], f"Chrome lists the {how}() tab's frame target")
+            urllib.request.urlopen(
+                urllib.request.Request(f"{_cdp()}/json/close/{tid}"), timeout=5
+            ).close()
+        print("  ✓ open frames: a get() and a watch() tab on the same page gain none")
+    finally:
+        h.b.close()
+        srv.shutdown()
+
+
 def phase_6_key_native_activation(kernel: Kernel) -> None:
     """tab.key("Enter") / tab.key("Space") trigger native button activation.
 

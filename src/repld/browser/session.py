@@ -777,7 +777,7 @@ class BrowserSession:
                 self._watched_patterns[pattern].add(cdp.target_info.get("targetId", ""))
 
     def _resolve_target(self, target_info: dict) -> str | None:
-        """Dual-key resolution: target_id, URL exact, opener, pattern.
+        """Dual-key resolution: target_id, URL exact, opener, pattern, parent.
 
         Returns the Chrome targetId string if it should be auto-attached,
         or None if it doesn't match any watch. Workers are never auto-attached.
@@ -805,7 +805,34 @@ class BrowserSession:
         if opener_id and self.find_by_target_id(opener_id) is not None:
             return target_id
 
+        # 4. An out-of-process iframe of an open() tab, a nested one through its parent.
+        if target_info.get("type") == "iframe" and self._is_open_tab_frame(target_info):
+            return target_id
+
         return None
+
+    def _is_open_tab_frame(self, target_info: dict) -> bool:
+        """Whether `target_info`'s `parentId` chain reaches an attached tab in
+        `agent` mode (`open()`): a `get()`/`watch()` tab may have a human on
+        it, so its frames are attached only by a watch pattern."""
+        parent = self.find_by_target_id(target_info.get("parentId", ""))
+        while parent is not None and parent.target_info.get("type") == "iframe":
+            parent = self.find_by_target_id(parent.target_info.get("parentId", ""))
+        return parent is not None and parent.mode == "agent"
+
+    async def attach_frames(self, parent_id: str) -> None:
+        """Attach the out-of-process iframes `parent_id` already has, whose
+        `Target.targetCreated` arrived before the parent was an attached
+        `agent` tab; later ones attach from the event."""
+        targets = await self.list_targets()
+        family = {parent_id}
+        # One ordered pass: getTargets has listed a frame after its parent (Chrome 159).
+        for t in targets:
+            if t.get("parentId") not in family:
+                continue
+            family.add(t.get("targetId", ""))
+            if (matched_id := self._resolve_target(t)) is not None:
+                await self._auto_attach(t, matched_id)
 
     # ------------------------------------------------------------------
     # Recv loop
@@ -1108,17 +1135,27 @@ class BrowserSession:
 
     def _inherited_owner(self, target_info: dict) -> Session | None:
         """Owner for an auto-attached target: the watcher of the first matching
-        pattern, else its opener's. A popup's URL is empty at attach, so the
-        opener's pick is provisional (`owner_from_opener`)."""
+        pattern, else its opener's (an iframe's: its parent's). A popup's URL
+        is empty at attach, so the opener's pick is provisional
+        (`owner_from_opener`)."""
         if (owner := self._pattern_owner(target_info.get("url", ""))) is not None:
             return owner
-        opener = self.find_by_target_id(target_info.get("openerId", ""))
+        opener = self.find_by_target_id(
+            target_info.get("openerId") or target_info.get("parentId", "")
+        )
         return opener.owner if opener is not None else None
 
     async def _auto_attach(self, target_info: dict, target_id: str) -> None:
         """Auto-attach to a newly-matched target."""
         try:
             cdp = await self.attach(target_id, target_info)
+            if cdp is not None and not target_info.get("url"):
+                # The URL comes by `targetInfoChanged`, dropped while the attach was in flight;
+                # owner and patterns below must read the answer, which is newer.
+                fresh = await self.execute(
+                    "Target.getTargetInfo", {"targetId": target_id}
+                )
+                cdp.target_info = target_info = fresh.get("targetInfo") or target_info
             url = target_info.get("url", "")
             if cdp is not None and cdp.owner is None:
                 cdp.owner = self._inherited_owner(target_info)

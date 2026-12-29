@@ -154,7 +154,7 @@ Wraps `Runtime.evaluate` with:
 - Auto `Runtime.enable` on first use per session.
 - Exception unwrap: `exceptionDetails` → Python `BrowserJSError(text, stack, url, line)` with preserved stack trace.
 
-Cross-site iframes reach us as separate OOPIF targets (own `Tab` via `browser.watch`); same-site nested iframes can be reached via `document.querySelector('iframe').contentDocument.*` on the parent's session. No dedicated `context_id` kwarg in v1 — if someone needs same-site frame isolation, `tab.cdp("Runtime.evaluate", contextId=N, expression=...)` is the escape hatch.
+Cross-site iframes reach us as separate OOPIF targets, each its own `Tab`: a `browser.open()` tab attaches its own (nested ones included, through their parent) from target discovery, keyed on the frame target's `parentId`, lightweight (no `Fetch.enable`, no `Target.setAutoAttach`), inheriting the tab's owner; a `get()` or `watch()` tab may have a human on it, so its frames are attached only by a `browser.watch` pattern; same-site nested iframes can be reached via `document.querySelector('iframe').contentDocument.*` on the parent's session. No dedicated `context_id` kwarg in v1 — if someone needs same-site frame isolation, `tab.cdp("Runtime.evaluate", contextId=N, expression=...)` is the escape hatch.
 
 ```python
 tab.js("document.title")                            # str

@@ -470,6 +470,7 @@ class Browser:
         tab = await self._attach_racing(tid, ready=ready, mode="agent")
         if tab is None:
             raise RuntimeError(f"Failed to attach to new tab '{tid}'")
+        await self._session.attach_frames(tid)
         await self._wait_first_document(tab)
         return tab
 
