@@ -598,6 +598,7 @@ class BrowserPool:
         tab = await nb._attach_racing(pages[0]["targetId"], ready=ready, mode="agent")
         if tab is None:
             raise RuntimeError(f"could not attach to lease {lease['id']}'s tab")
+        await nb._wait_first_document(tab)
         return tab
 
     async def acquire(

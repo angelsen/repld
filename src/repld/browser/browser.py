@@ -484,14 +484,20 @@ class Browser:
         """
         deadline = time.monotonic() + _FIRST_DOCUMENT_TIMEOUT_S
         was_blank = False
-        while time.monotonic() < deadline:
-            result = await tab._exec(
-                "Runtime.evaluate",
-                {"expression": "location.href", "returnByValue": True},
-            )
-            if result.get("result", {}).get("value") != "about:blank":
+        while (left := deadline - time.monotonic()) > 0:
+            try:
+                result = await tab._exec(
+                    "Runtime.evaluate",
+                    {"expression": "location.href", "returnByValue": True},
+                )
+            except CDPCommandError:
+                # The commit destroyed the context this evaluate ran in.
+                await asyncio.sleep(0.05)
+                continue
+            href = result.get("result", {}).get("value")
+            if isinstance(href, str) and href != "about:blank":
                 if was_blank:
-                    await tab._wait_ready()
+                    await tab._wait_ready(max(left, 1.0))
                 return
             was_blank = True
             await tab._refresh_target_info()
