@@ -627,7 +627,8 @@ no entry does what its line says.
       the next snapshot, navigation, or reattach.  It cannot see inside a
       same-process cross-origin iframe; a tree stopping flat at a bare Iframe
       leaf is that gap, and mode='ax' (no refs) is the retry.  Both modes
-      cross out-of-process iframes.  Why: "Tree across frames" in
+      cross out-of-process iframes (one level: an OOPIF nested inside another
+      OOPIF is attached but not inlined).  Why: "Tree across frames" in
       skill://browser/internals.md.
       at=(x, y) / 'x,y' hit-tests that point instead (ignores mode) and
       returns a small elided tree rooted at the nearest meaningful ancestor
@@ -1367,7 +1368,8 @@ recurses into a same-process iframe (any depth) via DOM.describeNode's
 frameId and a fresh Accessibility.getFullAXTree per frame, which is why it is
 the mode that sees inside a same-process cross-origin iframe.  Both modes
 cross out-of-process iframes the other way: attached iframe children are
-discovered via DOM.getFrameOwner and their trees inlined.
+discovered via DOM.getFrameOwner and their trees inlined (one level: an OOPIF
+nested inside another OOPIF is attached but not inlined).
 """
 
 

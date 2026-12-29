@@ -109,6 +109,7 @@ from phases.browser import (
     phase_6_teardown_clears_pending,
     phase_6_tools_and_gists,
     phase_6_type_round_trips,
+    phase_6_unrendered_frame,
     phase_6_url_redial,
     phase_6_viewport_param,
 )
@@ -239,6 +240,7 @@ PHASES = {
         phase_6_strict_violation(k),
         phase_6_click_receipt(k),
         phase_6_click_round_trips(k),
+        phase_6_unrendered_frame(k),
         phase_6_type_round_trips(k),
         phase_6_renderer_busy(k),
         phase_6_captcha(k),

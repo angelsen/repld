@@ -34,6 +34,9 @@ UTILITY_WORLD = f"__repld_utility_{os.getpid()}"
 _RESOLVE_TIMEOUT_S = 2.0
 _ACTIONABLE_TIMEOUT_S = 2.0
 _POLL_S = 0.1
+# How long the first animation frame may take before the element is scrolled
+# into view.  Too short costs one early scroll, which every caller does anyway.
+_FRAME_GRACE_S = 0.25
 
 # CDP error texts that mean the cached handle's context or object is gone:
 # navigation raced the call, or `executionContextsCleared` hasn't landed yet.
@@ -503,11 +506,12 @@ async def check_actionable(
 ) -> ResolvedElement:
     """Wait until the element passes every state check, or raise naming the miss.
 
-    `checkElementStates` resolves promptly per call (`stable` resolves after
-    `stableRafCount` same-position frames or false on movement, never
-    open-ended), so the wait bound lives here.  Runs inside `_ensure_front()`
-    and collects its pending front probe first: the stable check counts
-    `requestAnimationFrame`, which Chrome throttles on hidden tabs.
+    `checkElementStates` answers a moving element at once (`stable` resolves
+    after `stableRafCount` same-position frames or false on movement), so the
+    poll and its bound live here; `_check_states` bounds the one open-ended
+    case, a frame Chrome does not render.  Runs inside `_ensure_front()` and
+    collects its pending front probe first: a hidden tab gets no animation
+    frames.
 
     Returns `el` with its `note` filled from a `defer_note` resolve.
     """
@@ -516,12 +520,8 @@ async def check_actionable(
     deadline = loop.time() + timeout
     n = 0
     while True:
-        result = await call_engine(
-            tab,
-            _ACTIONABLE_FN,
-            [{"objectId": el.object_id}, {"value": list(states)}],
-            frame_id=el.frame_id,
-            await_promise=True,
+        result = await _check_states(
+            tab, el, states, selector=selector, timeout=timeout
         )
         payload = result.get("result", {}).get("value")
         value = payload.get("state") if isinstance(payload, dict) else None
@@ -539,6 +539,74 @@ async def check_actionable(
                 f"element not {missing or 'actionable'} after {timeout:.0f}s: {selector}"
             )
         await asyncio.sleep(_POLL_S)
+
+
+async def _check_states(
+    tab: Tab,
+    el: ResolvedElement,
+    states: tuple[str, ...],
+    *,
+    selector: str,
+    timeout: float,
+) -> dict:
+    """One `_ACTIONABLE_FN` answer, or an error naming why no frame came.
+
+    The stable check waits on `requestAnimationFrame`, and Chrome fires none in
+    a hidden tab or in a cross-origin iframe with no part inside the viewport.
+    So a call with no answer yet scrolls the element into view, which starts an
+    iframe below the fold rendering, and keeps waiting on that same call: it
+    has already consumed the `__repld_note` expando.
+    """
+    call = asyncio.get_running_loop().create_task(
+        call_engine(
+            tab,
+            _ACTIONABLE_FN,
+            [{"objectId": el.object_id}, {"value": list(states)}],
+            frame_id=el.frame_id,
+            await_promise=True,
+        ),
+        name="repld-actionable",
+    )
+    try:
+        done, _ = await asyncio.wait({call}, timeout=_FRAME_GRACE_S)
+        if done:
+            return call.result()
+        try:
+            await tab._exec("DOM.scrollIntoViewIfNeeded", {"objectId": el.object_id})
+        except RuntimeError:
+            pass  # no layout object (a `display: none` iframe): reported below
+        done, _ = await asyncio.wait({call}, timeout=timeout)
+        if done:
+            return call.result()
+        # Answered only once the main thread is free, so a busy page is waited
+        # out here (or raises `RendererBusyError`), not reported as unrendered.
+        probe = await call_engine(
+            tab,
+            "function() { return this.document.visibilityState; }",
+            [],
+            frame_id=el.frame_id,
+        )
+        done, _ = await asyncio.wait({call}, timeout=_FRAME_GRACE_S)
+        if done:
+            return call.result()
+    finally:
+        if not call.done():
+            call.cancel()
+        elif not call.cancelled():
+            call.exception()  # retrieved, or asyncio reports it as unhandled
+    if probe.get("result", {}).get("value") == "hidden":
+        why = "its tab is hidden; bring the tab to the front"
+    elif el.frame_id is not None or tab.type == "iframe":
+        why = (
+            "its iframe is clipped or hidden in the parent page and scrolling did "
+            "not reveal it; reveal it there, or act through tab.js()"
+        )
+    else:
+        why = "the page produces no animation frames"
+    raise RuntimeError(
+        f"element not stable after {timeout:.0f}s: {selector} is not being "
+        f"rendered by Chrome: {why}"
+    )
 
 
 async def resolve_actionable(

@@ -3887,6 +3887,107 @@ def phase_6_click_receipt(kernel: Kernel) -> None:
         h.close()
 
 
+def phase_6_unrendered_frame(kernel: Kernel) -> None:
+    """A click in a cross-origin iframe Chrome is not rendering ends quickly.
+
+    Chrome fires no `requestAnimationFrame` in a cross-origin iframe with no
+    part inside the viewport, and the stable check waits on one. Below the fold
+    the click scrolls the frame into view and lands; clipped away, or on a
+    hidden tab nobody may front, it raises naming the cause. Out of process
+    (a watched `localhost` frame) and in the parent's process (another port of
+    127.0.0.1, no watch) alike.
+    """
+    _check_chrome("phase 6 unrendered frame")
+    import http.server
+    import threading
+
+    ports: list[int] = []
+
+    class _Pages(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            path = self.path.split("?")[0]
+            host = "localhost" if path.endswith("-oopif") else "127.0.0.1"
+            frame = f'<iframe src="http://{host}:{ports[1]}/frame"></iframe>'
+            if path == "/frame":
+                body = (
+                    "<button id=b onclick=\"parent.postMessage('hit','*')\">b</button>"
+                )
+            elif path.startswith("/below"):
+                body = f'<div style="height:3000px"></div>{frame}'
+            else:
+                body = f'<div style="height:0;overflow:hidden">{frame}</div>'
+            body += "<script>hits=0;addEventListener('message',()=>hits++)</script>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    servers = [
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Pages) for _ in range(2)
+    ]
+    for srv in servers:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        ports.append(srv.server_address[1])
+    pattern = f"http://localhost:{ports[1]}/frame*"
+    h = _BridgeHarness(kernel)
+    try:
+        out = h.exec(
+            "import asyncio, time\n"
+            f"await browser.watch({pattern!r})\n"
+            "async def _act(label, page, t):\n"
+            "    t0 = time.monotonic()\n"
+            "    try:\n"
+            "        async with asyncio.timeout(8): await t.click('#b')\n"
+            "        await asyncio.sleep(0.2)\n"
+            "        r = f\"hits={await page.js('hits')}\"\n"
+            "    except TimeoutError: r = 'HUNG'\n"
+            "    except RuntimeError as e: r = str(e)\n"
+            "    print(f'{label}|{time.monotonic() - t0:.1f}|{r}')\n"
+            "for kind in ('oopif', 'inproc'):\n"
+            "    for place in ('below', 'clipped'):\n"
+            f"        page = await browser.open(f'http://127.0.0.1:{ports[0]}/{{place}}-{{kind}}')\n"
+            "        t = page\n"
+            "        if kind == 'oopif':\n"
+            "            async with asyncio.timeout(10):\n"
+            f"                while not (kids := [k for k in browser.tabs if k.url.startswith({pattern[:-1]!r})]):\n"
+            "                    await asyncio.sleep(0.05)\n"
+            "            t = kids[0]\n"
+            "        await _act(f'{place}-{kind}', page, t)\n"
+            "        await page.close()\n"
+            "        while kind == 'oopif' and t._chrome_target_id in [k._chrome_target_id for k in browser.tabs]:\n"
+            "            await asyncio.sleep(0.05)\n"
+            f"page = await browser.open('http://127.0.0.1:{ports[0]}/frame')\n"
+            f"other = await browser.open('http://127.0.0.1:{ports[0]}/frame')\n"
+            "page.auto_front = False\n"
+            "await _act('hidden', page, page)\n"
+            "await page.close(); await other.close()\n"
+            f"await browser.detach({pattern!r})\n"
+        )
+        rows = dict(re.findall(r"^([\w-]+)\|(.*)$", out, re.MULTILINE))
+        for kind in ("oopif", "inproc"):
+            assert_true(
+                rows.get(f"below-{kind}", "").endswith("|hits=1"),
+                f"a click in a {kind} frame below the fold lands once ({out!r})",
+            )
+            assert_true(
+                "its iframe is clipped or hidden" in rows.get(f"clipped-{kind}", ""),
+                f"a click in a clipped {kind} frame names the cause ({out!r})",
+            )
+        assert_true(
+            "its tab is hidden" in rows.get("hidden", ""),
+            f"a click on a hidden tab with auto_front off names it ({out!r})",
+        )
+        print("  ✓ unrendered frame: below the fold the click lands, else it says why")
+    finally:
+        h.close()
+        for srv in servers:
+            srv.shutdown()
+            srv.server_close()
+
+
 def phase_6_click_round_trips(kernel: Kernel) -> None:
     """A warm `tab.click(selector)` is six awaited round trips, not eight.
 
