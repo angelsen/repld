@@ -7498,6 +7498,137 @@ def phase_6_hidden_frame_actions(kernel: Kernel) -> None:
         srv.shutdown()
 
 
+def phase_6_unreachable_pointer(kernel: Kernel) -> None:
+    """A pointer action the mouse cannot deliver is refused, and one it can still lands.
+
+    Each refused layout reported `clicked:` with no event on the button. The
+    landing ones are where a stricter check goes wrong: an event that reaches
+    the button's label, its clickable card or, through `element.click()`, a
+    covered inert button.
+    """
+    _check_chrome("phase 6 unreachable pointer")
+    import http.server
+    import threading
+
+    button = "<button id=b>b</button><button id=e>e</button>"
+    send = (
+        "<script>for (const [t, i] of [['click','b'],['mouseover','b'],['mousedown','b'],['mouseup','e']])"
+        " document.getElementById(i).addEventListener(t, () => top.postMessage(t, '*'))</script>"
+    )
+    card = (
+        "<div style='cursor:pointer' onclick=\"top.postMessage('click', '*')\">"
+        "<div inert><button id=b>b</button></div></div><button id=e>e</button>"
+    )
+    contents = {
+        "button": button,
+        "thin": "<style>#b{display:block;height:1px;padding:0;border:0;width:60px;margin-top:.4px}</style>"
+        + button,
+        "label": "<style>#b{position:absolute;clip-path:inset(50%);width:1px;height:1px}</style>"
+        "<label style='display:block;position:relative;padding:9px'>"
+        "<input type=checkbox id=b>text</label><button id=e>e</button>",
+        "boxless": "<button id=b><span style='display:contents'>b</span></button><button id=e>e</button>",
+        "padded": "<style>#b{height:240px;padding-top:200px}</style>" + button,
+    }
+    pages = {f"/{k}": f"<body style='margin:0'>{v}{send}" for k, v in contents.items()}
+
+    class _Pages(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(pages.get(self.path, "").encode())
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    srvs = [http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Pages) for _ in range(2)]
+    for srv in srvs:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port, other_port = (srv.server_port for srv in srvs)
+    same = f"http://127.0.0.1:{port}"
+    cross = f"http://127.0.0.1:{other_port}"
+    oopif = f"http://localhost:{port}"
+
+    h = _BridgeHarness(kernel)
+
+    def act(body: str, action: str, *, own: str = "") -> str:
+        """What `action` said and the events that arrived, on a page of `body` or its iframe `own`."""
+        pages["/page"] = (
+            "<!doctype html><script>ev=[];onmessage=m=>ev.push(m.data)</script>" + body
+        )
+        target = f"await browser.get({own!r}, timeout=5)" if own else "_t"
+        return h.exec(
+            f"_t = await browser.open('{same}/page')\n"
+            f"_f = {target}\n"
+            f"try: print('SAID', await _f.{action})\n"
+            "except RuntimeError as e: print('ERR', e)\n"
+            "await asyncio.sleep(0.1)\n"
+            "print('EVENTS', await _t.js('ev.join()'), '.')\n"
+            "await _t.close()"
+        )
+
+    def frame(style: str = "", src: str = f"{same}/button") -> str:
+        return f"<iframe src='{src}' style='{style}'></iframe>"
+
+    click, hover, drag = "click('#b')", "hover('#b')", "drag('#b', '#e')"
+    below = "<div style='height:3000px'></div>"
+    skipped = "<div style='content-visibility:auto'><p style='height:700px'>x</p>"
+    try:
+        h.exec("import asyncio")
+        for what, body, action, missing, own in (
+            ("a 0x0 iframe with a border", frame("width:0;height:0"), click, "visible", ""),
+            ("a 0x0 iframe with a border", frame("width:0;height:0"), hover, "visible", ""),
+            ("a 0x0 iframe with a border", frame("width:0;height:0"), drag, "visible", ""),
+            ("a 1x1 iframe", frame("width:1px;height:1px"), click, "visible", ""),
+            ("an iframe off to the left", frame("position:absolute;left:-9999px"), click, "visible", ""),
+            ("a zero-height clipping parent", f"<div style='height:0;overflow:hidden'>{frame()}</div>", click, "visible", ""),
+            ("a hidden cross-origin iframe", frame("visibility:hidden", f"{cross}/button"), click, "visible", ""),
+            ("a zero-size out-of-process iframe", frame("width:0;height:0", f"{oopif}/button"), click, "visible", f"{oopif}/button"),
+            ("a skipped block off to the left", f"<div style='content-visibility:auto;position:absolute;left:-3000px'>{button}</div>{send}", click, "visible", ""),
+            ("an inert button", f"<div inert><p>{button}</div>{send}", click, "enabled", ""),
+            ("an inert button", f"<div inert><p>{button}</div>{send}", hover, "enabled", ""),
+            ("an inert cross-origin iframe", f"<div inert>{frame(src=f'{cross}/button')}</div>", click, "enabled", ""),
+        ):  # fmt: skip
+            out = act(body, action, own=own)
+            assert_true(
+                f"ERR element not {missing} after 2s" in out and "EVENTS  ." in out,
+                f"{what}: {action} is refused ({out!r})",
+            )
+
+        for what, body, action, events, own in (
+            ("a visible iframe", frame(), click, "click", ""),
+            ("a visible iframe", frame(), drag, "mouseup", ""),
+            ("a cross-origin iframe", frame(src=f"{cross}/button"), click, "click", ""),
+            ("an iframe below the fold", below + frame(), click, "click", ""),
+            ("a cross-origin iframe below the fold", below + frame(src=f"{cross}/button"), hover, "mouseover", ""),
+            ("a transparent iframe", frame("opacity:0"), click, "click", ""),
+            ("a transparent cross-origin iframe", frame("opacity:0", f"{cross}/button"), click, "click", ""),
+            ("an out-of-process iframe an inert parent holds", f"<div inert>{frame(src=f'{oopif}/button')}</div>", click, "click", f"{oopif}/button"),
+            ("a 1px-high button in an iframe", frame("border:0", f"{same}/thin"), click, "click", ""),
+            ("a visually hidden input in a label", frame(src=f"{same}/label"), click, "click", ""),
+            ("a button whose text has no box", frame(src=f"{same}/boxless"), click, "click", ""),
+            ("a button taller than its iframe", frame(src=f"{same}/padded"), click, "click", ""),
+            ("an iframe that grows late", frame("width:0;height:0") + "<script>setTimeout(() => document.querySelector('iframe').style = '', 1200)</script>", click, "click", ""),
+            ("a skipped block below the fold", f"{below}{skipped}{button}</div>{send}", click, "click", ""),
+            ("a skipped block below the fold", f"{below}{skipped}{button}</div>{send}", hover, "mouseover", ""),
+            ("an inert button in a clickable card", card + send, click, "click", ""),
+            ("an inert button under a cover", f"<div inert>{button}</div><div style='position:fixed;inset:0'></div>{send}", click, "click", ""),
+            ("a modal dialog in an inert parent", f"<div inert><dialog id=d>{button}</dialog></div><script>d.showModal()</script>{send}", click, "click", ""),
+            ("a button inert for a second", f"<div inert id=h>{button}</div><script>setTimeout(() => h.inert = false, 1000)</script>{send}", click, "click", ""),
+        ):  # fmt: skip
+            out = act(body, action, own=own)
+            got = re.search(r"EVENTS (\S*) \.", out)
+            assert_true(
+                "SAID" in out and got is not None and events in got[1].split(","),
+                f"{what}: {action} lands ({out!r})",
+            )
+        print("  ✓ unreachable pointer: 12 layouts refused, 19 still land")
+    finally:
+        h.close()
+        for srv in srvs:
+            srv.shutdown()
+
+
 def phase_6_hidden_frame_shapes(kernel: Kernel) -> None:
     """The hidden-iframe rule holds through nesting, a contenteditable and a late reveal.
 

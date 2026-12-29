@@ -547,24 +547,107 @@ async def selector_exists(tab: Tab, selector: str) -> bool:
     return False
 
 
+# `hitAt` is the element under a point of this document, through open shadow
+# roots, and `isRelated` whether an event there reaches `target`.
+_HIT_JS = """
+  const hitAt = (doc, x, y) => {
+    let hit = doc.elementFromPoint(x, y);
+    while (hit && hit.shadowRoot) {
+      const inner = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    return hit;
+  };
+  const isRelated = (target, hit) => target === hit || target.contains(hit) || hit.contains(target);
+"""
+
+
+# Whether the `inert` attribute keeps the mouse from `el`.  An inert element's
+# events go to its nearest ancestor that is not inert, so one inside something
+# clickable is not reported: that click lands.  An open modal dialog is live
+# inside an inert ancestor.
+_INERT_JS = """
+  const CONTROL = "a[href],button,input,select,textarea,summary,label,[onclick],[tabindex],"
+    + "[role=button],[role=link],[role=menuitem],[role=option],[role=tab],[role=checkbox],[role=switch]";
+  const isInert = el => {
+    const up = n => n.assignedSlot || n.parentElement || n.getRootNode().host;
+    let root = null;
+    for (let n = el; n && !n.matches(":modal"); n = up(n)) if (n.hasAttribute("inert")) root = n;
+    if (!root) return false;
+    for (let n = up(root); n; n = up(n))
+      if (n.matches(CONTROL) || getComputedStyle(n).cursor === "pointer") return false;
+    return true;
+  };
+"""
+
+
 # Also collects the `__repld_note` expando a `defer_note` resolve left behind:
 # one call instead of a separate read.  The engine judges visibility inside its
 # own document only, so the iframes around it are walked here; `frameElement` is
-# null in a cross-origin frame, which therefore counts as visible.  In the
-# main-world tier a page can redefine `frameElement` and `parent`, so in an
-# out-of-process iframe's own tab the walk may never reach `top`: it is cut at
-# 1000 steps, the most frames Chrome gives a page.
-_ACTIONABLE_FN = """
-async function(node, states, pointer) {
-  const note = node.__repld_note;
+# null in a cross-origin frame, where `crossOrigin` has `_find_frame_block` ask
+# the documents above.  In the main-world tier a page can redefine
+# `frameElement` and `parent`, so in an out-of-process iframe's own tab the walk
+# may never reach `top`: it is cut at 1000 steps, the most frames Chrome gives a
+# page.
+#
+# `blocked` names the state a pointer needs and the engine does not check. It is
+# an answer to act on only once the element was scrolled to, and not when the
+# point is covered in a document `hit_receipt` tests: `element.click()` lands
+# there.  Only a measured block counts, so anything that throws, or an
+# observer with no frame to answer in, reads as reachable.
+_ACTIONABLE_FN = (
+    """
+async function(node, states, pointer, framed, hitTested, scrolled) {"""
+    + _HIT_JS
+    + _INERT_JS
+    + """
+  const note = node.__repld_note || 0;
   delete node.__repld_note;
-  let frameVisible = true;
+  const frames = new Set();
+  let frameVisible = true, w = this.window;
   if (pointer)
-    for (let w = this.window, n = 0; frameVisible && n < 1000 && w !== w.top && w.frameElement; w = w.parent, n++)
+    for (let n = 0; frameVisible && n < 1000 && w !== w.top && w.frameElement; w = w.parent, n++) {
+      frames.add(w.frameElement);
       frameVisible = this.utils.isElementVisible(w.frameElement);
-  return { state: await this.checkElementStates(node, states, frameVisible), note: note || 0 };
+    }
+  const state = await this.checkElementStates(node, states, frameVisible);
+  if (state || !pointer) return { state, note };
+
+  // Where `Tab._element_center_of` will put the pointer: `DOM.getContentQuads`
+  // gives border boxes, one per line of a wrapped element.
+  const center = () => {
+    const r = node.getClientRects()[0];
+    return [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
+  };
+  // The implicit root is the tab's viewport, across origins and processes. The
+  // element an event there reaches counts too: the label around a visually
+  // hidden input is not clipped, the input is.
+  const isClipped = () => new Promise(resolve => {
+    const [x, y] = center();
+    const io = new IntersectionObserver(entries => {
+      io.disconnect();
+      resolve(!entries.some(({ intersectionRect: v }) => v.width && v.height
+        && x > v.left - 1 && x < v.right + 1 && y > v.top - 1 && y < v.bottom + 1));
+    });
+    io.observe(node);
+    io.observe(hitAt(this.document, x, y) || node);
+    setTimeout(() => { io.disconnect(); resolve(false); }, 250);
+  });
+  let blocked = null;
+  try {
+    if ((node.closest(CONTROL) && isInert(node)) || [...frames].some(isInert)) blocked = "enabled";
+    else if (!node.checkVisibility({ contentVisibilityAuto: true }) || (framed && await isClipped()))
+      blocked = "visible";
+    if (blocked && scrolled && hitTested) {
+      const hit = hitAt(this.document, ...center());
+      if (hit && !isRelated(node, hit)) blocked = null;
+    }
+  } catch (e) { blocked = null; }
+  return { state: null, note, blocked, crossOrigin: w !== w.top };
 }
 """
+)
 
 
 async def check_actionable(
@@ -585,6 +668,11 @@ async def check_actionable(
     collects its pending front probe first: a hidden tab gets no animation
     frames.
 
+    A pointer also needs a point the mouse can reach, which the engine does not
+    ask: one an iframe or its ancestors clip, one in a skipped
+    `content-visibility: auto` block or an `inert` control is scrolled to once
+    and then reported as not visible, or not enabled.
+
     `pointer=False` is for an action that reaches the element without the mouse
     (focus and keys, a property setter): it lands in an iframe its page hides,
     so `visible` then asks about the element in its own document alone.
@@ -595,21 +683,41 @@ async def check_actionable(
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     n = 0
+    scrolled = False
     while True:
         result = await _check_states(
-            tab, el, states, selector=selector, timeout=timeout, pointer=pointer
+            tab,
+            el,
+            states,
+            selector=selector,
+            timeout=timeout,
+            pointer=pointer,
+            scrolled=scrolled,
         )
         payload = result.get("result", {}).get("value")
         value = payload.get("state") if isinstance(payload, dict) else None
         # The first call consumes the expando; later polls see 0.
         n = (payload.get("note") if isinstance(payload, dict) else 0) or n
+        blocked = payload.get("blocked") if isinstance(payload, dict) else None
         if value is None and "exceptionDetails" not in result:
-            return replace(el, note=f"{n} matches, 1 visible") if n else el
+            if (
+                blocked is None
+                and el.frame_id is not None
+                and payload.get("crossOrigin")
+            ):
+                blocked = await _find_frame_block(tab, el.frame_id)
+            if blocked is None:
+                return replace(el, note=f"{n} matches, 1 visible") if n else el
+            if not scrolled:
+                scrolled = True
+                await _scroll_into_view(tab, el)
+                await asyncio.sleep(_POLL_S)
+                continue
         if value == "error:notconnected":
             raise RuntimeError(
                 f"element for {selector!r} detached from the DOM mid-action"
             )
-        missing = (value or {}).get("missingState") if isinstance(value, dict) else None
+        missing = value.get("missingState") if isinstance(value, dict) else blocked
         if loop.time() >= deadline:
             raise NotActionableError(
                 f"element not {missing or 'actionable'} after {timeout:.0f}s: {selector}",
@@ -626,6 +734,7 @@ async def _check_states(
     selector: str,
     timeout: float,
     pointer: bool,
+    scrolled: bool,
 ) -> dict:
     """One `_ACTIONABLE_FN` answer, or `NotRenderedError` saying why none came.
 
@@ -643,6 +752,9 @@ async def _check_states(
                 {"objectId": el.object_id},
                 {"value": list(states)},
                 {"value": pointer},
+                {"value": el.frame_id is not None or tab.type == "iframe"},
+                {"value": el.frame_id is None},
+                {"value": scrolled},
             ],
             frame_id=el.frame_id,
             await_promise=True,
@@ -653,10 +765,7 @@ async def _check_states(
         done, _ = await asyncio.wait({call}, timeout=_FRAME_GRACE_S)
         if done:
             return call.result()
-        try:
-            await tab._exec("DOM.scrollIntoViewIfNeeded", {"objectId": el.object_id})
-        except RuntimeError:
-            pass  # no layout object (a `display: none` iframe): reported below
+        await _scroll_into_view(tab, el)
         done, _ = await asyncio.wait({call}, timeout=timeout)
         if done:
             return call.result()
@@ -700,6 +809,73 @@ async def _check_states(
     raise NotRenderedError(
         f"element not stable after {timeout:g}s: {selector} {why}", cause
     )
+
+
+async def _scroll_into_view(tab: Tab, el: ResolvedElement) -> None:
+    """Scroll the element into view; one with no layout object stays put, for the caller to report."""
+    try:
+        await tab._exec("DOM.scrollIntoViewIfNeeded", {"objectId": el.object_id})
+    except RuntimeError:
+        pass
+
+
+_FRAME_BLOCK_FN = (
+    "function(frame) {"
+    + _INERT_JS
+    + """
+  if (!this.utils.isElementVisible(frame)) return "visible";
+  return isInert(frame) ? "enabled" : null;
+}
+"""
+)
+
+
+async def _find_frame_block(tab: Tab, frame_id: str) -> str | None:
+    """The state (`visible` or `enabled`) an iframe around this one lacks, else None.
+
+    Asked in each parent's own engine, since a cross-origin document cannot see
+    its iframe element. An iframe that cannot be asked about lacks nothing:
+    only a measured block refuses an action. Four round trips at any depth.
+    """
+    try:
+        tree = (await tab._exec("Page.getFrameTree"))["frameTree"]
+    except RuntimeError, KeyError:
+        return None
+    top = tree["frame"]["id"]
+    parents: dict[str, str] = {}
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        for child in node.get("childFrames") or []:
+            parents[child["frame"]["id"]] = node["frame"]["id"]
+            pending.append(child)
+
+    async def ask(child: str, parent: str) -> str | None:
+        parent_id = None if parent == top else parent
+        try:
+            owner = await tab._exec("DOM.getFrameOwner", {"frameId": child})
+            handle = await ensure_engine(tab, parent_id)
+            params = {"backendNodeId": owner["backendNodeId"]}
+            if handle.context_id is not None:
+                params["executionContextId"] = handle.context_id
+            node = await tab._exec("DOM.resolveNode", params)
+            result = await call_engine(
+                tab,
+                _FRAME_BLOCK_FN,
+                [{"objectId": node["object"]["objectId"]}],
+                frame_id=parent_id,
+            )
+        except RuntimeError, KeyError:
+            return None
+        return (
+            result["result"].get("value") if "exceptionDetails" not in result else None
+        )
+
+    asks = []
+    while frame_id in parents:
+        asks.append(ask(frame_id, parents[frame_id]))
+        frame_id = parents[frame_id]
+    return next((b for b in await asyncio.gather(*asks) if b), None)
 
 
 # Runs on the iframe element in its parent document. Geometry only, so it
@@ -778,16 +954,13 @@ async def resolve_actionable(
 
 # Pre-dispatch hit test: "what will this click land on" is the honest receipt;
 # the post-dispatch DOM may already be re-rendered by the click's own handlers.
-_RECEIPT_FN = """
-function(target, x, y) {
+_RECEIPT_FN = (
+    "function(target, x, y) {"
+    + _HIT_JS
+    + """
   const injected = this;
-  let hit = injected.document.elementFromPoint(x, y);
-  while (hit && hit.shadowRoot) {
-    const inner = hit.shadowRoot.elementFromPoint(x, y);
-    if (!inner || inner === hit) break;
-    hit = inner;
-  }
-  const related = !!hit && (target === hit || target.contains(hit) || hit.contains(target));
+  const hit = hitAt(injected.document, x, y);
+  const related = !!hit && isRelated(target, hit);
   const desc = el => {
     let sel = "";
     try { sel = injected.generateSelectorSimple(el); } catch (e) {}
@@ -798,6 +971,7 @@ function(target, x, y) {
   return { related, target: desc(target), hit: hit ? desc(hit) : null };
 }
 """
+)
 
 
 async def hit_receipt(tab: Tab, el: ResolvedElement, x: float, y: float) -> dict:
