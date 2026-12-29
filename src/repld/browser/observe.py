@@ -322,9 +322,10 @@ async def compose_aria_tree(
 ) -> tuple[list[str], list[Tab]]:
     """Aria tree with OOPIF iframe children inlined, compose_tree-style.
 
-    Each child session's engine carries its own frameSeq, so child refs render
-    as f<seq>eN and never collide with the parent's. The `-> <target_id>`
-    annotation says which target to pass when acting on a child's ref.
+    Every engine instance carries its own frameSeq, so child refs render as
+    f<seq>eN, never collide with the parent's, and an action on the parent
+    lands in the child (`inject.find_ref_frame`). The `-> <target_id>`
+    annotation names the target for the child's own console, js or network.
     """
     lines = await build_aria_tree(tab)
     iframe_children = await _discover_iframe_children(tab, session)
@@ -1167,6 +1168,8 @@ class PreObservation:
     """State captured before the mutation."""
 
     iframe_children: list[Tab] = field(default_factory=list)
+    # `_page_of` the observed tab: whose dialog log an iframe's dialogs are in.
+    page: list[Tab] = field(default_factory=list)
     # target_id to events.rowid high-water mark. One cutoff for both the
     # network and console deltas; see `_snapshot_max_ids` for why that is
     # sufficient. These were two separate fields until the cutoff moved to
@@ -1212,6 +1215,13 @@ def _snapshot_max_ids(tabs: list[Tab]) -> dict[str, int]:
     return result
 
 
+async def _page_of(tab: Tab) -> list[Tab]:
+    """The page an iframe `tab` sits in, whose session Chrome reports the
+    iframe's dialogs on; empty for any other tab, or with no page attached."""
+    page = await tab._front_target()
+    return [] if page._session is tab._session else [page]
+
+
 async def pre_observe(tab: Tab, session: BrowserSession) -> PreObservation:
     """Capture state before a mutation.
 
@@ -1228,10 +1238,11 @@ async def pre_observe(tab: Tab, session: BrowserSession) -> PreObservation:
         return PreObservation(snapshots=_snapshot_max_ids([tab]), url=tab.url)
     iframe_children = await _discover_iframe_children(tab, session)
     all_tabs = [tab] + iframe_children
+    page = await _page_of(tab)
     # Only report dialogs dismissed during *this* mutation, not stragglers
     # from a prior one that never got read (e.g. a watch()-ed tab's ambient
     # dialog, already surfaced via its own channel push).
-    for t in all_tabs:
+    for t in (*all_tabs, *page):
         t._session._dialog_log.clear()
         t._session._filechooser_log.clear()
     tree_sigs: dict[str, TreeSig | None] | None = {}
@@ -1246,6 +1257,7 @@ async def pre_observe(tab: Tab, session: BrowserSession) -> PreObservation:
         tree_sigs = None
     return PreObservation(
         iframe_children=iframe_children,
+        page=page,
         snapshots=_snapshot_max_ids(all_tabs),
         tree_sigs=tree_sigs,
         url=tab.url,
@@ -1678,7 +1690,7 @@ async def post_observe(
         asyncio.to_thread(console_delta, all_tabs_post, pre.snapshots),
     )
 
-    dialogs = [d for t in all_tabs_post for d in t._session._dialog_log]
+    dialogs = [d for t in (*all_tabs_post, *pre.page) for d in t._session._dialog_log]
     filechoosers = [f for t in all_tabs_post for f in t._session._filechooser_log]
     try:
         captchas = await captcha_mod.detect(tab)

@@ -11,10 +11,13 @@ stale-context error re-ensures and retries once, the same shape as
 
 aria-refs (`aria-ref=eN` from a `browser_tree` snapshot) live inside the LIVE
 engine instance, so every invalidation kills them.  The resolve error tells
-the caller to take a fresh snapshot rather than reporting a bare miss.
+the caller to take a fresh snapshot rather than reporting a bare miss.  A ref
+names the instance that issued it (`f<seq>eN`), which is how `find_ref_frame`
+routes one read out of an attached iframe's inlined tree.
 """
 
 import asyncio
+import itertools
 import json
 import os
 import re
@@ -31,9 +34,14 @@ if TYPE_CHECKING:
 # same Chrome never share a world.  Mirrors Playwright's per-guid world name.
 UTILITY_WORLD = f"__repld_utility_{os.getpid()}"
 
+# frameSeq of each engine instance, never reused: numbered per session, a ref from
+# before a navigation would name another element once the new document is snapshotted.
+_engine_seq = itertools.count(1)
+
 _RESOLVE_TIMEOUT_S = 2.0
 _ACTIONABLE_TIMEOUT_S = 2.0
 _POLL_S = 0.1
+_FRAME_REF = re.compile(r"aria-ref=f(\d+)e")
 # How long the first animation frame may take before the element is scrolled
 # into view.  Too short costs one early scroll, which every caller does anyway.
 _FRAME_GRACE_S = 0.25
@@ -148,8 +156,9 @@ async def ensure_engine(tab: Tab, frame_id: str | None = None) -> EngineHandle:
             # Tier 2, top frame only: same engine, main world.  Semantics
             # identical; only tamper-isolation is lost.
             context_id = None
+        seq = next(_engine_seq)
         params: dict[str, Any] = {
-            "expression": _bootstrap(cdp._frame_seq),
+            "expression": _bootstrap(seq),
             "returnByValue": False,
         }
         if context_id is not None:
@@ -173,6 +182,8 @@ async def ensure_engine(tab: Tab, frame_id: str | None = None) -> EngineHandle:
             context_id=context_id,
         )
         cdp._injected[frame_id] = handle
+        if frame_id is None:
+            cdp._ref_seqs.add(seq)
         return handle
 
 
@@ -287,6 +298,29 @@ function(selectors) {
 """
 
 
+async def find_ref_frame(tab: Tab, selector: object) -> Tab | None:
+    """The attached iframe of `tab` that issued the aria-ref in `selector`,
+    else None and `tab` resolves the selector itself.
+
+    Either way a dead ref ends in "take a fresh snapshot": a frame's engine
+    holds only its last snapshot, and a frame `tab`'s page no longer has
+    (removed, or left in the back-forward cache) has no owner there.
+    """
+    from .tab import Tab
+
+    m = _FRAME_REF.match(selector) if isinstance(selector, str) else None
+    if m is None or (browser_session := tab._session.browser_session) is None:
+        return None
+    for cdp in browser_session._sessions.values():
+        if int(m[1]) not in cdp._ref_seqs or cdp.target_info.get("type") != "iframe":
+            continue
+        owner = await browser_session.find_frame_owner(cdp.chrome_target_id)
+        if owner is not None and owner[0] is tab._session:
+            return Tab(cdp, cdp.chrome_target_id, tab._port)
+        return None
+    return None
+
+
 async def resolve_element(
     tab: Tab,
     selector: str,
@@ -332,8 +366,9 @@ async def resolve_engine_selectors(
     deadline = asyncio.get_running_loop().time() + timeout
     is_ref = selector.startswith("aria-ref=")
     while True:
-        # aria-ref=eN only ever lived in the top frame's engine instance;
-        # `aria_snapshot()` doesn't cross frames either (see its docstring).
+        # A ref only ever lives in a target's top-frame engine instance:
+        # `aria_snapshot()` doesn't cross frames (see its docstring), and an
+        # attached iframe's ref was routed to its own tab by `find_ref_frame`.
         if is_ref:
             child_ids: list[str] = []
             first_top = await _match_in_frame(

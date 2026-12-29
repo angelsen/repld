@@ -294,7 +294,8 @@ TOOLS = [
             "valid until the next snapshot, navigation, or reattach. "
             "Mode 'ax': raw CDP accessibility tree (pierces same-process "
             "iframes, no refs). Crosses iframe boundaries for attached "
-            "child targets either way. A captcha widget (reCAPTCHA, hCaptcha, "
+            "child targets either way; a ref read there works on this same "
+            "target. A captcha widget (reCAPTCHA, hCaptcha, "
             "Turnstile, Arkose) is named at the end with its state; it needs a "
             "human, repld never solves one. "
             "Pass at='x,y' instead to hit-test a coordinate (a screenshot "
@@ -456,7 +457,8 @@ TOOLS = [
             "Mouse drag in a single call: press, micro-stepped then paced "
             "moves with the button held, dwell, release. Gesture state "
             "can't survive being split across calls. Endpoints are selectors "
-            "(strictly resolved) or 'x,y' coordinates. A drop target that "
+            "(strictly resolved) or 'x,y' coordinates, both in one frame when "
+            "either is a ref into an attached iframe. A drop target that "
             "only appears once the drag starts is re-resolved mid-gesture. "
             "Covers pointer/mouse-event drag (SVG editors, sliders, drag "
             "libraries); native HTML5 draggable DnD rides a different "
@@ -673,7 +675,7 @@ TOOLS = [
         "name": "browser_set_files",
         "description": (
             "Resolve the most recent unanswered native file-chooser prompt "
-            "on a tab (opened by clicking a real <input type=file>-backed "
+            "on a tab or an iframe attached to it (opened by clicking a real <input type=file>-backed "
             "control; inside your action on a browser_open tab, or any time "
             "on a browser_take tab, "
             "Page.setInterceptFileChooserDialog stops the real OS picker from "

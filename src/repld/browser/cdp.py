@@ -266,12 +266,6 @@ def _clip_state(text: str) -> str:
     return text[:_CONTROLS_STATE_LIMIT] + f"... ({len(text)} chars total)"
 
 
-# Per-session sequence for the injected engine's frameSeq option: it prefixes
-# every aria-ref (f<seq>eN), so refs from different sessions (a tab and its
-# OOPIF iframe children) never collide in a composed snapshot.
-_frame_seq_counter = iter(range(1, 1 << 30))
-
-
 def _check_controls_observation(
     params: dict, target_id: str, session: Session | None = None
 ) -> None:
@@ -580,7 +574,11 @@ def _record_filechooser_opened(cdp: CDPSession, params: dict) -> None:
             },
         )
         return
-    cdp._filechooser_pending = {"backend_node_id": backend_node_id, "mode": mode}
+    cdp._filechooser_pending = {
+        "backend_node_id": backend_node_id,
+        "mode": mode,
+        "opened_at": time.monotonic(),
+    }
     if not cdp.intercepting:
         # The human's picker is open; an agent click here isn't left unresolved.
         _push_tab(
@@ -1010,7 +1008,10 @@ class CDPSession:
         # objectId dies with its sessionId).
         self._injected: dict[str | None, Any] = {}
         self._injected_lock = asyncio.Lock()
-        self._frame_seq: int = next(_frame_seq_counter)
+        # Every `f<seq>` this session's top-frame engines issued refs under. Kept
+        # when an engine is rebuilt: the world caches a ref on its element, so a
+        # new snapshot can still print one under an earlier engine's number.
+        self._ref_seqs: set[int] = set()
 
         # At most one stream per tab. Session-scoped in Chrome, so
         # `_reattach_core` replays it; see screencast.py.

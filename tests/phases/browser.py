@@ -761,8 +761,8 @@ class _EngineFakeSession:
         self.sent_params: list[dict] = []
         self.target_info = {"url": "fake://page", "targetId": "abcdef0123456789"}
         self._injected = {}
+        self._ref_seqs: set[int] = set()
         self._injected_lock = asyncio.Lock()
-        self._frame_seq = 1
         self._dialog_log: list[dict] = []
         self._filechooser_log: list[dict] = []
         self.auto_front = True
@@ -997,8 +997,8 @@ class _NestedFrameFakeSession:
         self.sent: list[tuple[str, dict | None]] = []
         self.target_info = {"url": "fake://page", "targetId": "abcdef0123456789"}
         self._injected: dict[str | None, object] = {}
+        self._ref_seqs: set[int] = set()
         self._injected_lock = asyncio.Lock()
-        self._frame_seq = 1
         self._engine_frame_by_context: dict[int, str] = {}
         self._next_context = 1
 
@@ -3289,7 +3289,7 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
     the tree inlines it, a navigate that creates one still completes quickly,
     and closing the parent leaves no child. A `get()` or `watch()` tab on the
     same page gains none. The frames' ends, nesting, owner, crash, hold on the
-    tab's receipts, churn, downloads, reconnect and auth are the
+    tab's receipts, refs, churn, downloads, reconnect and auth are the
     `_check_frame_*` helpers' below."""
     _check_chrome("phase 6 open attaches frames")
     import http.server
@@ -3321,6 +3321,8 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
                 return
             if self.path.startswith("/auth"):
                 body = "<button>authed-button</button>"
+            elif self.path.startswith("/frame-acts"):
+                body = _ACTS_FRAME
             elif self.path.startswith("/frame"):
                 body = (
                     "<button>frame-button</button><script>console.error('frame boom');"
@@ -3345,7 +3347,10 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
                     "<button id=busy onclick=\"f.contentWindow.postMessage(3, '*')\">busy</button>"
                     '<button id=dl onclick="f.contentWindow.postMessage('
                     "'/dl' + location.pathname, '*')\">dl</button>"
-                    f'<iframe id=f src="http://localhost:{port_box[0]}/frame"></iframe>'
+                    "<script>downs = 0; onmousedown = () => { downs++ }</script>"
+                    f'<iframe id=f src="http://localhost:{port_box[0]}/frame'
+                    + ("-acts" if self.path.startswith("/acts") else "")
+                    + '"></iframe>'
                 )
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -3470,6 +3475,8 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
         _check_frame_console_log_only(h, base)
         _check_frame_crash_log_only(h, base)
         _check_frame_never_holds_tab(h, base)
+        _check_frame_ref_routing(h, base)
+        _check_frame_ref_watched(h, base)
         _check_frame_churn(h, base, port)
         _check_frame_download_routing(kernel, h, base)
         _check_frame_watcher_leaves(kernel, h, base)
@@ -3480,6 +3487,16 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
     finally:
         h.b.close()
         srv.shutdown()
+
+
+_ACTS_FRAME = """<script>downs = 0; onmousedown = () => { downs++ }</script>
+<button id=b onclick="hit = 1" onmouseover="over = 1">act-button</button>
+<button onclick="sure = confirm('sure?')">act-confirm</button>
+<input id=t aria-label=act-field>
+<select id=s aria-label=act-select><option>one<option>two</select>
+<input id=u type=file aria-label=act-upload>
+<div id=d role=button onmouseup="dropped = 1">act-drop</div>
+<button onclick="location.href = '/frame-acts?next'">act-next</button>"""
 
 
 def _open_for_frames(h: _BridgeHarness, url: str) -> str:
@@ -3760,6 +3777,139 @@ def _check_frame_never_holds_tab(h: _BridgeHarness, base: str) -> None:
     print(
         f"  ✓ open frames: a click waits for no busy ({took:.2f} s) or polling ({fast:.2f} s) frame"
     )
+
+
+def _act_refs(h: _BridgeHarness, tid: str) -> dict[str, str]:
+    """Selector by accessible name for each ref in `tid`'s composed tree."""
+    tree = content_text(h.tool("browser_tree", {"target": tid}))
+    return {
+        name: f"aria-ref={ref}"
+        for name, ref in re.findall(r'"([^"\n]+)"[^\n]*?\[ref=(\w+)\]', tree)
+    }
+
+
+def _check_frame_ref_routing(h: _BridgeHarness, base: str) -> None:
+    """An action on the tab with a ref out of its frame's inlined tree lands in
+    the frame, dialog and file chooser included; the tab's own refs resolve as
+    ever. A drag between frames is refused unpressed, and a ref whose document
+    is gone says to take a fresh snapshot, never clicking what replaced it."""
+    tid = _open_for_frames(h, f"{base}/acts")
+    frame = _wait_iframes(h, 1)[0][0]
+    refs = _act_refs(h, tid)
+    assert_true(
+        {"poke", "act-button", "act-next"} <= refs.keys(),
+        f"the tab's tree gives refs of both documents ({refs!r})",
+    )
+
+    def act(name: str, **args: object) -> str:
+        return content_text(h.tool(name, {"target": tid, **args}))
+
+    def in_frame(code: str) -> str:
+        return content_text(h.tool("browser_js", {"target": frame, "code": code}))
+
+    act("browser_hover", selector=refs["act-button"])
+    act("browser_click", selector=refs["act-button"])
+    act("browser_type", selector=refs["act-field"], text="typed")
+    act("browser_select", selector=refs["act-select"], option="two")
+    h.exec(f"await (await browser.get({tid!r})).wait_for({refs['act-button']!r})")
+    act("browser_drag", **{"from": refs["act-button"], "to": refs["act-drop"]})
+    state = in_frame("[over, hit, t.value, s.value, dropped].join()")
+    assert_true(
+        "1,1,typed,two,1" in state,
+        f"hover, click, type, select and drag landed in the frame ({state!r})",
+    )
+    own = act("browser_click", selector=refs["poke"])
+    assert_true(own.startswith("clicked"), f"the tab's own ref clicks ({own!r})")
+    print("  ✓ frame refs: hover, click, type, select, wait_for, drag reach the frame")
+
+    t0 = time.monotonic()
+    rejected = act("browser_click", selector=refs["act-confirm"])
+    took = time.monotonic() - t0
+    assert_true(
+        "auto-rejected" in rejected and took < 5,
+        f"the frame's confirm() is reported, not waited on ({took:.1f} s, {rejected!r})",
+    )
+    act("browser_dismiss_dialog", accept=True)
+    act("browser_click", selector=refs["act-confirm"])
+    assert_true("true" in in_frame("sure"), "a pre-arm on the tab accepts it")
+    act("browser_dismiss_dialog", accept=True)
+    own = h.tool("browser_click", {"target": frame, "selector": refs["act-confirm"]})
+    assert_true(
+        "sure?" in content_text(own).split("tree (")[0].partition("\n")[2],
+        f"a click on the frame's own target reports its dialog ({content_text(own)!r})",
+    )
+    act("browser_click", selector=refs["act-upload"])
+    act("browser_set_files", paths=[__file__])
+    assert_true(
+        "browser.py" in in_frame("u.files[0].name"),
+        "set_files on the tab answers the frame's chooser",
+    )
+    print("  ✓ frame refs: a frame's dialog and file chooser are answered on the tab")
+
+    downs = "browser_js", {"target": tid, "code": "downs"}
+    before = content_text(h.tool(*downs)), in_frame("downs")
+    for source, to in (("poke", "act-drop"), ("act-button", "poke")):
+        text = act("browser_drag", **{"from": refs[source], "to": refs[to]})
+        assert_true("cannot drag between frames" in text, f"refused ({text!r})")
+    assert_eq(
+        (content_text(h.tool(*downs)), in_frame("downs")), before, "with no press"
+    )
+
+    h.exec(
+        f"_f = (await browser.get({frame!r}))._session\n"
+        "await _f.browser_session.reattach_session(_f)"
+    )
+    refs = _act_refs(h, tid)
+    again = act("browser_click", selector=refs["act-button"])
+    assert_true(
+        again.startswith("clicked"),
+        f"a re-snapshotted ref clicks after the frame reattached ({again!r})",
+    )
+
+    act("browser_click", selector=refs["act-next"])
+    deadline = time.monotonic() + 5
+    while "next" not in in_frame("location.search") and time.monotonic() < deadline:
+        time.sleep(0.1)
+    fresh = _act_refs(h, tid)
+    assert_true("act-button" in fresh, f"the new document is snapshotted ({fresh!r})")
+    stale = act("browser_click", selector=refs["act-button"])
+    assert_true(
+        "take a fresh snapshot" in stale and "undefined" in in_frame("typeof hit"),
+        f"a ref of the frame's last document clicks nothing in the new ({stale!r})",
+    )
+    act("browser_js", code="f.remove(); 1")
+    gone = act("browser_click", selector=fresh["act-button"])
+    assert_true("take a fresh snapshot" in gone, f"nor one of a gone frame ({gone!r})")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ frame refs: a drag between frames and a dead ref are refused")
+
+
+def _check_frame_ref_watched(h: _BridgeHarness, base: str) -> None:
+    """A watched frame's ref works on its `get()` tab too, where a dialog the
+    click opens is the agent's although the tab is shared."""
+    pattern = f"{base.replace('127.0.0.1', 'localhost')}/frame*"
+    tid = _get_human_tab(h, f"{base}/acts")
+    h.tool("browser_watch", {"pattern": pattern})
+    frame = _wait_iframes(h, 1)[0][0]
+    refs = _act_refs(h, tid)
+    click = {"target": tid, "selector": refs["act-button"]}
+    h.tool("browser_click", click)
+    hit = content_text(h.tool("browser_js", {"target": frame, "code": "hit"}))
+    assert_true("1" in hit, f"the click on the tab lands in the frame ({hit!r})")
+    t0 = time.monotonic()
+    text = content_text(
+        h.tool("browser_click", click | {"selector": refs["act-confirm"]})
+    )
+    assert_true(
+        "auto-rejected" in text and time.monotonic() - t0 < 10,
+        f"and its confirm() is reported at once ({text!r})",
+    )
+    h.tool("browser_detach", {"pattern": pattern})
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    h.exec(
+        "for _b in browser.peek()._browsers.values(): _b._session._pattern_owners.clear()"
+    )
+    print("  ✓ frame refs: a watched frame's ref works on its shared tab")
 
 
 def _check_frame_churn(h: _BridgeHarness, base: str, port: int) -> None:
@@ -5631,8 +5781,8 @@ def phase_6_filechooser_policy(_kernel: Kernel) -> None:
         _record_filechooser_opened(cdp, {"backendNodeId": 42, "mode": "selectSingle"})  # type: ignore[arg-type]
         assert_eq(cdp.sent, [], "no CDP command sent when nothing is pre-armed")
         assert_eq(
-            cdp._filechooser_pending,
-            {"backend_node_id": 42, "mode": "selectSingle"},
+            (cdp._filechooser_pending or {}).get("backend_node_id"),
+            42,
             "left-open chooser tracked as pending",
         )
         assert_eq(cdp._filechooser_log[-1]["resolved"], False, "logged as unresolved")

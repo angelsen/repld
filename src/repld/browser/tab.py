@@ -8,6 +8,7 @@ selector.py and resolution in inject.py (the vendored engine).
 
 import asyncio
 import base64
+import functools
 import json
 import pathlib
 import re
@@ -15,7 +16,7 @@ import urllib.parse
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from .. import bg
 from ..paths import front_lock_for
@@ -160,6 +161,21 @@ class Receipt:
         return self.line
 
 
+def _routed_by_ref[F: Callable[..., Coroutine[Any, Any, Any]]](method: F) -> F:
+    """`method` run on the attached iframe whose tree its `selector` ref was
+    read from (`inject.find_ref_frame`), else on the tab it was called on."""
+
+    @functools.wraps(method)
+    async def routed(self: Tab, *args: Any, **kwargs: Any) -> Any:
+        selector = (
+            args[0] if args else kwargs.get("selector", kwargs.get("selector_or_x"))
+        )
+        frame = await inject.find_ref_frame(self, selector)
+        return await method(frame or self, *args, **kwargs)
+
+    return cast(F, routed)
+
+
 @dataclass(frozen=True, slots=True)
 class Action:
     """An input action planned but not yet performed, from `Tab.plan_click`.
@@ -199,15 +215,19 @@ class Action:
         Raises `ActionDeclined` when the human says no (or `default=False`
         applies on timeout), so a caller that ignores the result cannot
         mistake a decline for a click. Without `default=` a `timeout` raises
-        `TimeoutError`, as for any gate. The gate renders on this tab's pill
-        when it is pinned. The wait is not bounded, and the page can move
+        `TimeoutError`, as for any gate. The gate renders on the pill of this
+        tab, or of the page an iframe is in, when that is pinned. The wait is not bounded, and the page can move
         during it: see the class docstring.
         """
         from ..gates import confirm
 
         text = prompt or f"Allow this action? {self.description}"
         if not await confirm(
-            text, tab=self.tab, default=default, timeout=timeout, on_open=on_open
+            text,
+            tab=await self.tab._front_target(),
+            default=default,
+            timeout=timeout,
+            on_open=on_open,
         ):
             raise ActionDeclined(self.description)
         return await self.run()
@@ -842,11 +862,16 @@ class Tab(TabQueryMixin):
             # The window opens after the flock: a span waiting on the lock
             # must not attribute another caller's events to itself. The
             # chooser poll runs inside it so a late fileChooserOpened is ours.
-            async with self._session.action():
-                dialog_start = len(self._session._dialog_log)
+            # An iframe's page gets a window too: Chrome reports the iframe's
+            # dialogs on the page's session, and outside an action they are the
+            # human's, so the click that opened one would hang. Its file
+            # choosers arrive on its own session.
+            page = front_target._session
+            async with page.action(), self._session.action():
+                dialog_start = len(page._dialog_log)
                 filechooser_start = len(self._session._filechooser_log)
                 yield
-                exc = unresolved_dialog_error(self._session._dialog_log, dialog_start)
+                exc = unresolved_dialog_error(page._dialog_log, dialog_start)
                 if exc is not None:
                     raise exc
                 for _ in range(_FILECHOOSER_POLL_ITERS):
@@ -1241,6 +1266,7 @@ class Tab(TabQueryMixin):
         )
         return await action.dispatch()
 
+    @_routed_by_ref
     async def click(
         self,
         selector: str | tuple[float, float],
@@ -1268,6 +1294,7 @@ class Tab(TabQueryMixin):
             )
             return await action.dispatch()
 
+    @_routed_by_ref
     async def plan_click(
         self,
         selector: str | tuple[float, float],
@@ -1363,6 +1390,7 @@ class Tab(TabQueryMixin):
             )
         return Receipt(line=f"wheel: ({x:.0f},{y:.0f}) dx={dx:g} dy={dy:g}")
 
+    @_routed_by_ref
     async def hover(self, selector: str | tuple[float, float]) -> Receipt:
         """Move the mouse over an element (or an (x, y) / 'x,y' point) and
         leave it there.
@@ -1453,7 +1481,31 @@ class Tab(TabQueryMixin):
         once it reports itself hovered, which a same-frame arrive-then-release
         never gives time to fire. 0 disables the hold for gestures where it's
         pure overhead (sliders, whole-node moves).
+
+        Refs of one attached iframe drag inside it. One end in such an iframe
+        and the other elsewhere is refused before the press: the iframe's own
+        session keeps the pointer past its border. Two viewport points of the
+        page do cross it.
         """
+        src_frame = await inject.find_ref_frame(self, source)
+        to_frame = await inject.find_ref_frame(self, to)
+        if src_frame is not None or to_frame is not None:
+            for end, frame in ((source, src_frame), (to, to_frame)):
+                if frame is None and str(end).startswith("aria-ref="):
+                    # A dead ref raises here, naming the snapshot to take.
+                    await inject.resolve_element(self, str(end))
+            where = [
+                f.target_id if f else self.target_id for f in (src_frame, to_frame)
+            ]
+            if src_frame is None or where[0] != where[1]:
+                raise RuntimeError(
+                    f"cannot drag between frames by ref: {source} is in {where[0]}, "
+                    f"{to} in {where[1]}. Give both ends as 'x,y' points in the "
+                    f"viewport of {self.target_id}"
+                )
+            return await src_frame.drag(
+                source, to, steps=steps, duration_ms=duration_ms, dwell_ms=dwell_ms
+            )
         async with self._ensure_front():
             x1, y1, src_el, src_desc = await self._resolve_drag_point(source)
             if src_el is not None:
@@ -1625,6 +1677,7 @@ class Tab(TabQueryMixin):
             return f", warning: drop point hits {hdesc}", True
         return "", False
 
+    @_routed_by_ref
     async def type_text(
         self,
         selector: str,
@@ -1730,6 +1783,7 @@ class Tab(TabQueryMixin):
                 )
             await asyncio.gather(*coros)
 
+    @_routed_by_ref
     async def select_option(self, selector: str, option: str) -> Receipt:
         """Select *option* in a dropdown, native `<select>` or custom listbox.
 
@@ -1944,6 +1998,7 @@ class Tab(TabQueryMixin):
             timeout=timeout,
         )
 
+    @_routed_by_ref
     async def tap(self, selector_or_x, y: float | None = None) -> Receipt:
         """Touch tap. Accepts a selector or (x, y) coordinates.
 
@@ -1997,6 +2052,7 @@ class Tab(TabQueryMixin):
                 await asyncio.sleep(delay)
             await self._touch("touchEnd", [])
 
+    @_routed_by_ref
     async def scroll(
         self,
         selector: str,
@@ -2157,6 +2213,7 @@ class Tab(TabQueryMixin):
 """
         return await self.js(code, await_promise=True)
 
+    @_routed_by_ref
     async def wait_for(self, selector: str, *, timeout: float = 5.0) -> None:
         """Wait for an element matching *selector* to appear in the DOM.
 
@@ -2282,19 +2339,40 @@ class Tab(TabQueryMixin):
         return ""
 
     async def set_files(self, paths: list[str]) -> str:
-        """Resolve the most recent unanswered file chooser on this tab.
+        """Resolve the most recent unanswered file chooser on this tab or an
+        attached iframe of it, whose choosers Chrome reports as its own.
 
         Empty paths cancels it, same as declining the real picker.
         """
-        pending = self._session._filechooser_pending
-        if pending is None:
+        from .observe import _discover_iframe_children
+
+        browser_session = self._session.browser_session
+        frames: list[Tab] = []
+        # Owners are asked for only when some iframe has a chooser: the question
+        # goes to every attached page, and a busy one would hold up this tab's.
+        if browser_session is not None and any(
+            s._filechooser_pending and s.target_info.get("type") == "iframe"
+            for s in browser_session._sessions.values()
+        ):
+            frames = await _discover_iframe_children(self, browser_session)
+        waiting = [
+            (pending, t)
+            for t in (self, *frames)
+            if (pending := t._session._filechooser_pending) is not None
+        ]
+        if not waiting:
             raise RuntimeError(
                 f"no open file chooser on {self.target_id}. Trigger one "
                 "first (click the upload control), or call "
                 "expect_file_chooser(paths) before clicking to pre-arm it"
             )
+        pending, latest = max(waiting, key=lambda w: w[0]["opened_at"])
+        return await latest._answer_file_chooser(pending["backend_node_id"], paths)
+
+    async def _answer_file_chooser(self, node: int, paths: list[str]) -> str:
+        """Hand `paths` to the chooser pending on this very session, whose
+        input is `node`."""
         self._session._filechooser_pending = None
-        node = pending["backend_node_id"]
         await self._exec(
             "DOM.setFileInputFiles", {"files": list(paths), "backendNodeId": node}
         )

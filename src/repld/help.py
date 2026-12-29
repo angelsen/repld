@@ -954,7 +954,9 @@ text= matching: exact (whitespace-normalized) text content, with an exact
 
 aria-ref= lifetime: refs come from the last tab.tree() / browser_tree aria
   snapshot and die on the next whole-page one, navigation, or reattach; a dead ref
-  errors telling you to take a fresh snapshot, it never polls.
+  errors telling you to take a fresh snapshot, it never polls.  A ref read
+  inside an attached iframe's inlined tree works on the tab it was read from:
+  the action lands in the iframe (drag(): both ends in the same one).
 
 getBy*() chaining (.filter(), a second getBy*() call) is refused with
   guidance rather than silently mis-resolving — for "this control, but under
@@ -1375,6 +1377,11 @@ the mode that sees inside a same-process cross-origin iframe.  Both modes
 cross out-of-process iframes the other way: attached iframe children are
 discovered via DOM.getFrameOwner and their trees inlined (one level: an OOPIF
 nested inside another OOPIF is attached but not inlined).
+A ref names the document that issued it, so an action on the tab with a ref
+from an inlined iframe runs in that iframe, and its receipt gives points in the
+iframe's own viewport.  Chrome reports the iframe's dialogs on the tab
+(browser_dismiss_dialog there) and its file choosers on the iframe, which
+set_files on the tab finds.  A pre-arm (expect_file_chooser) goes on the iframe.
 A browser.open() or tab.take() tab attaches its own out-of-process iframes as
 it finds them; a get() or watch() tab's are attached only by a browser.watch
 pattern, since a human may be on that tab.  release() keeps the attached ones.
@@ -2134,7 +2141,7 @@ Tab (async unless noted):
   tab.wait_for_idle(timeout=5, quiet=0.5)                 → int  (network idle; returns settle ms)
   tab.dismiss_dialog(accept=True, prompt_text=)           → str  (answer the open dialog, else pre-arm the next one, one-shot)
   tab.take() / tab.release()                              → str  (hold the tab: repld answers every native prompt / shared: left to the human; tab.mode reads it)
-  tab.set_files(paths)                                    → str  (resolve the most recent open file chooser; [] cancels; raises if none open)
+  tab.set_files(paths)                                    → str  (resolve the most recent open file chooser, an attached iframe's too; [] cancels; raises if none open)
   tab.expect_file_chooser(paths)                          → str  (pre-arm the next file chooser's files, one-shot)
   tab.expect_auth(username, password)                     → str  (pre-arm the next HTTP Basic/Digest challenge, one-shot)
   tab.grant_permissions(permissions, origin=None)         → str  (pre-authorize camera/mic/geolocation/etc; call before the page asks)
