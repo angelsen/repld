@@ -869,7 +869,9 @@ Console errors (console.error) and uncaught exceptions (Runtime.exceptionThrown)
   a click reaches whoever clicked. So a second session driving a tab you
   opened gets its own action's pushes; you get the ones between actions. A
   tab nobody claims pushes nobody: a human's own browsing is silent;
-  watch() or take() a tab to hear it between your actions.
+  watch() or take() a tab to hear it between your actions. An iframe that an
+  open()ed tab attached by itself pushes none: read them in your next action's
+  receipt or tab.console(), or watch() the frame's URL to be told.
 
     [console:error] 9222:af5ae1: TypeError: Cannot read property 'x' of null
 
@@ -1375,8 +1377,7 @@ discovered via DOM.getFrameOwner and their trees inlined (one level: an OOPIF
 nested inside another OOPIF is attached but not inlined).
 A browser.open() or tab.take() tab attaches its own out-of-process iframes as
 it finds them; a get() or watch() tab's are attached only by a browser.watch
-pattern, since a human may be on that tab.  release() keeps the attached ones
-but stops their pushes with the tab's.
+pattern, since a human may be on that tab.  release() keeps the attached ones.
 """
 
 

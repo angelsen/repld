@@ -2005,7 +2005,7 @@ def _tab_lifecycle_pushes() -> None:
         route_to=owner,
         in_action=False,
         closing=False,
-        owner_from_opener=False,
+        is_inherited_frame=False,
     )
     real_cdp, real_session = cdp_mod.push_channel, session_mod.push_channel
     cdp_mod.push_channel = session_mod.push_channel = _fake_push
@@ -2034,6 +2034,34 @@ def _tab_lifecycle_pushes() -> None:
     finally:
         cdp_mod.push_channel, session_mod.push_channel = real_cdp, real_session
     print("  ✓ tab lifecycle: crash routed, outside close targeted, own close silent")
+
+
+def _attach_target_gone() -> None:
+    """A target destroyed between Chrome's attach answer and the session's
+    registration leaves no session: nothing would ever retire it."""
+    import asyncio
+    from typing import Any, cast
+
+    from repld.browser.session import BrowserSession
+
+    async def _run() -> tuple[str, int]:
+        bs = cast(Any, BrowserSession(9222))
+
+        async def _execute(method: str, params: dict | None = None) -> dict:
+            bs._handle_target_destroyed({"targetId": "T1"})
+            return {"sessionId": "S1"}
+
+        bs.execute = _execute
+        try:
+            await bs.attach("T1", {"targetId": "T1", "type": "iframe"})
+        except RuntimeError as exc:
+            return str(exc), len(bs._sessions)
+        return "", len(bs._sessions)
+
+    said, left = asyncio.run(_run())
+    assert_true("closed while attaching" in said, f"the attach raises ({said!r})")
+    assert_eq(left, 0, "and registers no session")
+    print("  ✓ attach: a target gone mid-attach leaves no session")
 
 
 def _crashed_tab_guard() -> None:
@@ -3443,6 +3471,7 @@ def phase_2_pure() -> None:
     _starvation_classification()
     _tab_owner_routing()
     _tab_lifecycle_pushes()
+    _attach_target_gone()
     _crashed_tab_guard()
     _renderer_busy_classification()
     _captcha_describe()

@@ -723,6 +723,11 @@ class BrowserSession:
                     (t for t in target_infos if t.get("targetId") == target_id), {}
                 )
 
+            # `_handle_target_destroyed` found no session to retire; registering one now
+            # would leave it for good.
+            if target_id not in self._attaching:
+                raise RuntimeError(f"target {target_id} closed while attaching")
+
             cdp = CDPSession(
                 self.execute,
                 session_id,
@@ -831,24 +836,36 @@ class BrowserSession:
 
     def pass_owner_to_frames(self, tab: CDPSession) -> None:
         """Give `tab`'s owner, or its absence, to the attached iframes that
-        inherited theirs; one a watcher or a `take()` claimed keeps its own."""
+        inherited theirs or whose watcher is gone; one a live watcher or a
+        `take()` claimed keeps its own."""
         for cdp in self._sessions.values():
-            if cdp.owner_from_opener and self._find_frame_tab(cdp.target_info) is tab:
-                cdp.owner = tab.owner
+            orphaned = cdp.owner is not None and cdp.owner.closed and not cdp.taken
+            if not (cdp.owner_from_opener or orphaned):
+                continue
+            if self._find_frame_tab(cdp.target_info) is tab:
+                cdp.owner, cdp.owner_from_opener = tab.owner, True
 
     async def attach_frames(self, parent_id: str) -> None:
         """Attach the out-of-process iframes `parent_id` already has, whose
         `Target.targetCreated` arrived before the parent was attached and its
-        tab `agent`; later ones attach from the event."""
-        targets = await self.list_targets()
-        family = {parent_id}
-        # One ordered pass: getTargets has listed a frame after its parent (Chrome 159).
-        for t in targets:
-            if t.get("parentId") not in family:
-                continue
-            family.add(t.get("targetId", ""))
-            if (matched_id := self._resolve_target(t)) is not None:
-                await self._auto_attach(t, matched_id)
+        tab `agent`; later ones attach from the event. Best effort."""
+        roots = {parent_id}
+        while roots:
+            try:
+                targets = await self.list_targets()
+            except Exception as exc:
+                logger.debug("attach_frames %s: %s", parent_id, exc)
+                return
+            family, roots = roots, set()
+            # One ordered pass: getTargets has listed a frame after its parent (Chrome 159).
+            for t in targets:
+                if t.get("parentId") not in family:
+                    continue
+                family.add(t.get("targetId", ""))
+                if (matched_id := self._resolve_target(t)) is not None:
+                    await self._attach_matched(t, matched_id)
+                    # Its children's `targetCreated` found no attached parent meanwhile.
+                    roots.add(matched_id)
 
     # ------------------------------------------------------------------
     # Recv loop
@@ -1005,6 +1022,7 @@ class BrowserSession:
     def _handle_target_destroyed(self, params: dict) -> None:
         """Remove the destroyed target's session and push `tab_closed`."""
         chrome_tid = params.get("targetId", "")
+        self._attaching.discard(chrome_tid)  # tells an `attach` in flight
         to_remove = [
             sid
             for sid, cdp in self._sessions.items()
@@ -1049,9 +1067,7 @@ class BrowserSession:
         iframe attached only because its tab is `agent` is no tab anyone asked
         for, so its end is silent; a watched or taken one's is pushed."""
         session = cdp.route_to
-        if cdp.closing or session is None:
-            return
-        if cdp.owner_from_opener and cdp.target_info.get("type") == "iframe":
+        if cdp.closing or session is None or cdp.is_inherited_frame:
             return
         short_id = f"{self.port}:{cdp.chrome_target_id[:6].lower()}"
         push_channel(
@@ -1171,7 +1187,13 @@ class BrowserSession:
         return opener.owner if opener is not None else None
 
     async def _auto_attach(self, target_info: dict, target_id: str) -> None:
-        """Auto-attach to a newly-matched target."""
+        """Attach a newly-matched target, then the frames created under it meanwhile."""
+        await self._attach_matched(target_info, target_id)
+        if self._is_open_tab_frame(target_info):
+            await self.attach_frames(target_id)
+
+    async def _attach_matched(self, target_info: dict, target_id: str) -> None:
+        """Attach a matched target and give it its owner; a failure is logged, not raised."""
         try:
             cdp = await self.attach(target_id, target_info)
             if cdp is not None and not target_info.get("url"):
@@ -1182,12 +1204,11 @@ class BrowserSession:
                 )
                 cdp.target_info = target_info = fresh.get("targetInfo") or target_info
             url = target_info.get("url", "")
-            is_open_frame = self._is_open_tab_frame(target_info)
             if cdp is not None and cdp.owner is None:
                 cdp.owner = self._inherited_owner(target_info)
                 # An ownerless frame is marked too, so a later `take()` of its tab reaches it.
                 cdp.owner_from_opener = self._pattern_owner(url) is None and (
-                    cdp.owner is not None or is_open_frame
+                    cdp.owner is not None or self._is_open_tab_frame(target_info)
                 )
             # Update pattern tracking
             for pattern, ids in self._watched_patterns.items():
@@ -1195,9 +1216,5 @@ class BrowserSession:
                     ids.add(target_id)
             if self._on_target_created:
                 self._on_target_created(target_info, target_id)
-            if cdp is not None and is_open_frame:
-                # A child whose `targetCreated` came while this attach was in flight
-                # resolved to no attached parent and was dropped.
-                await self.attach_frames(target_id)
         except Exception as exc:
             logger.debug("Auto-attach %s failed: %s", target_id, exc)

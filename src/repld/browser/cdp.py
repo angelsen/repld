@@ -1078,6 +1078,13 @@ class CDPSession:
             return a
         return None
 
+    @property
+    def is_inherited_frame(self) -> bool:
+        """Whether this is an iframe attached only because its tab is `agent`,
+        by no watch and no `take()` of its own: its console and its end are
+        log-only, since nobody asked to be told of it."""
+        return self.owner_from_opener and self.target_info.get("type") == "iframe"
+
     def _task_claim(self) -> Session | None:
         """The session of the task that last acted on this tab, while it runs."""
         tid = self.last_caller_task
@@ -1541,15 +1548,14 @@ class CDPSession:
             if method == "Inspector.targetReloadedAfterCrash":
                 self.crashed = False
 
+            told = None if self.is_inherited_frame else self.route_to
             if method == "Runtime.consoleAPICalled":
                 _check_controls_observation(params, target_id, self.route_to)
                 if params.get("type") == "error":
-                    _push_console_error(
-                        params, target_id, self.port, self._loop, self.route_to
-                    )
+                    _push_console_error(params, target_id, self.port, self._loop, told)
 
             if method == "Runtime.exceptionThrown":
-                _push_exception(params, target_id, self.port, self._loop, self.route_to)
+                _push_exception(params, target_id, self.port, self._loop, told)
 
         except Exception as exc:
             logger.debug("_handle_event error: %s", exc)

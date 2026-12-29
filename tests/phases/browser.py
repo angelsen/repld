@@ -3299,7 +3299,10 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
     class _TwoSites(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             if self.path.startswith("/frame"):
-                body = "<button>frame-button</button><script>console.error('frame boom')</script>"
+                body = (
+                    "<button>frame-button</button><script>console.error('frame boom');"
+                    "onmessage = () => console.error('frame poked')</script>"
+                )
             elif self.path.startswith("/n1"):
                 body = f'n1<iframe src="http://a.localhost:{port_box[0]}/n2"></iframe>'
             elif self.path.startswith("/n2"):
@@ -3311,6 +3314,7 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
             else:
                 body = (
                     "<h1>parent-heading</h1>"
+                    "<button id=poke onclick=\"f.contentWindow.postMessage(1, '*')\">poke</button>"
                     f'<iframe id=f src="http://localhost:{port_box[0]}/frame"></iframe>'
                 )
             self.send_response(200)
@@ -3433,6 +3437,7 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
         _check_frame_ends_silent(h, base)
         _check_frame_nested_late(h, base, port)
         _check_frame_owner_follows_tab(h, base)
+        _check_frame_console_log_only(h, base)
         _check_frame_churn(h, base, port)
     finally:
         h.b.close()
@@ -3477,6 +3482,24 @@ def _heard_push(h: _BridgeHarness, kind: str, text: str, timeout: float) -> bool
     except TimeoutError:
         return False
     return True
+
+
+def _get_human_tab(h: _BridgeHarness, url: str) -> str:
+    """The target id of a tab opened outside repld at `url` and attached by `get()`."""
+    # No `&`: /json/new reads the URL from its query string.
+    req = urllib.request.Request(f"{_cdp()}/json/new?{url}?{_MARKER}", method="PUT")
+    with urllib.request.urlopen(req, timeout=5) as r:
+        chrome_id = json.loads(r.read())["id"]
+    tid = f"{os.environ['REPLD_CHROME_PORT']}:{chrome_id[:6].lower()}"
+    h.exec(f"await browser.get({tid!r}, ready='#f')\nNone")
+    return tid
+
+
+def _hears_errors(h: _BridgeHarness, frame: str, tag: str, timeout: float) -> bool:
+    """Whether a console.error or an uncaught throw in `frame`, both naming `tag`, is pushed."""
+    code = f"console.error('{tag}-err'); setTimeout(() => {{ throw new Error('{tag}-throw') }}); 1"
+    h.tool("browser_js", {"target": frame, "code": code})
+    return _heard_push(h, "console_error", tag, timeout)
 
 
 def _check_frame_ends_silent(h: _BridgeHarness, base: str) -> None:
@@ -3546,29 +3569,21 @@ def _check_frame_owner_follows_tab(h: _BridgeHarness, base: str) -> None:
     """`release()` clears the owner of the tab's frames, and `take()` on a
     shared tab attaches the frames it already has and claims them."""
 
-    def _told(frame: str, text: str) -> bool:
-        h.tool("browser_js", {"target": frame, "code": f"console.error('{text}'); 1"})
-        return _heard_push(h, "console_error", text, 1.5)
-
     tid = _open_for_frames(h, f"{base}/owner")
     rows = _wait_iframes(h, 1)
     assert_eq([owned for _, owned in rows], [True], "the frame has the tab's owner")
     frame = rows[0][0]
-    assert_true(_told(frame, "owned-err"), "which hears its console")
     h.tool("browser_release", {"target": tid})
-    assert_true(not _told(frame, "released-err"), "release() ends that for the frame")
-    assert_eq(_iframe_rows(h), [(frame, False)], "which stays attached, ownerless")
+    assert_true(
+        not _hears_errors(h, frame, "released", 1.5),
+        "release() leaves the frame silent",
+    )
+    assert_eq(_iframe_rows(h), [(frame, False)], "attached and ownerless")
     h.tool("browser_take", {"target": tid})
-    assert_true(_told(frame, "taken-err"), "take() claims the frame again")
+    assert_eq(_iframe_rows(h), [(frame, True)], "take() claims the frame again")
     h.exec(f"await (await browser.get({tid!r})).close()")
 
-    # No `&`: /json/new reads the URL from its query string.
-    url = f"{base}/shared?{_MARKER}"
-    req = urllib.request.Request(f"{_cdp()}/json/new?{url}", method="PUT")
-    with urllib.request.urlopen(req, timeout=5) as r:
-        chrome_id = json.loads(r.read())["id"]
-    tid = f"{os.environ['REPLD_CHROME_PORT']}:{chrome_id[:6].lower()}"
-    h.exec(f"await browser.get({tid!r}, ready='#f')\nNone")
+    tid = _get_human_tab(h, f"{base}/shared")
     assert_eq(_iframe_rows(h), [], "a get() tab's frame is not attached")
     h.tool("browser_take", {"target": tid})
     rows = _iframe_rows(h)
@@ -3577,6 +3592,47 @@ def _check_frame_owner_follows_tab(h: _BridgeHarness, base: str) -> None:
     assert_eq(_iframe_rows(h), [(rows[0][0], False)], "release() lets it go, attached")
     h.exec(f"await (await browser.get({tid!r})).close()")
     print("  ✓ open frames: take() and release() carry the tab's frames with them")
+
+
+def _check_frame_console_log_only(h: _BridgeHarness, base: str) -> None:
+    """An auto-attached frame's errors push nothing and stay in its console and
+    its tab's receipt; a watched frame of a `get()` tab pushes them."""
+    tid = _open_for_frames(h, f"{base}/console")
+    frame = _wait_iframes(h, 1)[0][0]
+    assert_true(
+        not _hears_errors(h, frame, "auto", 2),
+        "an auto-attached frame's errors push nothing",
+    )
+    console = content_text(h.tool("browser_console", {"target": frame}))
+    assert_true(
+        "auto-err" in console and "auto-throw" in console,
+        f"browser_console still lists both ({console!r})",
+    )
+    receipt = content_text(
+        h.tool("browser_click", {"target": tid, "selector": "#poke"})
+    )
+    assert_true("frame poked" in receipt, f"and the tab's receipt ({receipt!r})")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+
+    tid = _get_human_tab(h, f"{base}/console")
+    h.tool(
+        "browser_watch", {"pattern": f"{base.replace('127.0.0.1', 'localhost')}/frame*"}
+    )
+    frame = _wait_iframes(h, 1)[0][0]
+    assert_true(
+        _hears_errors(h, frame, "watched", 5), "a watched frame's errors are pushed"
+    )
+    h.tool(
+        "browser_detach",
+        {"pattern": f"{base.replace('127.0.0.1', 'localhost')}/frame*"},
+    )
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    h.exec(
+        "for _b in browser.peek()._browsers.values(): _b._session._pattern_owners.clear()"
+    )
+    print(
+        "  ✓ open frames: an auto-attached frame's errors are log-only, a watched one's push"
+    )
 
 
 def _check_frame_churn(h: _BridgeHarness, base: str, port: int) -> None:
