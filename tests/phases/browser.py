@@ -20,6 +20,7 @@ import json
 import os
 import re
 import signal
+import tempfile
 import threading
 import time
 import urllib.request
@@ -3287,8 +3288,8 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
     child is in `browser.tabs`, its console error reaches `browser_console`,
     the tree inlines it, a navigate that creates one still completes quickly,
     and closing the parent leaves no child. A `get()` or `watch()` tab on the
-    same page gains none. The frames' ends, nesting, owner and churn are the
-    `_check_frame_*` helpers' below."""
+    same page gains none. The frames' ends, nesting, owner, churn, downloads,
+    reconnect and auth are the `_check_frame_*` helpers' below."""
     _check_chrome("phase 6 open attaches frames")
     import http.server
     import threading
@@ -3298,10 +3299,29 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
 
     class _TwoSites(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            if self.path.startswith("/frame"):
+            if self.path.startswith("/dl/"):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header(
+                    "Content-Disposition",
+                    f"attachment; filename={self.path.removeprefix('/dl/')}",
+                )
+                self.end_headers()
+                self.wfile.write(b"x")
+                return
+            if self.path.startswith("/auth") and not self.headers.get("Authorization"):
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="r"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.path.startswith("/auth"):
+                body = "<button>authed-button</button>"
+            elif self.path.startswith("/frame"):
                 body = (
                     "<button>frame-button</button><script>console.error('frame boom');"
-                    "onmessage = () => console.error('frame poked')</script>"
+                    "onmessage = e => { if (e.data === 1) console.error('frame poked');"
+                    " else location.href = e.data }</script>"
                 )
             elif self.path.startswith("/n1"):
                 body = f'n1<iframe src="http://a.localhost:{port_box[0]}/n2"></iframe>'
@@ -3315,6 +3335,8 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
                 body = (
                     "<h1>parent-heading</h1>"
                     "<button id=poke onclick=\"f.contentWindow.postMessage(1, '*')\">poke</button>"
+                    '<button id=dl onclick="f.contentWindow.postMessage('
+                    "'/dl' + location.pathname, '*')\">dl</button>"
                     f'<iframe id=f src="http://localhost:{port_box[0]}/frame"></iframe>'
                 )
             self.send_response(200)
@@ -3439,6 +3461,10 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
         _check_frame_owner_follows_tab(h, base)
         _check_frame_console_log_only(h, base)
         _check_frame_churn(h, base, port)
+        _check_frame_download_routing(kernel, h, base)
+        _check_frame_watcher_leaves(kernel, h, base)
+        _check_frame_auth(h, base, port)
+        _check_frame_reconnect(h, base, port)
     finally:
         h.b.close()
         srv.shutdown()
@@ -3470,8 +3496,8 @@ def _wait_iframes(h: _BridgeHarness, n: int) -> list[tuple[str, bool]]:
     return rows
 
 
-def _heard_push(h: _BridgeHarness, kind: str, text: str, timeout: float) -> bool:
-    """Whether a `kind` push containing `text` reaches `h` within `timeout`."""
+def _heard_push(h: _BridgeHarness, kind: str | None, text: str, timeout: float) -> bool:
+    """Whether a `kind` push (None: any) containing `text` reaches `h` within `timeout`."""
     try:
         h.b.wait_notification(
             "notifications/claude/channel",
@@ -3655,6 +3681,172 @@ def _check_frame_churn(h: _BridgeHarness, base: str, port: int) -> None:
     assert_eq(len({t for t, _ in rows}), 10, "each of them once")
     h.exec(f"await (await browser.get({tid!r})).close()")
     print("  ✓ open frames: 110 of 120 frames removed at once leave ten sessions")
+
+
+def _check_frame_download_routing(kernel: Kernel, a: _BridgeHarness, base: str) -> None:
+    """A download an auto-attached frame starts on a click in its tab is told
+    to the session that clicked, whoever opened the tab, and after a
+    `release()` too, where neither the tab nor the frame has an owner."""
+    b = _BridgeHarness(kernel)
+    with tempfile.TemporaryDirectory(prefix="repld-test-dl-") as dl_dir:
+        behavior = (
+            "for _b in browser.peek()._browsers.values(): await _b._session.execute("
+            "'Browser.setDownloadBehavior', %r)\nNone"
+        )
+        a.exec(
+            behavior
+            % {"behavior": "allow", "downloadPath": dl_dir, "eventsEnabled": True}
+        )
+        try:
+            for case, clicker, released in (
+                ("own", a, False),
+                ("other", b, False),
+                ("released", a, True),
+                ("cell", a, True),
+            ):
+                name = f"repld-frame-{case}.bin"
+                tid = _open_for_frames(a, f"{base}/{name}")
+                assert_eq(len(_wait_iframes(a, 1)), 1, "the frame is attached")
+                if released:
+                    a.tool("browser_release", {"target": tid})
+                if case == "cell":
+                    a.exec(f"await (await browser.get({tid!r})).click('#dl')\nNone")
+                else:
+                    clicker.tool("browser_click", {"target": tid, "selector": "#dl"})
+                silent = b if clicker is a else a
+                for kind in ("download_started", "download_done"):
+                    assert_true(
+                        _heard_push(clicker, kind, name, 10),
+                        f"{case}: the session that clicked hears {kind}",
+                    )
+                    assert_true(
+                        not _heard_push(silent, kind, name, 0.5),
+                        f"{case}: the other session does not hear {kind}",
+                    )
+                a.exec(f"await (await browser.get({tid!r})).close()")
+        finally:
+            a.exec(behavior % {"behavior": "default", "eventsEnabled": True})
+            b.b.close()
+    print("  ✓ open frames: a frame's download is told to whoever clicked its tab")
+
+
+def _check_frame_reconnect(h: _BridgeHarness, base: str, port: int) -> None:
+    """After a dropped WebSocket the next action finds the tab's nested frames
+    as the page now has them, each once and owned, and pushes nothing: left
+    alone, removed, added to and swapped while the connection was down."""
+    # The third frame's `loopbackNetwork` grant ends with the connection that made it,
+    # so one repld does not drop holds it, made once repld's own has ended.
+    h.exec(
+        "import asyncio, json, urllib.request, websockets\n"
+        "for _b in browser.peek()._browsers.values(): _b._session._ws.transport.abort()\n"
+        "await asyncio.sleep(0.3)\n"
+        f"with urllib.request.urlopen({_cdp() + '/json/version'!r}) as _r: _v = json.loads(_r.read())\n"
+        "_grant = await websockets.connect(_v['webSocketDebuggerUrl'])\n"
+        "await _grant.send(json.dumps({'id': 1, 'method': 'Browser.grantPermissions',"
+        " 'params': {'permissions': ['loopbackNetwork']}}))\n"
+        "assert 'result' in json.loads(await _grant.recv())"
+    )
+    add = (
+        "const f = document.createElement('iframe');"
+        f"f.src = 'http://localhost:{port}/n1'; document.body.append(f);"
+    )
+    remove = "document.querySelector('iframe').remove();"
+    for case, change, n in (
+        ("untouched", "", 3),
+        ("removed", remove, 0),
+        ("added", add, 6),
+        ("swapped", remove + add, 3),
+    ):
+        tid = _open_for_frames(h, f"{base}/plain")
+        h.tool("browser_js", {"target": tid, "code": f"{add} 1"})
+        assert_eq(len(_wait_iframes(h, 3)), 3, f"{case}: three frames before the drop")
+        while _heard_push(h, None, "", 0.2):
+            pass
+        # The page makes the change on a timer, since nothing can reach it once the socket is down.
+        out = h.exec(
+            "import asyncio\n"
+            f"_t = await browser.get({tid!r})\n"
+            f"await _t.js({'setTimeout(() => {' + change + '}, 300); 1'!r})\n"
+            "_s = _t._session.browser_session\n"
+            "_ws = _s._ws\n"
+            "_ws.transport.abort()\n"
+            "await asyncio.sleep(0.8)\n"
+            "print(_s._ws is _ws and not _s._is_connected())"
+        )
+        assert_eq(
+            out.strip().splitlines()[-1], "True", f"{case}: down during the change"
+        )
+        receipt = content_text(
+            h.tool("browser_click", {"target": tid, "selector": "h1"})
+        )
+        assert_true(
+            receipt.startswith("clicked"), f"{case}: the click lands ({receipt!r})"
+        )
+        rows = _wait_iframes(h, n)
+        assert_eq(len(rows), n, f"{case}: {n} frames after the redial ({rows!r})")
+        assert_eq(len({t for t, _ in rows}), n, f"{case}: each of them once")
+        assert_true(
+            all(owned for _, owned in rows), f"{case}: each has the tab's owner"
+        )
+        assert_true(not _heard_push(h, None, "", 0.7), f"{case}: nothing is pushed")
+        h.exec(f"await (await browser.get({tid!r})).close()")
+    h.exec("await _grant.close()")
+    print("  ✓ open frames: a redial finds the frames left, removed, added or swapped")
+
+
+def _check_frame_watcher_leaves(kernel: Kernel, a: _BridgeHarness, base: str) -> None:
+    """A frame whose watcher's session ended goes to the tab's next `take()`,
+    and is let go by its `release()`."""
+    pattern = f"{base.replace('127.0.0.1', 'localhost')}/frame*"
+    tid = _open_for_frames(a, f"{base}/watcher")
+    frame = _wait_iframes(a, 1)[0][0]
+    b = _BridgeHarness(kernel)
+    b.tool("browser_watch", {"pattern": pattern})
+    assert_true(_hears_errors(b, frame, "leaving", 5), "the watcher has the frame")
+    b.b.close()
+    a.exec(
+        "import asyncio\n"
+        f"_o = (await browser.get({frame!r}))._session.owner\n"
+        "while not _o.closed: await asyncio.sleep(0.05)\n"
+        "None"
+    )
+    a.tool("browser_take", {"target": tid})
+    assert_eq(_iframe_rows(a), [(frame, True)], "take() claims the orphaned frame")
+    assert_true(
+        not _hears_errors(a, frame, "claimed", 1), "as its own frame: errors log-only"
+    )
+    a.tool("browser_release", {"target": tid})
+    assert_eq(_iframe_rows(a), [(frame, False)], "release() lets it go")
+    a.tool("browser_detach", {"pattern": pattern})
+    a.exec(
+        "for _b in browser.peek()._browsers.values(): _b._session._pattern_owners.clear()"
+    )
+    a.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ open frames: a frame whose watcher left follows take() and release()")
+
+
+def _check_frame_auth(h: _BridgeHarness, base: str, port: int) -> None:
+    """`browser_expect_auth` on the tab answers its out-of-process iframe's
+    401, and the tab's tree inlines the authorized page."""
+    tid = _open_for_frames(h, f"{base}/plain")
+    h.tool("browser_expect_auth", {"target": tid, "username": "u", "password": "p"})
+    h.tool(
+        "browser_js",
+        {
+            "target": tid,
+            "code": "const f = document.createElement('iframe');"
+            f"f.src = 'http://localhost:{port}/auth'; document.body.append(f); 1",
+        },
+    )
+    assert_eq(len(_wait_iframes(h, 1)), 1, "the frame is attached")
+    tree = ""
+    deadline = time.monotonic() + 5
+    while "authed-button" not in tree and time.monotonic() < deadline:
+        tree = content_text(h.tool("browser_tree", {"target": tid}))
+        time.sleep(0.1)
+    assert_true("authed-button" in tree, f"the tree has the authorized page ({tree!r})")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ open frames: expect_auth on the tab answers its frame's 401")
 
 
 def phase_6_key_native_activation(kernel: Kernel) -> None:
@@ -5319,7 +5511,6 @@ def phase_6_filechooser(kernel: Kernel) -> None:
     """
     _check_chrome("phase 6 filechooser")
     import pathlib
-    import tempfile
 
     h = _BridgeHarness(kernel)
     try:
@@ -7864,7 +8055,6 @@ def phase_6_set_files_hidden(kernel: Kernel) -> None:
     bounded probe reports instead of hanging or raising."""
     _check_chrome("phase 6 set_files hidden")
     import pathlib
-    import tempfile
 
     h = _BridgeHarness(kernel)
     with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as f:

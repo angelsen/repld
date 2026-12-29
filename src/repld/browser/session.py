@@ -1110,13 +1110,19 @@ class BrowserSession:
     ) -> None:
         """Settle `owner` with the tab a download's frame belongs to (else None)
         and that tab's `route_to` now: downloadProgress lands after the action
-        window that started it has closed, so the done push reuses this."""
+        window that started it has closed, so the done push reuses this. An
+        inherited frame's download is its tab's, unless an action on the frame
+        itself is in flight or the tab has no claim."""
         found: CDPSession | None = None
         try:
             found = self.find_by_target_id(frame_id)
             if found is None and frame_id:
                 hit = await self.find_frame_owner(frame_id)
                 found = hit[0] if hit else None
+            if found and found.is_inherited_frame and found._action_depth == 0:
+                tab = self._find_frame_tab(found.target_info)
+                if tab is not None and tab.route_to is not None:
+                    found = tab
         except Exception as exc:
             logger.debug("download owner lookup failed: %s", exc)
         finally:
