@@ -3966,6 +3966,9 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
     never answers: a drag whose first target check gets none checks again and
     presses, one whose target never gets one fails unpressed, and a click that
     gets none says the page may be painting slowly, in a visible iframe too.
+    After such a check a drop target the press shows is pressed toward, and
+    one that never holds still fails unpressed. A fixed iframe inside a
+    zero-height clipping box is rendered, and a click in it lands.
     """
     _check_chrome("phase 6 unrendered frame")
     import http.server
@@ -3998,6 +4001,26 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
                     "<div id=z style='width:200px;height:100px'"
                     " onmouseup='drops++'></div>"
                 )
+            elif path == "/reveal":
+                body = (
+                    "<script>drops=0</script><button id=src>src</button>"
+                    "<div id=z style='display:none;width:200px;height:100px'"
+                    " onmouseup='drops++'></div>"
+                    "<script>src.onmousedown=()=>z.style.display='block'</script>"
+                )
+            elif path == "/moving":
+                body = (
+                    "<button id=src>src</button><div id=z style='position:absolute;"
+                    "top:100px;width:200px;height:100px'></div><script>let k=0;"
+                    "(function f(){z.style.left=(100+k++%50)+'px';"
+                    "requestAnimationFrame(f)})()</script>"
+                )
+            elif path.startswith("/fixed"):
+                fixed = frame.replace(
+                    "<iframe ",
+                    '<iframe style="position:fixed;left:200px;top:100px" ',
+                )
+                body = f'<div style="height:0;overflow:hidden">{fixed}</div>'
             elif path.startswith("/below"):
                 body = f'<div style="height:3000px"></div>{frame}'
             elif path.startswith("/top"):
@@ -4045,7 +4068,7 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
             "            await asyncio.sleep(0.05)\n"
             "    return kids[0]\n"
             "for kind in ('oopif', 'inproc'):\n"
-            "    for place in ('below', 'clipped'):\n"
+            "    for place in ('below', 'clipped', 'fixed'):\n"
             f"        page = await browser.open(f'http://127.0.0.1:{ports[0]}/{{place}}-{{kind}}')\n"
             "        t = await _frame() if kind == 'oopif' else page\n"
             "        await _act(f'{place}-{kind}', page, t)\n"
@@ -4070,6 +4093,10 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
             assert_true(
                 "its iframe is clipped or hidden" in rows.get(f"clipped-{kind}", ""),
                 f"a click in a clipped {kind} frame names the cause ({out!r})",
+            )
+            assert_true(
+                rows.get(f"fixed-{kind}", "").endswith("|hits=1"),
+                f"a click in a fixed {kind} frame inside a clipped box lands ({out!r})",
             )
         assert_true(
             rows.get("drag", "").startswith("0|")
@@ -4124,6 +4151,13 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
             "    try: await page.drag('#src', '#z')\n"
             "    except RuntimeError as e: print(f\"slow-drag-fails|{await page.js('downs')}|{e}\")\n"
             "    await page.close()\n"
+            "    for name in ('reveal', 'moving'):\n"
+            f"        page = await browser.open(f'http://127.0.0.1:{ports[0]}/{{name}}')\n"
+            "        _checks, _stalled = 0, {2}\n"
+            "        try: r = await page.drag('#src', '#z')\n"
+            "        except RuntimeError as e: r = e\n"
+            "        print(f\"slow-{name}|{await page.js('[downs, window.drops]')}|{r}\")\n"
+            "        await page.close()\n"
             "    for kind in ('oopif', 'inproc'):\n"
             f"        page = await browser.open(f'http://127.0.0.1:{ports[0]}/top-{{kind}}')\n"
             "        t = await _frame() if kind == 'oopif' else page\n"
@@ -4185,6 +4219,16 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
                 f"a click in a visible {kind} frame that gave no frame says it may"
                 f" be slow, not clipped ({out!r})",
             )
+        assert_true(
+            rows.get("slow-reveal", "").startswith("[1, 1]|"),
+            f"a drag after a stalled check to a target its press shows presses"
+            f" and drops once ({out!r})",
+        )
+        assert_true(
+            rows.get("slow-moving", "").startswith("[0, None]|")
+            and "not stable" in rows["slow-moving"],
+            f"a drag after a stalled check to a moving target fails unpressed ({out!r})",
+        )
         # Check 1 is the source, 2 the stalled target, 3 the target again.
         assert_true(
             rows.get("slow-frame-drag") == "3|1",

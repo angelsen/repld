@@ -56,9 +56,10 @@ class NotRenderedError(RuntimeError):
     """The element exists but Chrome painted too few frames to check it; `cause` says why.
 
     `clipped_iframe` is measured: the element's iframe has no part inside its
-    parent document's viewport and clip, or is hidden there, or its owner could
-    not be found. Only the immediate parent is measured, so a frame inside a
-    clipped frame that is itself in view reads as `slow_paint`.
+    parent document's viewport and its ancestors' `overflow` clips, or is hidden
+    there, or its owner could not be found. Only that is measured: an iframe
+    hidden by `clip-path`, `clip` or `contain: paint`, or inside a clipped
+    parent frame that is itself in view, reads as `slow_paint`.
     """
 
     def __init__(
@@ -66,6 +67,14 @@ class NotRenderedError(RuntimeError):
     ) -> None:
         super().__init__(message)
         self.cause = cause
+
+
+class NotActionableError(RuntimeError):
+    """The element was checked and stayed short of a state; `missing` names it, None if unnamed."""
+
+    def __init__(self, message: str, missing: str | None) -> None:
+        super().__init__(message)
+        self.missing = missing
 
 
 class EngineUnavailable(RuntimeError):
@@ -551,8 +560,9 @@ async def check_actionable(
             )
         missing = (value or {}).get("missingState") if isinstance(value, dict) else None
         if loop.time() >= deadline:
-            raise RuntimeError(
-                f"element not {missing or 'actionable'} after {timeout:.0f}s: {selector}"
+            raise NotActionableError(
+                f"element not {missing or 'actionable'} after {timeout:.0f}s: {selector}",
+                missing,
             )
         await asyncio.sleep(_POLL_S)
 

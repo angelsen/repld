@@ -1439,10 +1439,12 @@ class Tab(TabQueryMixin):
 
         A drop target that only appears once the drag starts (drop zones) is
         handled: if *to* doesn't resolve up front, the drag begins and the
-        selector is re-resolved mid-gesture. A *to* that exists but gets no
-        painted frame in 0.5 s is checked again with the full wait before the
-        press, and fails unpressed if that check fails; so does a *to* in a
-        clipped iframe or a hidden tab.
+        selector is re-resolved mid-gesture, and so is one that is there but
+        not visible yet. A *to* that gets no painted frame in 0.5 s is checked
+        again with the full wait before the press, and fails unpressed if it is
+        still unpainted or not stable; so does a *to* in a clipped iframe or a
+        hidden tab. On a page that paints, a *to* that never holds still is
+        pressed toward and fails mid-gesture.
 
         *dwell_ms* holds the pointer at the drop point (repeated same-position
         `mouseMoved` events) before releasing. Many editors run their own
@@ -1534,12 +1536,12 @@ class Tab(TabQueryMixin):
     async def _resolve_drop_before_press(
         self, to: str | tuple[float, float]
     ) -> tuple[float, float, inject.ResolvedElement | None, str] | None:
-        """The drop point, or None when *to* may be one the press mounts.
+        """The drop point, or None when *to* may be one the press mounts or reveals.
 
-        A target that exists and cannot be checked raises here, so the drag
-        never presses the source (a page may read press and release as a
-        click): a press reveals neither a clipped iframe nor a hidden tab, and
-        a slowly painting page gets its full wait here, not mid-gesture.
+        What a press cannot change raises here, before the source is pressed (a
+        page may read press and release as a click): a clipped iframe, a hidden
+        tab, and, after a first check cut short by a slowly painting page, a
+        full check that still gets no frame or finds *to* not stable.
         """
         try:
             return await self._resolve_drag_point(to, timeout=0.5)
@@ -1548,7 +1550,16 @@ class Tab(TabQueryMixin):
                 raise
         except RuntimeError:
             return None
-        return await self._resolve_drag_point(to)
+        try:
+            return await self._resolve_drag_point(to)
+        except inject.NotRenderedError:
+            raise
+        except inject.NotActionableError as exc:
+            if exc.missing == "stable":
+                raise
+            return None
+        except RuntimeError:
+            return None
 
     async def _drag_initial_moves(
         self,
