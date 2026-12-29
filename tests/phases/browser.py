@@ -3895,7 +3895,9 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
     the click scrolls the frame into view and lands; clipped away, or on a
     hidden tab nobody may front, it raises naming the cause. Out of process
     (a watched `localhost` frame) and in the parent's process (another port of
-    127.0.0.1, no watch) alike.
+    127.0.0.1, no watch) alike. Typing and selecting below the fold land the
+    same way, a drop target the press itself mounts is still found, and a
+    click cancelled mid-wait leaves no `repld-actionable` task behind.
     """
     _check_chrome("phase 6 unrendered frame")
     import http.server
@@ -3911,6 +3913,16 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
             if path == "/frame":
                 body = (
                     "<button id=b onclick=\"parent.postMessage('hit','*')\">b</button>"
+                    "<input id=t oninput=\"parent.postMessage(this.value,'*')\">"
+                    "<select id=s onchange=\"parent.postMessage(this.value,'*')\">"
+                    "<option>one<option>two</select>"
+                )
+            elif path == "/drag":
+                body = (
+                    "<button id=src>src</button><script>drops=0;"
+                    "src.onmousedown=()=>{const z=document.createElement('div');"
+                    "z.id='z';z.style='width:200px;height:100px';"
+                    "z.onmouseup=()=>drops++;document.body.append(z)}</script>"
                 )
             elif path.startswith("/below"):
                 body = f'<div style="height:3000px"></div>{frame}'
@@ -3918,8 +3930,8 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
                 body = f'<div style="height:0;overflow:hidden">{frame}</div>'
                 body += "<button id=src>src</button>"
             body += (
-                "<script>hits=downs=0;"
-                "addEventListener('message',()=>hits++);"
+                "<script>hits=downs=0;msgs=[];"
+                "addEventListener('message',e=>{hits++;msgs.push(e.data)});"
                 "addEventListener('mousedown',()=>downs++)</script>"
             )
             self.send_response(200)
@@ -3951,15 +3963,15 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
             "    except TimeoutError: r = 'HUNG'\n"
             "    except RuntimeError as e: r = str(e)\n"
             "    print(f'{label}|{time.monotonic() - t0:.1f}|{r}')\n"
+            "async def _frame():\n"
+            "    async with asyncio.timeout(10):\n"
+            f"        while not (kids := [k for k in browser.tabs if k.url.startswith({pattern[:-1]!r})]):\n"
+            "            await asyncio.sleep(0.05)\n"
+            "    return kids[0]\n"
             "for kind in ('oopif', 'inproc'):\n"
             "    for place in ('below', 'clipped'):\n"
             f"        page = await browser.open(f'http://127.0.0.1:{ports[0]}/{{place}}-{{kind}}')\n"
-            "        t = page\n"
-            "        if kind == 'oopif':\n"
-            "            async with asyncio.timeout(10):\n"
-            f"                while not (kids := [k for k in browser.tabs if k.url.startswith({pattern[:-1]!r})]):\n"
-            "                    await asyncio.sleep(0.05)\n"
-            "            t = kids[0]\n"
+            "        t = await _frame() if kind == 'oopif' else page\n"
             "        await _act(f'{place}-{kind}', page, t)\n"
             "        if (place, kind) == ('clipped', 'inproc'):\n"
             "            try: await page.drag('#src', '#b')\n"
@@ -3972,7 +3984,6 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
             "page.auto_front = False\n"
             "await _act('hidden', page, page)\n"
             "await page.close(); await other.close()\n"
-            f"await browser.detach({pattern!r})\n"
         )
         rows = dict(re.findall(r"^([\w-]+)\|(.*)$", out, re.MULTILINE))
         for kind in ("oopif", "inproc"):
@@ -3992,6 +4003,58 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
         assert_true(
             "its tab is hidden" in rows.get("hidden", ""),
             f"a click on a hidden tab with auto_front off names it ({out!r})",
+        )
+
+        out = h.exec(
+            "async def _form(label, act):\n"
+            f"    page = await browser.open('http://127.0.0.1:{ports[0]}/below-oopif')\n"
+            "    t = await _frame()\n"
+            "    t0 = time.monotonic()\n"
+            "    try:\n"
+            "        async with asyncio.timeout(8): await act(t)\n"
+            "        took = time.monotonic() - t0\n"
+            "        await asyncio.sleep(0.2)\n"
+            "        r = f\"{took < 2}|{await page.js('msgs')}\"\n"
+            "    except TimeoutError: r = 'HUNG'\n"
+            "    print(f'{label}|{r}')\n"
+            "    await page.close()\n"
+            "    while t._chrome_target_id in [k._chrome_target_id for k in browser.tabs]:\n"
+            "        await asyncio.sleep(0.05)\n"
+            "await _form('type', lambda t: t.type_text('#t', 'hello'))\n"
+            "await _form('select', lambda t: t.select_option('#s', 'two'))\n"
+            f"page = await browser.open('http://127.0.0.1:{ports[0]}/drag')\n"
+            "await page.drag('#src', '#z')\n"
+            "print(f\"mounted|{await page.js('[downs, drops]')}\")\n"
+            "await page.close()\n"
+            "def _waits(): return sum(k.get_name() == 'repld-actionable' for k in asyncio.all_tasks())\n"
+            f"page = await browser.open('http://127.0.0.1:{ports[0]}/clipped-oopif')\n"
+            "t = await _frame()\n"
+            "job = asyncio.create_task(t.click('#b'))\n"
+            "await asyncio.sleep(1.2)\n"
+            "before = _waits()\n"
+            "job.cancel()\n"
+            "await asyncio.wait({job})\n"
+            "print(f'cancel|{before}|{_waits()}|{job.cancelled()}')\n"
+            "await page.close()\n"
+            f"await browser.detach({pattern!r})\n"
+        )
+        rows = dict(re.findall(r"^([\w-]+)\|(.*)$", out, re.MULTILINE))
+        assert_true(
+            rows.get("type", "").startswith("True|")
+            and rows["type"].endswith("'hello']"),
+            f"typing in a frame below the fold lands in under 2 s ({out!r})",
+        )
+        assert_true(
+            rows.get("select") == "True|['two']",
+            f"selecting in a frame below the fold lands once in under 2 s ({out!r})",
+        )
+        assert_true(
+            rows.get("mounted") == "[1, 1]",
+            f"a drag to a target its press mounts is one press, one drop ({out!r})",
+        )
+        assert_true(
+            rows.get("cancel") == "1|0|True",
+            f"a click cancelled mid-wait takes its engine call with it ({out!r})",
         )
         print("  ✓ unrendered frame: below the fold the click lands, else it says why")
     finally:
