@@ -80,6 +80,18 @@
 
 - [ ] **An `open()` tab stalls on a page with a cross-site iframe a watch pattern matches** (Chrome 9222, master 363cc4be, 2026-12-29, seen once). `browser.open('about:blank')`, a `watch()` on `http://localhost:PORT/frame*`, then `tab.navigate()` to a 127.0.0.1 page embedding that frame: the navigate did not return in 6 s, `readyState` stayed `interactive`, the child frame's URL stayed empty, 3 `Fetch.requestPaused` events stored. Not reproduced from repld alone (ee70e891, the smoketest's own kernel and headless throwaway Chrome, 2026-12-29): 0 of 13 runs with the watch, 0 of 5 without, each navigate 0.43 s, `complete`, every pause continued (the frame's Request-stage pause, then a `Failed` one on the parent's session as the OOPIF takes the navigation over). Reproduced every time by a second CDP client on the same tab: one holding OOPIFs with `Target.setAutoAttach` `waitForDebuggerOnStart: true` and never resuming (4 of 4, 3 with the watch and 1 without; 8 s timeout, `interactive`, the frame target never listed, 4 pauses stored), and one with a `Fetch.enable` on `*localhost*` it never continues (2 of 2, with the watch; timeout, `interactive`, 2 pauses stored). repld itself sends neither. On 2026-12-29 9222 had two installed repld kernels and docduty-search (Fetch on its own tabs only) connected; which client held the frame on the day is not known. Not tested: a headed Chrome, and the exact 3-pause signature.
 
+- [ ] **A click in an in-process `visibility:hidden` iframe says "clicked" and delivers nothing** (tester `repld.oopif-raf-test`, 2 of 2, 2026-12-29; on master before ce54a82f too).
+
+- [ ] **`_kill_test_renderers` (`tests/phases/browser.py`) kills the renderers of every `repld-test-chrome-` profile on the machine**, so two phase 6 runs at once can crash each other's tabs (the oopif-raf tester saw 3 tab crashes, 2026-12-29; read in the code plus timing, not isolated).
+
+- [ ] **Closing a tab mid-wait ends the action up to 2.2 s later, and at 2.4 s the error says "iframe is clipped or hidden" for a closed tab** (oopif-raf tester, 7ada755d, 2026-12-29; master not compared).
+
+- [ ] **Not measured: whether `Emulation.setCPUThrottlingRate` on a parent tab's session slows an out-of-process iframe child** (2026-12-29; it is the suite's candidate for a slow page, since no Chrome launch flag slows painting deterministically).
+
+- [ ] **Untested, carried from the 2026-12-28 rounds:** the bfcache fix in 9916d44e (`read_dom_watch` token) has no test and was not reproduced live; the lend-lease path of `_wait_first_document` (`pool._open_through_lease`) is untested, no lend broker in the suite; d959bff8 was not itself reviewed.
+
+- [ ] **A select receipt can take the full settle timeout with requests in flight** (finn.no, 5,009 ms, 2026-12-28; the oopif-raf tester saw the same 5.2 s cap on dictionary.com under ad churn, 2026-12-29).
+
 - [x] **A receipt on a heavy page is mostly tree** (finn.no, 2026-12-28). Done: the console part and the diffed receipt's node-count line (0.29.0); a mutation that loads a new document prints the count and the title, `tree=false` on `browser_open`/`browser_navigate`, and `browser.open()` waits for a document that arrives after the settle, which was the 1-node `RootWebArea` receipt (d959bff8, `phase_6_observation_diff`); unreleased.
 
 - [x] **`browser_console`/`tab.console()` return the newest 200.** Done: `limit=` on both (3390bdfa, `phase_6_receipt_console`); unreleased.
