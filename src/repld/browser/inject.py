@@ -517,7 +517,8 @@ async def selector_exists(tab: Tab, selector: str) -> bool:
 # own document only, so the iframes around it are walked here; `frameElement` is
 # null in a cross-origin frame, which therefore counts as visible.  The walk ends
 # at `top` because in the main-world tier a page can redefine `frameElement` and
-# `parent`, never `top`.
+# `parent`, never `top`.  In an out-of-process iframe's own tab the walk starts
+# below `top`, so there such a page can still make it endless.
 _ACTIONABLE_FN = """
 async function(node, states, pointer) {
   const note = node.__repld_note;

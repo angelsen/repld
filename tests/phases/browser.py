@@ -6373,6 +6373,115 @@ def phase_6_hidden_frame_actions(kernel: Kernel) -> None:
         srv.shutdown()
 
 
+def phase_6_hidden_frame_shapes(kernel: Kernel) -> None:
+    """The hidden-iframe rule holds through nesting, a contenteditable and a late reveal.
+
+    The hidden iframe may be any ancestor of the element's document, also below
+    a cross-origin one of the same process: the engine's own frame there has a
+    `frameElement`, the cross-origin one above it does not.
+    """
+    _check_chrome("phase 6 hidden frame shapes")
+    import http.server
+    import threading
+
+    pages: dict[str, str] = {}
+
+    class _Pages(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(pages.get(self.path, "").encode())
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    srvs = [http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Pages) for _ in range(2)]
+    for srv in srvs:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base, other = (f"http://127.0.0.1:{srv.server_port}" for srv in srvs)
+
+    def frame(src: str, *, hidden: bool = False) -> str:
+        style = "width:300px;height:150px" + (";visibility:hidden" if hidden else "")
+        return f"<iframe src='{src}' style='{style}'></iframe>"
+
+    pages["/in"] = (
+        "<button id=b onclick='this.dataset.hit=1'>b</button><input id=i>"
+        "<div id=c contenteditable>old</div>"
+    )
+    pages["/listbox"] = (
+        "<div id=c role=combobox tabindex=0>pick</div>"
+        "<ul id=l role=listbox hidden><li role=option>one</li><li role=option>two</li></ul>"
+        "<script>c.onclick = () => { l.hidden = false };"
+        " for (const o of l.children)"
+        " o.onclick = () => { c.textContent = o.textContent; l.hidden = true }</script>"
+    )
+    pages["/cross"] = frame(f"{other}/cross-mid")
+    pages["/cross-mid"] = frame("/in", hidden=True)
+    pages["/deep"] = frame("/deep-1", hidden=True)
+    pages["/deep-1"] = frame("/deep-2")
+    pages["/deep-2"] = frame("/in")
+    pages["/editable"] = frame("/in", hidden=True)
+    pages["/late"] = frame("/listbox", hidden=True)
+
+    h = _BridgeHarness(kernel)
+    try:
+        h.exec(
+            "from repld.browser import inject as _inj\n"
+            "async def _try(coro):\n"
+            "    try: return str(await coro)\n"
+            "    except RuntimeError as e: return f'ERR {e}'\n"
+            "async def _read(t, sel):\n"
+            "    return await _inj.read_value(t, await _inj.resolve_element(t, sel))\n"
+        )
+        for path, what in (
+            ("/cross", "a hidden iframe inside a cross-origin one"),
+            ("/deep", "three iframes deep, the outermost hidden"),
+        ):
+            out = h.exec(
+                f"_t = await browser.open('{base}{path}')\n"
+                "print('click', await _try(_t.click('#b')))\n"
+                "print('type', await _try(_t.type_text('#i', 'hey')))\n"
+                "print('VALUE', await _read(_t, '#i'))\n"
+                "print('HIT', await _inj.selector_exists(_t, '#b[data-hit]'))\n"
+                "await _t.close()"
+            )
+            assert_true(
+                "click ERR element not visible" in out and "HIT False" in out,
+                f"{what}: a click is refused ({out!r})",
+            )
+            assert_true("VALUE hey" in out, f"{what}: the text lands ({out!r})")
+
+        out = h.exec(
+            f"_t = await browser.open('{base}/editable')\n"
+            "print('type', await _try(_t.type_text('#c', 'hey')))\n"
+            "print('VALUE', await _read(_t, '#c'), '.')\n"
+            "await _t.close()"
+        )
+        assert_true(
+            "value verified" in out and "VALUE hey ." in out,
+            f"a contenteditable in a hidden iframe is replaced, and verified ({out!r})",
+        )
+
+        out = h.exec(
+            f"_t = await browser.open('{base}/late')\n"
+            "await _t.js(\"setTimeout(() => document.querySelector('iframe')"
+            ".style.visibility = 'visible', 900); 1\")\n"
+            "print('select', await _try(_t.select_option('#c', 'two')))\n"
+            "print('FIELD', await _read(_t, '#c'))\n"
+            "await _t.close()"
+        )
+        assert_true(
+            'select selected "two"' in out and "FIELD two" in out,
+            f"a custom listbox waits for its iframe to be shown ({out!r})",
+        )
+        print("  ✓ hidden iframe shapes: nested, cross-origin, contenteditable, late")
+    finally:
+        h.close()
+        for srv in srvs:
+            srv.shutdown()
+
+
 def phase_6_engine_reinjection(kernel: Kernel) -> None:
     """The engine re-instantiates per document and per session.
 
