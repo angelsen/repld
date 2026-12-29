@@ -7609,6 +7609,7 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
             ("a button whose text has no box", frame(src=f"{same}/boxless"), click, "click", ""),
             ("a button taller than its iframe", frame(src=f"{same}/padded"), click, "click", ""),
             ("an iframe that grows late", frame("width:0;height:0") + "<script>setTimeout(() => document.querySelector('iframe').style = '', 1200)</script>", click, "click", ""),
+            ("an iframe pushed below the fold twice", "<div id=g style='height:3000px'></div>" + frame() + "<script>onscroll = () => { onscroll = null; g.style.height = '9000px'; scrollTo(0, 0) }</script>", click, "click", ""),
             ("a skipped block below the fold", f"{below}{skipped}{button}</div>{send}", click, "click", ""),
             ("a skipped block below the fold", f"{below}{skipped}{button}</div>{send}", hover, "mouseover", ""),
             ("an inert button in a clickable card", card + send, click, "click", ""),
@@ -7622,7 +7623,7 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
                 "SAID" in out and got is not None and events in got[1].split(","),
                 f"{what}: {action} lands ({out!r})",
             )
-        print("  ✓ unreachable pointer: 12 layouts refused, 19 still land")
+        print("  ✓ unreachable pointer: 12 layouts refused, 20 still land")
     finally:
         h.close()
         for srv in srvs:

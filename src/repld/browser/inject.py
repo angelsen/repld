@@ -670,8 +670,8 @@ async def check_actionable(
 
     A pointer also needs a point the mouse can reach, which the engine does not
     ask: one an iframe or its ancestors clip, one in a skipped
-    `content-visibility: auto` block or an `inert` control is scrolled to once
-    and then reported as not visible, or not enabled.
+    `content-visibility: auto` block or an `inert` control is scrolled to, and
+    at the deadline reported as not visible, or not enabled.
 
     `pointer=False` is for an action that reaches the element without the mouse
     (focus and keys, a property setter): it lands in an iframe its page hides,
@@ -708,9 +708,10 @@ async def check_actionable(
                 blocked = await _find_frame_block(tab, el.frame_id)
             if blocked is None:
                 return replace(el, note=f"{n} matches, 1 visible") if n else el
+            # Every time: a page still loading can push the element away again.
+            await _scroll_into_view(tab, el)
             if not scrolled:
                 scrolled = True
-                await _scroll_into_view(tab, el)
                 await asyncio.sleep(_POLL_S)
                 continue
         if value == "error:notconnected":

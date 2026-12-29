@@ -1592,8 +1592,8 @@ class Tab(TabQueryMixin):
         """The drop point, or None when *to* may be one the press mounts or reveals.
 
         What a press cannot change raises here, before the source is pressed (a
-        page may read press and release as a click): a clipped iframe, a hidden
-        tab, and, after a first check cut short by a slowly painting page, any
+        page may read press and release as a click): an iframe too clipped for
+        Chrome to render, a hidden tab, and, after a first check cut short by a slowly painting page, any
         failure of the full check but *to* not found or not visible. A hidden
         *to* that is also moving reads as not stable, so it raises too.
         """
