@@ -2214,9 +2214,12 @@ class Tab(TabQueryMixin):
 
         A `get()`/`watch()` tab starts `shared` and an `open()` tab answers
         prompts only while an agent action is in flight, so a human's own
-        dialog and picker stay native.
+        dialog and picker stay native. Its out-of-process iframes are attached,
+        as an `open()` tab's are.
         """
         await self._session.set_mode("agent", explicit=True)
+        if self._session.browser_session is not None:
+            await self._session.browser_session.attach_frames(self._chrome_target_id)
         return f"{self.target_id} is now agent: repld answers native prompts here"
 
     async def release(self) -> str:

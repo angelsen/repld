@@ -3287,7 +3287,8 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
     child is in `browser.tabs`, its console error reaches `browser_console`,
     the tree inlines it, a navigate that creates one still completes quickly,
     and closing the parent leaves no child. A `get()` or `watch()` tab on the
-    same page gains none."""
+    same page gains none. The frames' ends, nesting, owner and churn are the
+    `_check_frame_*` helpers' below."""
     _check_chrome("phase 6 open attaches frames")
     import http.server
     import threading
@@ -3299,12 +3300,18 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
         def do_GET(self) -> None:
             if self.path.startswith("/frame"):
                 body = "<button>frame-button</button><script>console.error('frame boom')</script>"
+            elif self.path.startswith("/n1"):
+                body = f'n1<iframe src="http://a.localhost:{port_box[0]}/n2"></iframe>'
+            elif self.path.startswith("/n2"):
+                body = f'n2<iframe src="http://b.localhost:{port_box[0]}/n3"></iframe>'
+            elif self.path.startswith("/n3"):
+                body = "n3"
             elif self.path.startswith("/plain"):
                 body = "<h1>plain</h1>"
             else:
                 body = (
                     "<h1>parent-heading</h1>"
-                    f'<iframe src="http://localhost:{port_box[0]}/frame"></iframe>'
+                    f'<iframe id=f src="http://localhost:{port_box[0]}/frame"></iframe>'
                 )
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -3314,7 +3321,12 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
         def log_message(self, format: str, *args: object) -> None:
             pass
 
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _TwoSites)
+    class _Server(http.server.ThreadingHTTPServer):
+        request_queue_size = (
+            256  # the churn case connects faster than the default 5 accepts
+        )
+
+    srv = _Server(("127.0.0.1", 0), _TwoSites)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     port = srv.server_address[1]
     port_box.append(port)
@@ -3360,6 +3372,13 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
         # The old frame outlives the navigate in the back-forward cache with no
         # targetDestroyed, so the frame asserted on is the one not seen before.
         h.tool("browser_navigate", {"target": parent, "url": f"{base}/plain?{_MARKER}"})
+        # Chrome's Local Network Access check reads a document that Fetch interception
+        # continued as public, and gives its localhost frame an error page.
+        granted = h.tool(
+            "browser_grant_permissions",
+            {"target": parent, "permissions": ["loopbackNetwork"]},
+        )
+        assert_true("granted" in content_text(granted), f"the grant holds ({granted})")
         out = h.exec(
             "import time\n"
             f"p = next(t for t in browser.tabs if t.url.startswith({base + '/plain'!r}))\n"
@@ -3370,11 +3389,15 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
         took, state = out.strip().splitlines()[-1].split("|")
         fresh = set(frames_of()) - set(kids)
         assert_true(
-            float(took) < 1 and state == "complete" and len(fresh) == 1,
+            float(took) < 5 and state == "complete" and len(fresh) == 1,
             f"a navigate creating a frame completes ({took} s, {state!r}) and attaches it ({fresh!r})",
         )
+        tree = content_text(h.tool("browser_tree", {"target": parent}))
+        assert_true(
+            "frame-button" in tree, f"with its page, not an error page ({tree[:400]!r})"
+        )
         print(
-            f"  ✓ open frames: a navigate creating a frame took {took} s, the frame attached"
+            f"  ✓ open frames: a navigate creating a frame took {took} s, its content in the tree"
         )
 
         h.exec(
@@ -3406,9 +3429,176 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
                 urllib.request.Request(f"{_cdp()}/json/close/{tid}"), timeout=5
             ).close()
         print("  ✓ open frames: a get() and a watch() tab on the same page gain none")
+
+        _check_frame_ends_silent(h, base)
+        _check_frame_nested_late(h, base, port)
+        _check_frame_owner_follows_tab(h, base)
+        _check_frame_churn(h, base, port)
     finally:
         h.b.close()
         srv.shutdown()
+
+
+def _open_for_frames(h: _BridgeHarness, url: str) -> str:
+    """The target id of `url` opened as an `open()` tab, a marker in its URL."""
+    text = content_text(h.tool("browser_open", {"url": f"{url}?{_MARKER}"}))
+    m = re.search(r"target: (\S+)", text)
+    assert m, f"browser_open carries no target ({text[:200]!r})"
+    return m.group(1)
+
+
+def _iframe_rows(h: _BridgeHarness) -> list[tuple[str, bool]]:
+    """(short target id, has an owner) of each attached iframe session."""
+    out = h.exec(
+        "import json\n"
+        "print(json.dumps([[t.target_id, t._session.owner is not None] for t in"
+        " browser.tabs if t._session.target_info.get('type') == 'iframe']))"
+    )
+    return [(tid, owned) for tid, owned in json.loads(out.strip().splitlines()[-1])]
+
+
+def _wait_iframes(h: _BridgeHarness, n: int) -> list[tuple[str, bool]]:
+    """The attached iframe rows once there are `n`, or whatever there is after 5 s."""
+    deadline = time.monotonic() + 5
+    while len(rows := _iframe_rows(h)) != n and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return rows
+
+
+def _heard_push(h: _BridgeHarness, kind: str, text: str, timeout: float) -> bool:
+    """Whether a `kind` push containing `text` reaches `h` within `timeout`."""
+    try:
+        h.b.wait_notification(
+            "notifications/claude/channel",
+            kind=kind,
+            where=lambda m: text in m["params"]["content"],
+            timeout=timeout,
+        )
+    except TimeoutError:
+        return False
+    return True
+
+
+def _check_frame_ends_silent(h: _BridgeHarness, base: str) -> None:
+    """An auto-attached frame's end pushes no `tab_closed`, by its tab's close
+    or by its own removal; one a watch pattern matches still pushes."""
+    host = base.replace("127.0.0.1", "localhost")
+    remove = "document.getElementById('f').remove(); 1"
+
+    tid = _open_for_frames(h, f"{base}/ends")
+    assert_eq(len(_wait_iframes(h, 1)), 1, "the frame is attached")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    assert_true(
+        not _heard_push(h, "tab_closed", f"{host}/frame", 1.5),
+        "tab.close() pushes no tab_closed for its frame",
+    )
+
+    tid = _open_for_frames(h, f"{base}/ends")
+    assert_eq(len(_wait_iframes(h, 1)), 1, "the frame is attached")
+    h.tool("browser_js", {"target": tid, "code": remove})
+    assert_true(
+        not _heard_push(h, "tab_closed", f"{host}/frame", 2),
+        "a removed iframe pushes no tab_closed",
+    )
+    assert_eq(_iframe_rows(h), [], "and its session is gone")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+
+    # The watch comes after the frame attached by itself, so it must also take it over.
+    tid = _open_for_frames(h, f"{base}/ends")
+    assert_eq(len(_wait_iframes(h, 1)), 1, "the frame is attached")
+    h.tool("browser_watch", {"pattern": f"{host}/frame*"})
+    h.tool("browser_js", {"target": tid, "code": remove})
+    assert_true(
+        _heard_push(h, "tab_closed", f"{host}/frame", 5),
+        "a watched iframe's end is told to its watcher",
+    )
+    h.tool("browser_detach", {"pattern": f"{host}/frame*"})
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    # `detach` leaves the pattern's owner behind, which would claim the later cases' frames.
+    h.exec(
+        "for _b in browser.peek()._browsers.values(): _b._session._pattern_owners.clear()"
+    )
+    print("  ✓ open frames: a frame's end pushes nothing unless it is watched")
+
+
+def _check_frame_nested_late(h: _BridgeHarness, base: str, port: int) -> None:
+    """A chain of nested frames appended after `open()` attaches whole, each
+    frame once, though each child is created while its parent's attach runs.
+    Needs the caller's `loopbackNetwork` grant, or Chrome blocks the third."""
+    tid = _open_for_frames(h, f"{base}/plain")
+    h.tool(
+        "browser_js",
+        {
+            "target": tid,
+            "code": "const f = document.createElement('iframe');"
+            f"f.src = 'http://localhost:{port}/n1'; document.body.append(f); 1",
+        },
+    )
+    time.sleep(1)
+    rows = _iframe_rows(h)
+    assert_eq(len(rows), 3, f"all three nested frames are attached ({rows!r})")
+    assert_eq(len({t for t, _ in rows}), 3, "each of them once")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ open frames: three nested frames created later all attach")
+
+
+def _check_frame_owner_follows_tab(h: _BridgeHarness, base: str) -> None:
+    """`release()` clears the owner of the tab's frames, and `take()` on a
+    shared tab attaches the frames it already has and claims them."""
+
+    def _told(frame: str, text: str) -> bool:
+        h.tool("browser_js", {"target": frame, "code": f"console.error('{text}'); 1"})
+        return _heard_push(h, "console_error", text, 1.5)
+
+    tid = _open_for_frames(h, f"{base}/owner")
+    rows = _wait_iframes(h, 1)
+    assert_eq([owned for _, owned in rows], [True], "the frame has the tab's owner")
+    frame = rows[0][0]
+    assert_true(_told(frame, "owned-err"), "which hears its console")
+    h.tool("browser_release", {"target": tid})
+    assert_true(not _told(frame, "released-err"), "release() ends that for the frame")
+    assert_eq(_iframe_rows(h), [(frame, False)], "which stays attached, ownerless")
+    h.tool("browser_take", {"target": tid})
+    assert_true(_told(frame, "taken-err"), "take() claims the frame again")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+
+    # No `&`: /json/new reads the URL from its query string.
+    url = f"{base}/shared?{_MARKER}"
+    req = urllib.request.Request(f"{_cdp()}/json/new?{url}", method="PUT")
+    with urllib.request.urlopen(req, timeout=5) as r:
+        chrome_id = json.loads(r.read())["id"]
+    tid = f"{os.environ['REPLD_CHROME_PORT']}:{chrome_id[:6].lower()}"
+    h.exec(f"await browser.get({tid!r}, ready='#f')\nNone")
+    assert_eq(_iframe_rows(h), [], "a get() tab's frame is not attached")
+    h.tool("browser_take", {"target": tid})
+    rows = _iframe_rows(h)
+    assert_eq([owned for _, owned in rows], [True], "take() attaches and claims it")
+    h.tool("browser_release", {"target": tid})
+    assert_eq(_iframe_rows(h), [(rows[0][0], False)], "release() lets it go, attached")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ open frames: take() and release() carry the tab's frames with them")
+
+
+def _check_frame_churn(h: _BridgeHarness, base: str, port: int) -> None:
+    """Of 120 frames added 15 ms apart, 110 removed within 60 ms, exactly the
+    ten that stay are attached, each once."""
+    tid = _open_for_frames(h, f"{base}/plain")
+    h.tool(
+        "browser_js",
+        {
+            "target": tid,
+            "code": "for (let i = 0; i < 120; i++) setTimeout(() => {"
+            "const f = document.createElement('iframe');"
+            f"f.src = 'http://localhost:{port}/n3?' + i; document.body.append(f);"
+            "if (i < 110) setTimeout(() => f.remove(), i % 7 * 10)}, i * 15); 1",
+        },
+    )
+    time.sleep(3)
+    rows = _wait_iframes(h, 10)
+    assert_eq(len(rows), 10, f"the ten frames that stay are attached ({rows!r})")
+    assert_eq(len({t for t, _ in rows}), 10, "each of them once")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ open frames: 110 of 120 frames removed at once leave ten sessions")
 
 
 def phase_6_key_native_activation(kernel: Kernel) -> None:

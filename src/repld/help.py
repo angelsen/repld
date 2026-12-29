@@ -1373,9 +1373,10 @@ the mode that sees inside a same-process cross-origin iframe.  Both modes
 cross out-of-process iframes the other way: attached iframe children are
 discovered via DOM.getFrameOwner and their trees inlined (one level: an OOPIF
 nested inside another OOPIF is attached but not inlined).
-A browser.open() tab attaches its own out-of-process iframes as it finds
-them; a get() or watch() tab's are attached only by a browser.watch pattern,
-since a human may be on that tab.
+A browser.open() or tab.take() tab attaches its own out-of-process iframes as
+it finds them; a get() or watch() tab's are attached only by a browser.watch
+pattern, since a human may be on that tab.  release() keeps the attached ones
+but stops their pushes with the tab's.
 """
 
 

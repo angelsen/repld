@@ -775,6 +775,7 @@ class BrowserSession:
             url = cdp.target_info.get("url", "")
             if fnmatch(url, pattern):
                 self._watched_patterns[pattern].add(cdp.target_info.get("targetId", ""))
+                self._claim_for_watcher(cdp)
 
     def _resolve_target(self, target_info: dict) -> str | None:
         """Dual-key resolution: target_id, URL exact, opener, pattern, parent.
@@ -806,24 +807,39 @@ class BrowserSession:
             return target_id
 
         # 4. An out-of-process iframe of an open() tab, a nested one through its parent.
-        if target_info.get("type") == "iframe" and self._is_open_tab_frame(target_info):
+        if self._is_open_tab_frame(target_info):
             return target_id
 
         return None
 
     def _is_open_tab_frame(self, target_info: dict) -> bool:
-        """Whether `target_info`'s `parentId` chain reaches an attached tab in
-        `agent` mode (`open()`): a `get()`/`watch()` tab may have a human on
-        it, so its frames are attached only by a watch pattern."""
+        """Whether `target_info` is an out-of-process iframe of an attached
+        tab in `agent` mode (`open()`, `take()`): a `shared` tab may have a
+        human on it, so its frames are attached only by a watch pattern."""
+        tab = self._find_frame_tab(target_info)
+        return tab is not None and tab.mode == "agent"
+
+    def _find_frame_tab(self, target_info: dict) -> CDPSession | None:
+        """The attached tab an iframe target's `parentId` chain ends at, or
+        None for a target that is no iframe or has a gap in its chain."""
+        if target_info.get("type") != "iframe":
+            return None
         parent = self.find_by_target_id(target_info.get("parentId", ""))
         while parent is not None and parent.target_info.get("type") == "iframe":
             parent = self.find_by_target_id(parent.target_info.get("parentId", ""))
-        return parent is not None and parent.mode == "agent"
+        return parent
+
+    def pass_owner_to_frames(self, tab: CDPSession) -> None:
+        """Give `tab`'s owner, or its absence, to the attached iframes that
+        inherited theirs; one a watcher or a `take()` claimed keeps its own."""
+        for cdp in self._sessions.values():
+            if cdp.owner_from_opener and self._find_frame_tab(cdp.target_info) is tab:
+                cdp.owner = tab.owner
 
     async def attach_frames(self, parent_id: str) -> None:
         """Attach the out-of-process iframes `parent_id` already has, whose
-        `Target.targetCreated` arrived before the parent was an attached
-        `agent` tab; later ones attach from the event."""
+        `Target.targetCreated` arrived before the parent was attached and its
+        tab `agent`; later ones attach from the event."""
         targets = await self.list_targets()
         family = {parent_id}
         # One ordered pass: getTargets has listed a frame after its parent (Chrome 159).
@@ -1006,10 +1022,7 @@ class BrowserSession:
         cdp = self.find_by_target_id(chrome_tid)
         if cdp is not None:
             cdp.target_info = target_info
-            if cdp.owner_from_opener:
-                owner = self._pattern_owner(target_info.get("url", ""))
-                if owner is not None:
-                    cdp.owner, cdp.owner_from_opener = owner, False
+            self._claim_for_watcher(cdp)
             return
         # Not attached yet; check if it now matches a pattern
         matched_id = self._resolve_target(target_info)
@@ -1032,9 +1045,13 @@ class BrowserSession:
         return f"{short_id} {cdp.target_info.get('url', '')}"
 
     def _announce_tab_closed(self, cdp: CDPSession) -> None:
-        """Push `tab_closed` to the tab's owner or live claim, if any."""
+        """Push `tab_closed` to the tab's owner or live claim, if any. An
+        iframe attached only because its tab is `agent` is no tab anyone asked
+        for, so its end is silent; a watched or taken one's is pushed."""
         session = cdp.route_to
         if cdp.closing or session is None:
+            return
+        if cdp.owner_from_opener and cdp.target_info.get("type") == "iframe":
             return
         short_id = f"{self.port}:{cdp.chrome_target_id[:6].lower()}"
         push_channel(
@@ -1133,6 +1150,14 @@ class BrowserSession:
                         return owner
         return None
 
+    def _claim_for_watcher(self, cdp: CDPSession) -> None:
+        """Hand a tab whose owner is only inherited to the live watcher of its URL, if any."""
+        if not cdp.owner_from_opener:
+            return
+        owner = self._pattern_owner(cdp.target_info.get("url", ""))
+        if owner is not None:
+            cdp.owner, cdp.owner_from_opener = owner, False
+
     def _inherited_owner(self, target_info: dict) -> Session | None:
         """Owner for an auto-attached target: the watcher of the first matching
         pattern, else its opener's (an iframe's: its parent's). A popup's URL
@@ -1157,10 +1182,12 @@ class BrowserSession:
                 )
                 cdp.target_info = target_info = fresh.get("targetInfo") or target_info
             url = target_info.get("url", "")
+            is_open_frame = self._is_open_tab_frame(target_info)
             if cdp is not None and cdp.owner is None:
                 cdp.owner = self._inherited_owner(target_info)
-                cdp.owner_from_opener = (
-                    cdp.owner is not None and self._pattern_owner(url) is None
+                # An ownerless frame is marked too, so a later `take()` of its tab reaches it.
+                cdp.owner_from_opener = self._pattern_owner(url) is None and (
+                    cdp.owner is not None or is_open_frame
                 )
             # Update pattern tracking
             for pattern, ids in self._watched_patterns.items():
@@ -1168,5 +1195,9 @@ class BrowserSession:
                     ids.add(target_id)
             if self._on_target_created:
                 self._on_target_created(target_info, target_id)
+            if cdp is not None and is_open_frame:
+                # A child whose `targetCreated` came while this attach was in flight
+                # resolved to no attached parent and was dropped.
+                await self.attach_frames(target_id)
         except Exception as exc:
             logger.debug("Auto-attach %s failed: %s", target_id, exc)

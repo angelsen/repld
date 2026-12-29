@@ -1151,7 +1151,7 @@ class CDPSession:
         to the human, who may be using the tab. Owner is always rewritten:
         a caller with no origin (a ticker, a peer) clears it rather than
         leaving a stale session that `route_to` would fall through and
-        `release_owned_by` could never match.
+        `release_owned_by` could never match. The tab's own iframes follow it.
         """
         self.mode = mode
         self.taken = explicit and mode == "agent"
@@ -1160,6 +1160,8 @@ class CDPSession:
             self.owner = tasks.current_origin()
         else:
             self.owner = None
+        if self.browser_session is not None:
+            self.browser_session.pass_owner_to_frames(self)
         await self.intercept_file_chooser(self.intercepting)
 
     async def intercept_file_chooser(self, enabled: bool) -> None:

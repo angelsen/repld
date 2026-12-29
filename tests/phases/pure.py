@@ -1751,6 +1751,7 @@ def _tab_owner_routing() -> None:
         def __init__(self, **kw: Any) -> None:
             self.owner = None
             self.taken = False
+            self.browser_session = None
             self.last_caller = None
             self.last_caller_task = None
             self._action_depth = 0
@@ -2004,6 +2005,7 @@ def _tab_lifecycle_pushes() -> None:
         route_to=owner,
         in_action=False,
         closing=False,
+        owner_from_opener=False,
     )
     real_cdp, real_session = cdp_mod.push_channel, session_mod.push_channel
     cdp_mod.push_channel = session_mod.push_channel = _fake_push
