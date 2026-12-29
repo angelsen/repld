@@ -5882,7 +5882,15 @@ def phase_6_observation_diff(kernel: Kernel) -> None:
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _OnePage)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            url = f"http://127.0.0.1:{srv.server_address[1]}/a.html?{_MARKER}"
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            slow = content_text(
+                h.tool("browser_open", {"url": f"{base}/slow.html?{_MARKER}"})
+            )
+            assert_true(
+                "RootWebArea 'one-title'" in slow and "button 'Stay'" in slow,
+                f"browser_open waits for a document the server holds back 1.5 s ({slow[:400]!r})",
+            )
+            url = f"{base}/a.html?{_MARKER}"
             m = re.search(
                 r"target: (\S+)",
                 content_text(h.tool("browser_open", {"url": url})),
@@ -5938,7 +5946,8 @@ def phase_6_observation_diff(kernel: Kernel) -> None:
             srv.shutdown()
         print(
             "  ✓ observation diff: a navigate to the same URL and a pushState click are"
-            " diffed, a navigating click prints the count and the title, network capped"
+            " diffed, a navigating click prints the count and the title, network capped,"
+            " an open waits for a slow document"
         )
     finally:
         h.close()
@@ -5948,7 +5957,7 @@ class _OnePage(http.server.BaseHTTPRequestHandler):
     """Serves one static page, whose text a receipt's tree would carry."""
 
     def do_GET(self) -> None:
-        """Answer every path with the same page, `/ok/*` with JSON and `/missing` with a 404."""
+        """Answer every path with the same page, `/ok/*` with JSON, `/missing` with a 404, `/slow*` after 1.5 s."""
         body = (
             b"<title>one-title</title><p>one-page</p><button>Stay</button>"
             b"<button id=push onclick=\"history.pushState({},'','/pushed.html'+location.search)\">Push</button>"
@@ -5957,6 +5966,8 @@ class _OnePage(http.server.BaseHTTPRequestHandler):
         )
         if self.path.startswith("/ok/"):
             body = b"{}"
+        if self.path.startswith("/slow"):
+            time.sleep(1.5)
         self.send_response(404 if self.path.startswith("/missing") else 200)
         self.send_header(
             "Content-Type",

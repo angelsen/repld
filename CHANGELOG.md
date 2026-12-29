@@ -20,6 +20,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `browser.open()` and `browser_open` returned the blank tab (a 1-node `RootWebArea` receipt, `location.href` `about:blank`) when the document took longer than about half a second to arrive. The call now waits for the tab to leave its blank document (up to 15 s) before the ready signal is read.
+
 ### Removed
 
 ## [0.29.0] - 2026-12-28

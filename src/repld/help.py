@@ -456,8 +456,9 @@ Quirks:
   - get() raises RuntimeError if no match found (with timeout=None, checks once).
   - fresh=True snapshots currently-matching targets at call time and excludes
     them — returns only tabs that appear *after* the call.
-  - open() creates a tab via Target.createTarget, then waits the same ready=
-    signal as get() before returning (default: document.readyState === 'complete').
+  - open() creates a tab via Target.createTarget, waits for its document to
+    arrive, then for the same ready= signal as get() (default:
+    document.readyState === 'complete').
     A lend lease refuses createTarget; when every browser does, open() asks a
     lease's owner (POST /leases/<id>/open) and returns the tab of the new lease.
     new_window=True gives the tab a window of its own: a page that must keep

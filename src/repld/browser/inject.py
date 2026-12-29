@@ -791,9 +791,11 @@ async def list_option_names(
 # `MutationObserver` and `post_observe` reads it back when the AX diff came up
 # empty.  Lives on this world's `globalThis`: in the utility-world tier the
 # page can't see or tamper with it, and it dies with the document.  A
-# navigation between arm and read simply reads back null.
+# navigation between arm and read simply reads back null.  The arm's token
+# guards the read: a page restored from the back/forward cache still holds a
+# watch armed before it was left, which must not read as this arm's.
 _DOM_WATCH_START = """
-function() {
+function(token) {
   const w = globalThis;
   if (w.__repld_domwatch) { try { w.__repld_domwatch.mo.disconnect(); } catch (e) {} }
   const rec = { added: 0, removed: 0, samples: [] };
@@ -814,35 +816,38 @@ function() {
     }
   });
   mo.observe(this.document.documentElement, { childList: true, subtree: true });
-  w.__repld_domwatch = { mo, rec };
+  w.__repld_domwatch = { mo, rec, token };
 }
 """
 
 _DOM_WATCH_READ = """
-function() {
+function(token) {
   const w = globalThis;
   const dw = w.__repld_domwatch;
   if (!dw) return null;
   try { dw.mo.disconnect(); } catch (e) {}
   w.__repld_domwatch = null;
-  return dw.rec;
+  return dw.token === token ? dw.rec : null;
 }
 """
 
 
-async def start_dom_watch(tab: Tab) -> bool:
-    """Arm the observation DOM watch.  False when the engine can't inject."""
+async def start_dom_watch(tab: Tab) -> str | None:
+    """Arm the observation DOM watch, returning the token `read_dom_watch`
+    takes.  None when the engine can't inject."""
+    token = os.urandom(8).hex()
     try:
-        result = await call_engine(tab, _DOM_WATCH_START, [])
+        result = await call_engine(tab, _DOM_WATCH_START, [{"value": token}])
     except Exception:
-        return False
-    return "exceptionDetails" not in result
+        return None
+    return None if "exceptionDetails" in result else token
 
 
-async def read_dom_watch(tab: Tab) -> dict | None:
-    """`{added, removed, samples}` recorded since `start_dom_watch`, or None."""
+async def read_dom_watch(tab: Tab, token: str) -> dict | None:
+    """`{added, removed, samples}` recorded since the `start_dom_watch` that
+    returned `token`, or None when that watch is not in this document."""
     try:
-        result = await call_engine(tab, _DOM_WATCH_READ, [])
+        result = await call_engine(tab, _DOM_WATCH_READ, [{"value": token}])
     except Exception:
         return None
     value = result.get("result", {}).get("value")

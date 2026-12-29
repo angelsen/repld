@@ -1114,9 +1114,10 @@ class PreObservation:
     # diff rather than reporting a fresh document as all-appeared.
     tree_sigs: dict[str, TreeSig] | None = None
     url: str = ""
-    # True when the engine's MutationObserver was armed. `post_observe` reads
-    # it back to catch presentational reveals the AX diff can't see.
-    dom_watch: bool = False
+    # The armed MutationObserver's token, None when the engine can't inject.
+    # `post_observe` reads it back to catch presentational reveals the AX
+    # diff can't see.
+    dom_watch: str | None = None
 
 
 def _snapshot_max_ids(tabs: list[Tab]) -> dict[str, int]:
@@ -1565,7 +1566,7 @@ async def post_observe(
     # pushState or a hash change: same document, diffed.
     from . import inject
 
-    dom_rec = await inject.read_dom_watch(tab) if pre.dom_watch else None
+    dom_rec = await inject.read_dom_watch(tab, pre.dom_watch) if pre.dom_watch else None
     changes: list[str] | None = None
     if pre.tree_sigs is not None and tab.url != pre.url and dom_rec is None:
         changes = [_NAVIGATED_LINE]

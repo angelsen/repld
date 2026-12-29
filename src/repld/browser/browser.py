@@ -36,6 +36,7 @@ _ATTACH_POLL_INTERVAL_S = 0.3  # retry cadence while waiting for a tab to appear
 # `_attach_racing`. Generous: it only elapses if that attach never completes,
 # which is a real failure worth reporting rather than waiting on further.
 _ATTACH_TIMEOUT_S = 5.0
+_FIRST_DOCUMENT_TIMEOUT_S = 15.0
 
 # The *sync* methods below snapshot `_sessions` / `_browsers` with `list(...)`
 # before walking them, and that is load-bearing rather than stylistic. Both
@@ -469,7 +470,34 @@ class Browser:
         tab = await self._attach_racing(tid, ready=ready, mode="agent")
         if tab is None:
             raise RuntimeError(f"Failed to attach to new tab '{tid}'")
+        await self._wait_first_document(tab)
         return tab
+
+    async def _wait_first_document(self, tab: Tab) -> None:
+        """Wait until a tab created at a URL has left its initial blank
+        document, then for the ready signal on what replaced it.
+
+        The attach lands while the URL is still being fetched, and the blank
+        document reads as ready and idle. Chrome's target URL is the pending
+        one until the navigation commits, and falls back to blank when it
+        never will (a download, a 204), which ends the wait.
+        """
+        deadline = time.monotonic() + _FIRST_DOCUMENT_TIMEOUT_S
+        was_blank = False
+        while time.monotonic() < deadline:
+            result = await tab._exec(
+                "Runtime.evaluate",
+                {"expression": "location.href", "returnByValue": True},
+            )
+            if result.get("result", {}).get("value") != "about:blank":
+                if was_blank:
+                    await tab._wait_ready()
+                return
+            was_blank = True
+            await tab._refresh_target_info()
+            if tab._session.target_info.get("url", "") in ("", "about:blank"):
+                return
+            await asyncio.sleep(0.05)
 
     # -- Detach / disconnect -------------------------------------------------
 
