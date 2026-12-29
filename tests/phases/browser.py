@@ -6145,12 +6145,10 @@ def phase_6_aria_ref_roundtrip(kernel: Kernel) -> None:
 def phase_6_engine_frame_facts(kernel: Kernel) -> None:
     """What the engine cannot know about a frame, repld tells it or the reader.
 
-    The engine judges visibility inside one document, so a `visibility:hidden`
-    same-origin iframe is refused by the walk over the iframes around it, where
-    the click used to report `clicked:` and deliver nothing. It prints links
-    relative to the document's base, so a tree whose base the tab's URL does not
-    give (`<base href>`, an `about:blank` popup, an inlined out-of-process frame)
-    opens with `/baseURI`.
+    It prints links relative to the document's base, so a tree whose base the
+    tab's URL does not give (`<base href>`, an `about:blank` popup, an inlined
+    out-of-process frame) opens with `/baseURI`, and every printed link resolves
+    against it to the anchor's own `href`.
     """
     _check_chrome("phase 6 engine frame facts")
     import http.server
@@ -6161,6 +6159,10 @@ def phase_6_engine_frame_facts(kernel: Kernel) -> None:
             page = f"<iframe src='{frame_url}'></iframe>"
             if self.path == "/frame":
                 page = "<a href=/checkout>pay</a>"
+            elif self.path == "/base":
+                page = "<base href='https://cdn.example/b/c'>" + "".join(
+                    f"<a href='{href}'>l{i}</a>" for i, href in enumerate(hrefs)
+                )
             body = f"{page}<i>{_MARKER}</i>".encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -6173,25 +6175,9 @@ def phase_6_engine_frame_facts(kernel: Kernel) -> None:
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Frame)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     frame_url = f"http://localhost:{srv.server_port}/frame"
+    hrefs = ("?", "#", "", "./a:b", "//cdn.example")
     h = _BridgeHarness(kernel)
     try:
-        inner = "<button id=b onclick=parent.hits++>b</button>"
-        for style, hits in (("", 1), ("visibility:hidden", 0)):
-            tid = h.open_tab(
-                f"<script>hits=0</script><iframe style='{style}' srcdoc='{inner}'></iframe>"
-            )
-            msg = content_text(
-                h.tool("browser_click", {"target": tid, "selector": "#b"})
-            )
-            want = "clicked:" if hits else "element not visible"
-            assert_true(want in msg, f"iframe style {style!r}: {want!r} (got {msg!r})")
-            out = h.exec(
-                f"_t = await browser.get({tid!r})\nprint('HITS', await _t.js('hits'))"
-            )
-            assert_true(
-                f"HITS {hits}" in out, f"style {style!r}: {hits} hits ({out!r})"
-            )
-
         link = "<a href='https://cdn.example/b/x'>x</a>"
         tid = h.open_tab(link)
         tree = content_text(h.tool("browser_tree", {"target": tid}))
@@ -6204,6 +6190,22 @@ def phase_6_engine_frame_facts(kernel: Kernel) -> None:
         assert_true(
             "- /baseURI: https://cdn.example/b/" in tree and "/url: x" in tree,
             f"a <base href> page names the base its links are relative to ({tree!r})",
+        )
+        out = h.exec(
+            "import json, re as _re\n"
+            f"_t = await browser.open('http://127.0.0.1:{srv.server_port}/base')\n"
+            "_tree = '\\n'.join(await _t.tree())\n"
+            "_base = _re.search(r'- /baseURI: (.*)', _tree)[1]\n"
+            "_urls = _re.findall(r'- /url: ?(.*)', _tree)\n"
+            "_urls = [json.loads(u) if u.startswith('\"') else u for u in _urls]\n"
+            "_want = await _t.js('[...document.links].map(a => a.href)')\n"
+            "_got = await _t.js(f'{json.dumps(_urls)}.map(u => new URL(u, {json.dumps(_base)}).href)')\n"
+            "print('LINKS', len(_got), _got == _want, _urls, _want)\n"
+            "await _t.close()"
+        )
+        assert_true(
+            f"LINKS {len(hrefs)} True" in out,
+            f"each printed link resolves against /baseURI to its href ({out!r})",
         )
 
         h.exec(f"await browser.watch({frame_url + '*'!r})")
@@ -6244,9 +6246,129 @@ def phase_6_engine_frame_facts(kernel: Kernel) -> None:
             is not None,
             f"an inlined out-of-process frame names its own base ({tree!r})",
         )
-        print("  ✓ engine frame facts: hidden iframe refused, /baseURI where needed")
+        print("  ✓ engine frame facts: /baseURI where needed, links resolve against it")
     finally:
         h.exec(f"await browser.detach({frame_url + '*'!r})")
+        h.close()
+        srv.shutdown()
+
+
+def phase_6_hidden_frame_actions(kernel: Kernel) -> None:
+    """In a same-origin iframe its page hides, typing and selecting land and a click is refused.
+
+    The engine judges visibility inside one document, so `inject._ACTIONABLE_FN`
+    walks the iframes around the element, for pointer actions only: focus and
+    the prototype setter need no visible frame, and a click there reported
+    `clicked:` and delivered nothing. A page that redefines `frameElement` must
+    not make that walk endless in the main-world tier.
+    """
+    _check_chrome("phase 6 hidden frame actions")
+    import http.server
+    import threading
+
+    inner = (
+        "<body style='margin:0'><button id=b onclick=top.hits++>b</button><input id=i>"
+        "<select id=s onchange=top.changes++><option>one</option><option>two</option>"
+        "</select><div id=c onclick=top.hits++>custom</div>"
+    )
+
+    class _Pages(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write((inner if self.path == "/in" else "<p>outer").encode())
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Pages)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    h = _BridgeHarness(kernel)
+    try:
+        h.exec(
+            "import json\n"
+            "async def _framed(style, before=''):\n"
+            f"    t = await browser.open('http://127.0.0.1:{srv.server_port}/')\n"
+            "    html = f\"{before}<iframe src=/in style='{style}'></iframe>\"\n"
+            "    await t.js(f'hits = changes = 0; document.body.innerHTML = {json.dumps(html)};'\n"
+            "        ' await new Promise(r => document.querySelector(\"iframe\").onload = r); 1')\n"
+            "    return t\n"
+            "async def _try(coro):\n"
+            "    try: return str(await coro)\n"
+            "    except RuntimeError as e: return f'ERR {e}'\n"
+        )
+        field = "document.querySelector('iframe').contentDocument.getElementById"
+        for style in ("width:0;height:0;border:0", "visibility:hidden"):
+            out = h.exec(
+                f"_t = await _framed({style!r})\n"
+                "print('type', await _try(_t.type_text('#i', 'hey')))\n"
+                "print('select', await _try(_t.select_option('#s', 'two')))\n"
+                f"print('VALUES', await _t.js(\"[{field}('i').value, {field}('s').value, changes]\"))\n"
+                "print('click', await _try(_t.click('#b')))\n"
+                "print('custom', await _try(_t.select_option('#c', 'two')))\n"
+                "print('HITS', await _t.js('hits'))\n"
+                "await _t.js(\"setTimeout(() => document.querySelector('iframe').style.cssText"
+                " = 'width:200px;height:90px', 900); 1\")\n"
+                "print('shown', await _try(_t.click('#b')))\n"
+                "print('LANDED', await _t.js('hits'))\n"
+                "await _t.close()"
+            )
+            assert_true(
+                "VALUES ['hey', 'two', 1]" in out,
+                f"iframe {style!r}: the text and the option land, one change ({out!r})",
+            )
+            assert_true(
+                "click ERR element not visible" in out
+                and "custom ERR element not visible" in out
+                and "HITS 0" in out,
+                f"iframe {style!r}: a click, and a custom listbox's, is refused ({out!r})",
+            )
+            assert_true(
+                "shown clicked:" in out and "LANDED 1" in out,
+                f"iframe {style!r}: a click waits for the frame to be shown ({out!r})",
+            )
+        for style, before in (
+            ("opacity:0", ""),
+            ("", "<div style='height:3000px'></div>"),
+        ):
+            out = h.exec(
+                f"_t = await _framed({style!r}, {before!r})\n"
+                "print('click', await _try(_t.click('#b')))\n"
+                "print('HITS', await _t.js('hits'))\n"
+                "await _t.close()"
+            )
+            assert_true(
+                "click clicked:" in out and "HITS 1" in out,
+                f"a click lands in an iframe {style or 'below the fold'} ({out!r})",
+            )
+
+        for value in ("{}", "document.body"):
+            tid = h.open_tab(
+                f"<script>hits=0;Object.defineProperty(window,'frameElement',{{value:{value}}})</script>"
+                "<body><button id=b onclick=hits++>b</button>"
+            )
+            out = h.exec(
+                "import asyncio\n"
+                "from repld.browser import inject as _inj\n"
+                f"_t = await browser.get({tid!r})\n"
+                "_run = _t._exec\n"
+                "async def _no_world(method, *a, **kw):\n"
+                "    if method == 'Page.createIsolatedWorld': raise RuntimeError('refused')\n"
+                "    return await _run(method, *a, **kw)\n"
+                "_t._exec = _no_world\n"
+                "_inj.invalidate(_t._session)\n"
+                "try:\n"
+                "    async with asyncio.timeout(6): print('click', await _try(_t.click('#b')))\n"
+                "    print('WORLD', _t._session._injected[None].world, await _t.js('hits'))\n"
+                "except TimeoutError: print('HUNG')\n"
+            )
+            assert_true(
+                "WORLD main 1" in out,
+                f"frameElement = {value}: a main-world click lands ({out!r})",
+            )
+        print("  ✓ hidden iframe: type and select land, a click is refused until shown")
+    finally:
         h.close()
         srv.shutdown()
 

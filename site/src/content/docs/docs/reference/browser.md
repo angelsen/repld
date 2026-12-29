@@ -402,4 +402,4 @@ Every form resolves through a vendored build of Playwright's `InjectedScript` en
 
 Resolution is strict: zero matches auto-waits then errors; one match is used, visible or not (a lone off-screen control behind a styled proxy is still the target); multiple matches are filtered by visibility, and unless exactly one visible element remains the call raises with a candidate digest — a preview and generated selector for each — so a wrong-element click is impossible rather than diagnosable. Input methods then wait for the element to be visible, enabled and stable before dispatching.
 
-`aria-ref=` refs come from the last `tab.tree()` / `browser_tree` snapshot and die on the next snapshot, navigation, or reattach; a dead ref errors immediately with a fresh-snapshot hint rather than polling.
+`aria-ref=` refs come from the last whole-page `tab.tree()` / `browser_tree` snapshot, still act after a `tree(at=...)` read, and die on navigation, reattach, or the removal of their element; a dead ref errors immediately with a fresh-snapshot hint rather than polling.

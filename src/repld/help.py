@@ -629,7 +629,7 @@ no entry does what its line says.
       /baseURI line when there is one (a frame, a <base href> page, an
       about:blank popup); a link to
       another origin stays absolute.  It cannot see inside a
-      same-process cross-origin iframe; a tree stopping flat at a bare Iframe
+      same-process iframe; a tree stopping flat at a bare Iframe
       leaf is that gap, and mode='ax' (no refs) is the retry.  Both modes
       cross out-of-process iframes (one level: an OOPIF nested inside another
       OOPIF is attached but not inlined).  Why: "Tree across frames" in
@@ -1365,9 +1365,8 @@ Input.dispatchTouchEvent (touchstart/touchend).
 === Tree across frames ===
 
 mode='aria' is Playwright's ariaSnapshot, evaluated as JS in the top frame's
-execution context.  Its own recursion pierces a same-origin nested iframe,
-but same-origin policy blocks it from a cross-origin iframe's DOM whatever
-process that iframe runs in.  mode='ax' is the raw CDP accessibility tree: it
+execution context.  It does not enter any iframe: a same-process one renders
+as a bare iframe line.  mode='ax' is the raw CDP accessibility tree: it
 recurses into a same-process iframe (any depth) via DOM.describeNode's
 frameId and a fresh Accessibility.getFullAXTree per frame, which is why it is
 the mode that sees inside a same-process cross-origin iframe.  Both modes

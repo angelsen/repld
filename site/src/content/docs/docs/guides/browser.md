@@ -102,7 +102,7 @@ All interaction methods (`click`, `type_text`, `select_option`, `tap`, `wait_for
 | `text=Submit`              | Text         | Exact text match                                                |
 | `role=button[name="Save"]` | ARIA         | Real accessible-name computation (accname)                      |
 | `label=Username`           | Label        | Input by associated label                                       |
-| `aria-ref=e12`             | Snapshot ref | From `tab.tree()` — valid until the next snapshot or navigation |
+| `aria-ref=e12`             | Snapshot ref | From `tab.tree()`; dies on navigation, reattach or removal      |
 
 Selectors resolve through Playwright's injected engine (vendored, evaluated once per document in an isolated world) and pierce open shadow roots. Resolution is **strict**: a selector matching several elements with no single visible winner fails with a candidate list instead of silently picking one — and every `click`/`type_text` returns a receipt naming what it actually hit, so a misdirected action is visible in the same call rather than after a screenshot.
 

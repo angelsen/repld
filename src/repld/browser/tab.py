@@ -1644,7 +1644,10 @@ class Tab(TabQueryMixin):
         """
         async with self._ensure_front():
             el = await inject.resolve_actionable(
-                self, selector, ("visible", "enabled", "editable", "stable")
+                self,
+                selector,
+                ("visible", "enabled", "editable", "stable"),
+                pointer=False,
             )
             await self._exec("DOM.focus", {"objectId": el.object_id})
             await inject.call_engine(
@@ -1741,7 +1744,7 @@ class Tab(TabQueryMixin):
         """
         async with self._ensure_front():
             el = await inject.resolve_actionable(
-                self, selector, ("visible", "enabled", "stable")
+                self, selector, ("visible", "enabled", "stable"), pointer=False
             )
             tag_r = await inject.call_engine(
                 self,
@@ -1761,6 +1764,7 @@ class Tab(TabQueryMixin):
                     )
                 return Receipt(line=f'selected "{option}" in {tdesc}')
 
+            await inject.check_actionable(self, el, ("visible",), selector=selector)
             await self._click_element(el, selector=selector)
 
             # Type-to-filter. aria-autocomplete on the freshly-focused element is

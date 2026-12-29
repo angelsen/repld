@@ -114,10 +114,10 @@ async def ensure_engine(tab: Tab, frame_id: str | None = None) -> EngineHandle:
     A child frame only gets the isolated-world tier: main-world fallback
     needs that frame's own default Runtime execution context, which requires
     tracking `Runtime.executionContextCreated`/`auxData.frameId` (not done
-    here, v1).  `grantUniveralAccess` on `Page.createIsolatedWorld` already
-    bypasses the JS same-origin restriction a main-world eval would hit
-    anyway, so this covers the case that actually motivated it (a
-    cross-origin same-process child) without that extra bookkeeping.
+    here, v1).  An isolated world is granted in a cross-origin same-process
+    child too, the case that motivated child frames, so nothing needs that
+    bookkeeping.  `grantUniveralAccess` does not lift the same-origin policy
+    there: `parent.document` is still a SecurityError.
     """
     cdp = tab._session
     if frame_id in cdp._injected:
@@ -515,14 +515,17 @@ async def selector_exists(tab: Tab, selector: str) -> bool:
 # Also collects the `__repld_note` expando a `defer_note` resolve left behind:
 # one call instead of a separate read.  The engine judges visibility inside its
 # own document only, so the iframes around it are walked here; `frameElement` is
-# null in a cross-origin frame, which therefore counts as visible.
+# null in a cross-origin frame, which therefore counts as visible.  The walk ends
+# at `top` because in the main-world tier a page can redefine `frameElement` and
+# `parent`, never `top`.
 _ACTIONABLE_FN = """
-async function(node, states) {
+async function(node, states, pointer) {
   const note = node.__repld_note;
   delete node.__repld_note;
   let frameVisible = true;
-  for (let w = this.window; frameVisible && w.frameElement; w = w.parent)
-    frameVisible = this.utils.isElementVisible(w.frameElement);
+  if (pointer)
+    for (let w = this.window; frameVisible && w !== w.top && w.frameElement; w = w.parent)
+      frameVisible = this.utils.isElementVisible(w.frameElement);
   return { state: await this.checkElementStates(node, states, frameVisible), note: note || 0 };
 }
 """
@@ -535,6 +538,7 @@ async def check_actionable(
     *,
     selector: str = "",
     timeout: float = _ACTIONABLE_TIMEOUT_S,
+    pointer: bool = True,
 ) -> ResolvedElement:
     """Wait until the element passes every state check, or raise naming the miss.
 
@@ -545,6 +549,10 @@ async def check_actionable(
     collects its pending front probe first: a hidden tab gets no animation
     frames.
 
+    `pointer=False` is for an action that reaches the element without the mouse
+    (focus and keys, a property setter): it lands in an iframe its page hides,
+    so `visible` then asks about the element in its own document alone.
+
     Returns `el` with its `note` filled from a `defer_note` resolve.
     """
     await tab._settle_front()
@@ -553,7 +561,7 @@ async def check_actionable(
     n = 0
     while True:
         result = await _check_states(
-            tab, el, states, selector=selector, timeout=timeout
+            tab, el, states, selector=selector, timeout=timeout, pointer=pointer
         )
         payload = result.get("result", {}).get("value")
         value = payload.get("state") if isinstance(payload, dict) else None
@@ -581,6 +589,7 @@ async def _check_states(
     *,
     selector: str,
     timeout: float,
+    pointer: bool,
 ) -> dict:
     """One `_ACTIONABLE_FN` answer, or `NotRenderedError` saying why none came.
 
@@ -594,7 +603,11 @@ async def _check_states(
         call_engine(
             tab,
             _ACTIONABLE_FN,
-            [{"objectId": el.object_id}, {"value": list(states)}],
+            [
+                {"objectId": el.object_id},
+                {"value": list(states)},
+                {"value": pointer},
+            ],
             frame_id=el.frame_id,
             await_promise=True,
         ),
@@ -717,11 +730,14 @@ async def resolve_actionable(
     states: tuple[str, ...],
     *,
     timeout: float | None = None,
+    pointer: bool = True,
 ) -> ResolvedElement:
-    """Strict-resolve `selector`, then wait for `states`, with the note read folded in."""
+    """Strict-resolve `selector`, then `check_actionable`, with the note read folded in."""
     kw = {} if timeout is None else {"timeout": timeout}
     el = await resolve_element(tab, selector, defer_note=True, **kw)
-    return await check_actionable(tab, el, states, selector=selector, **kw)
+    return await check_actionable(
+        tab, el, states, selector=selector, pointer=pointer, **kw
+    )
 
 
 # Pre-dispatch hit test: "what will this click land on" is the honest receipt;
