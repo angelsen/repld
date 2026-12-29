@@ -3475,6 +3475,7 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
         _check_frame_watcher_leaves(kernel, h, base)
         _check_frame_auth(h, base, port)
         _check_frame_give_up_spares_redial(h, base)
+        _check_redial_outlives_caller(h, base)
         _check_frame_reconnect(h, base, port)
     finally:
         h.b.close()
@@ -3698,8 +3699,8 @@ def _check_frame_crash_log_only(h: _BridgeHarness, base: str) -> None:
 def _check_frame_never_holds_tab(h: _BridgeHarness, base: str) -> None:
     """A click on a tab returns without waiting for its auto-attached frame's
     pending fetch (else the 5 s settle timeout) or busy main thread (else until
-    it is free), which the receipt and the tree name; a watched frame's fetch
-    is waited for."""
+    it is free), which the receipt and the tree name; a ref into the busy frame
+    still clicks. A watched frame's fetch is waited for."""
 
     def click(selector: str) -> tuple[float, str]:
         t0 = time.monotonic()
@@ -3725,6 +3726,19 @@ def _check_frame_never_holds_tab(h: _BridgeHarness, base: str) -> None:
     assert_true(
         "frame-button" in tree and unread not in tree,
         f"and the tab's reads it once it answers ({tree!r})",
+    )
+
+    tree = content_text(h.tool("browser_tree", {"target": frame}))
+    m = re.search(r'button "frame-button".*?\[ref=(\w+)\]', tree)
+    assert m, f"the frame's tree gives its button a ref ({tree!r})"
+    _, receipt = click("#busy")
+    assert_true(unread in receipt, f"the frame is busy again ({receipt!r})")
+    hit = content_text(
+        h.tool("browser_click", {"target": frame, "selector": f"aria-ref={m.group(1)}"})
+    )
+    assert_true(
+        hit.startswith("clicked"),
+        f"a ref from before still clicks in the busy frame ({hit!r})",
     )
 
     poll = "f.contentWindow.postMessage(2, '*'); 1"
@@ -3851,6 +3865,65 @@ def _check_frame_give_up_spares_redial(h: _BridgeHarness, base: str) -> None:
     )
     h.exec(f"await (await browser.get({tid!r})).close()")
     print("  ✓ open frames: giving up on a frame leaves the redial it started running")
+
+
+def _check_redial_outlives_caller(h: _BridgeHarness, base: str) -> None:
+    """Cancelling the caller that started a redial, alone or with a second
+    caller waiting on it, leaves every session attached with its owner and
+    Fetch capture and a pinned tab its binding, and answers the second."""
+    for case, second in (
+        ("alone", "asyncio.sleep(0, 7)"),
+        ("with a second caller", "_t2.js('7')"),
+    ):
+        tid = _open_for_frames(h, f"{base}/plain/1")
+        pinned = _open_for_frames(h, f"{base}/plain/2")
+        # Pinned in this cell: the pill's heartbeat, 5 s after, would start the redial itself.
+        out = h.exec(
+            "import asyncio, gc, json\n"
+            f"_t, _t2 = await browser.get({tid!r}), await browser.get({pinned!r})\n"
+            "await _t2.pin('redial')\n"
+            "_s = _t._session.browser_session\n"
+            "_connect = _s.connect\n"
+            "async def _slow(**kw):\n"
+            "    await asyncio.sleep(0.8)\n"
+            "    return await _connect(**kw)\n"
+            "def _state():\n"
+            "    return {c.chrome_target_id: [c.owner is not None, c._fetch_enabled]"
+            " for c in _s._sessions.values()}\n"
+            "_had = _state()\n"
+            "_s.connect = _slow\n"
+            "_s._ws.transport.abort()\n"
+            "await asyncio.sleep(0.05)\n"
+            "_first = asyncio.create_task("
+            "_t._session.execute('Runtime.evaluate', {'expression': '1'}))\n"
+            "await asyncio.sleep(0.1)\n"
+            f"_second = asyncio.create_task({second})\n"
+            "await asyncio.sleep(0.2)\n"
+            "_midway = _s._reconnecting and _first.cancel()\n"
+            "await asyncio.wait({_first})\n"
+            "_midway = _midway and _first.cancelled()\n"
+            "del _first\n"
+            "for _ in range(100):\n"
+            "    gc.collect()\n"
+            "    if _s._is_connected() and not _s._reconnecting and _state() == _had: break\n"
+            "    await asyncio.sleep(0.05)\n"
+            "_s.connect = _connect\n"
+            "_answer = (await asyncio.gather(_second, return_exceptions=True))[0]\n"
+            "_kept = _state() == _had\n"
+            "_bound = _kept and await _t2.js('typeof window.__repld_resolve')\n"
+            "print(json.dumps([_midway, _had[_t._session.chrome_target_id],"
+            " len(_had) - len(_state()), _kept, _bound, _answer], default=repr))"
+        )
+        assert_eq(
+            json.loads(out.strip().splitlines()[-1]),
+            [True, [True, True], 0, True, "function", 7],
+            f"{case}: cancelled midway, an owned Fetch tab, none lost, all as before,"
+            " the pin's binding back, the second caller's answer",
+        )
+        h.exec(f"await (await browser.get({pinned!r})).unpin()")
+        for t in (tid, pinned):
+            h.exec(f"await (await browser.get({t!r})).close()")
+    print("  ✓ open frames: a redial outlives the caller that started it")
 
 
 def _check_frame_reconnect(h: _BridgeHarness, base: str, port: int) -> None:

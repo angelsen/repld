@@ -1227,8 +1227,8 @@ class CDPSession:
         be reached *from inside* an in-flight `enable_fetch`: that call's
         `Fetch.enable` goes through `BrowserSession.execute`, which on a dead
         socket triggers `_reconnect` then `_reattach_core` then back here.
-        Taking `_fetch_lock` again on the same task would deadlock outright,
-        since `asyncio.Lock` is not reentrant (the identical reason
+        Taking `_fetch_lock` again would deadlock outright, since that call
+        holds it while it waits for the redial (the identical reason
         `reattach_session` is a locked wrapper over `_reattach_core` rather
         than locking the core itself).
         """

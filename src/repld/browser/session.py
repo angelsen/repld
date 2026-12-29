@@ -673,8 +673,8 @@ class BrowserSession:
         if had_fetch:
             # The unlocked core, never `enable_fetch`: we may be running
             # *inside* an in-flight `enable_fetch` whose own `Fetch.enable`
-            # tripped the reconnect that led here, and it holds `_fetch_lock`
-            # on this very task. See `_enable_fetch_core`.
+            # tripped the reconnect that led here, and its caller holds
+            # `_fetch_lock` while it waits for this task. See `_enable_fetch_core`.
             await cdp._enable_fetch_core()
 
     async def reattach_session(self, cdp: CDPSession) -> None:
