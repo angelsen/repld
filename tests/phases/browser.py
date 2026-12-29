@@ -3916,7 +3916,12 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
                 body = f'<div style="height:3000px"></div>{frame}'
             else:
                 body = f'<div style="height:0;overflow:hidden">{frame}</div>'
-            body += "<script>hits=0;addEventListener('message',()=>hits++)</script>"
+                body += "<button id=src>src</button>"
+            body += (
+                "<script>hits=downs=0;"
+                "addEventListener('message',()=>hits++);"
+                "addEventListener('mousedown',()=>downs++)</script>"
+            )
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
@@ -3956,6 +3961,9 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
             "                    await asyncio.sleep(0.05)\n"
             "            t = kids[0]\n"
             "        await _act(f'{place}-{kind}', page, t)\n"
+            "        if (place, kind) == ('clipped', 'inproc'):\n"
+            "            try: await page.drag('#src', '#b')\n"
+            "            except RuntimeError as e: print(f\"drag|{await page.js('downs')}|{e}\")\n"
             "        await page.close()\n"
             "        while kind == 'oopif' and t._chrome_target_id in [k._chrome_target_id for k in browser.tabs]:\n"
             "            await asyncio.sleep(0.05)\n"
@@ -3976,6 +3984,11 @@ def phase_6_unrendered_frame(kernel: Kernel) -> None:
                 "its iframe is clipped or hidden" in rows.get(f"clipped-{kind}", ""),
                 f"a click in a clipped {kind} frame names the cause ({out!r})",
             )
+        assert_true(
+            rows.get("drag", "").startswith("0|")
+            and "its iframe is clipped or hidden" in rows["drag"],
+            f"a drag to a clipped frame fails before the press ({out!r})",
+        )
         assert_true(
             "its tab is hidden" in rows.get("hidden", ""),
             f"a click on a hidden tab with auto_front off names it ({out!r})",

@@ -1460,6 +1460,8 @@ class Tab(TabQueryMixin):
                 x2, y2, tgt_el, tgt_desc = await self._resolve_drag_point(
                     to, timeout=0.5
                 )
+            except inject.NotRenderedError:
+                raise  # mounted already, so starting the drag cannot reveal it
             except RuntimeError:
                 deferred_target = True
                 x2 = y2 = 0.0

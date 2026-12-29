@@ -52,6 +52,10 @@ class AmbiguousSelectorError(RuntimeError):
     """Selector matched multiple elements; the message carries the candidate digest."""
 
 
+class NotRenderedError(RuntimeError):
+    """The element exists but Chrome draws no frames for it; the message says why."""
+
+
 class EngineUnavailable(RuntimeError):
     """Neither injection tier works on this page, so no selector-based actions are possible."""
 
@@ -549,7 +553,7 @@ async def _check_states(
     selector: str,
     timeout: float,
 ) -> dict:
-    """One `_ACTIONABLE_FN` answer, or an error naming why no frame came.
+    """One `_ACTIONABLE_FN` answer, or `NotRenderedError` saying why none came.
 
     The stable check waits on `requestAnimationFrame`, and Chrome fires none in
     a hidden tab or in a cross-origin iframe with no part inside the viewport.
@@ -603,8 +607,8 @@ async def _check_states(
         )
     else:
         why = "the page produces no animation frames"
-    raise RuntimeError(
-        f"element not stable after {timeout:.0f}s: {selector} is not being "
+    raise NotRenderedError(
+        f"element not stable after {timeout:g}s: {selector} is not being "
         f"rendered by Chrome: {why}"
     )
 
