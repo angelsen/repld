@@ -1441,9 +1441,9 @@ class Tab(TabQueryMixin):
         handled: if *to* doesn't resolve up front, the drag begins and the
         selector is re-resolved mid-gesture, and so is one that is there but
         not visible yet. A *to* that gets no painted frame in 0.5 s is checked
-        again with the full wait before the press, and fails unpressed if it is
-        still unpainted or not stable; so does a *to* in a clipped iframe or a
-        hidden tab. On a page that paints, a *to* that never holds still is
+        again with the full wait before the press, and fails unpressed unless
+        that check finds it missing or not visible; so does a *to* in a clipped
+        iframe or a hidden tab. On a page that paints, a *to* that never holds still is
         pressed toward and fails mid-gesture.
 
         *dwell_ms* holds the pointer at the drop point (repeated same-position
@@ -1540,8 +1540,8 @@ class Tab(TabQueryMixin):
 
         What a press cannot change raises here, before the source is pressed (a
         page may read press and release as a click): a clipped iframe, a hidden
-        tab, and, after a first check cut short by a slowly painting page, a
-        full check that still gets no frame or finds *to* not stable.
+        tab, and, after a first check cut short by a slowly painting page, any
+        failure of the full check but *to* not found or not visible.
         """
         try:
             return await self._resolve_drag_point(to, timeout=0.5)
@@ -1552,13 +1552,9 @@ class Tab(TabQueryMixin):
             return None
         try:
             return await self._resolve_drag_point(to)
-        except inject.NotRenderedError:
-            raise
         except inject.NotActionableError as exc:
-            if exc.missing == "stable":
+            if exc.missing not in ("attached", "visible"):
                 raise
-            return None
-        except RuntimeError:
             return None
 
     async def _drag_initial_moves(

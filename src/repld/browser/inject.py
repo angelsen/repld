@@ -70,7 +70,7 @@ class NotRenderedError(RuntimeError):
 
 
 class NotActionableError(RuntimeError):
-    """The element was checked and stayed short of a state; `missing` names it, None if unnamed."""
+    """The element stayed short of the state `missing` names: `attached` when none matched, None if unnamed."""
 
     def __init__(self, message: str, missing: str | None) -> None:
         super().__init__(message)
@@ -295,8 +295,8 @@ async def resolve_element(
     """Strict-resolve a repld selector to an element handle, auto-waiting.
 
     Raises `AmbiguousSelectorError` immediately on a strict-mode violation (the
-    hundredth poll would still be ambiguous), `RuntimeError` on not-found after
-    the deadline.
+    hundredth poll would still be ambiguous), `NotActionableError` (`attached`)
+    on not-found after the deadline.
     """
     return await resolve_engine_selectors(
         tab,
@@ -376,7 +376,7 @@ async def resolve_engine_selectors(
                 "snapshot and die on navigation/reattach; take a fresh snapshot"
             )
         if asyncio.get_running_loop().time() >= deadline:
-            raise RuntimeError(f"Element not found: {selector}")
+            raise NotActionableError(f"Element not found: {selector}", "attached")
         await asyncio.sleep(_POLL_S)
 
 
