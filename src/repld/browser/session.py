@@ -682,7 +682,7 @@ class BrowserSession:
 
         Locked wrapper for `Tab._reattach`. `_reconnect` calls the unlocked core
         directly because `execute()` under a held lock can itself trigger
-        `_reconnect`, and `asyncio.Lock` is not reentrant.
+        `_reconnect`, and holds that lock while it waits for the redial.
         """
         old_sid = cdp._session_id
         async with cdp._reattach_lock:
