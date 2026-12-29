@@ -7320,7 +7320,8 @@ def phase_6_hidden_frame_actions(kernel: Kernel) -> None:
     walks the iframes around the element, for pointer actions only: focus and
     the prototype setter need no visible frame, and a click there reported
     `clicked:` and delivered nothing. A page that redefines `frameElement` must
-    not make that walk endless in the main-world tier.
+    not make that walk endless in the main-world tier, nor one in an
+    out-of-process iframe that redefines `parent` too.
     """
     _check_chrome("phase 6 hidden frame actions")
     import http.server
@@ -7332,12 +7333,22 @@ def phase_6_hidden_frame_actions(kernel: Kernel) -> None:
         "</select><div id=c onclick=top.hits++>custom</div>"
     )
 
+    redefined = (
+        "<body><button id=b onclick=hits++>b</button><script>hits=0;"
+        "Object.defineProperty(window,'frameElement',{value:document.body});parent=%s</script>"
+    )
+    pages = {
+        "/in": inner,
+        "/self": redefined % "window",
+        "/cycle": redefined % "{frameElement:document.body,parent:window}",
+    }
+
     class _Pages(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            self.wfile.write((inner if self.path == "/in" else "<p>outer").encode())
+            self.wfile.write(pages.get(self.path, "<p>outer").encode())
 
         def log_message(self, format: str, *args: object) -> None:
             pass
@@ -7403,11 +7414,7 @@ def phase_6_hidden_frame_actions(kernel: Kernel) -> None:
                 f"a click lands in an iframe {style or 'below the fold'} ({out!r})",
             )
 
-        for value in ("{}", "document.body"):
-            tid = h.open_tab(
-                f"<script>hits=0;Object.defineProperty(window,'frameElement',{{value:{value}}})</script>"
-                "<body><button id=b onclick=hits++>b</button>"
-            )
+        def click_in_main_world(tid: str, what: str) -> None:
             out = h.exec(
                 "import asyncio\n"
                 "from repld.browser import inject as _inj\n"
@@ -7424,9 +7431,24 @@ def phase_6_hidden_frame_actions(kernel: Kernel) -> None:
                 "except TimeoutError: print('HUNG')\n"
             )
             assert_true(
-                "WORLD main 1" in out,
-                f"frameElement = {value}: a main-world click lands ({out!r})",
+                "WORLD main 1" in out, f"{what}: a main-world click lands ({out!r})"
             )
+
+        for value in ("{}", "document.body"):
+            tid = h.open_tab(
+                f"<script>hits=0;Object.defineProperty(window,'frameElement',{{value:{value}}})</script>"
+                "<body><button id=b onclick=hits++>b</button>"
+            )
+            click_in_main_world(tid, f"frameElement = {value}")
+        for path in ("/self", "/cycle"):
+            url = f"http://localhost:{srv.server_port}{path}"
+            tid = h.exec(
+                f"_o = await _framed('')\n"
+                f"await _o.js(\"document.querySelector('iframe').src = '{url}'; 1\")\n"
+                f"print((await browser.get('{url}', timeout=5)).target_id)"
+            ).split()[-1]
+            click_in_main_world(tid, f"an out-of-process iframe's parent = {path[1:]}")
+            h.exec("await _o.close()")
         print("  ✓ hidden iframe: type and select land, a click is refused until shown")
     finally:
         h.close()

@@ -550,17 +550,17 @@ async def selector_exists(tab: Tab, selector: str) -> bool:
 # Also collects the `__repld_note` expando a `defer_note` resolve left behind:
 # one call instead of a separate read.  The engine judges visibility inside its
 # own document only, so the iframes around it are walked here; `frameElement` is
-# null in a cross-origin frame, which therefore counts as visible.  The walk ends
-# at `top` because in the main-world tier a page can redefine `frameElement` and
-# `parent`, never `top`.  In an out-of-process iframe's own tab the walk starts
-# below `top`, so there such a page can still make it endless.
+# null in a cross-origin frame, which therefore counts as visible.  In the
+# main-world tier a page can redefine `frameElement` and `parent`, so in an
+# out-of-process iframe's own tab the walk may never reach `top`: it is cut at
+# 1000 steps, the most frames Chrome gives a page.
 _ACTIONABLE_FN = """
 async function(node, states, pointer) {
   const note = node.__repld_note;
   delete node.__repld_note;
   let frameVisible = true;
   if (pointer)
-    for (let w = this.window; frameVisible && w !== w.top && w.frameElement; w = w.parent)
+    for (let w = this.window, n = 0; frameVisible && n < 1000 && w !== w.top && w.frameElement; w = w.parent, n++)
       frameVisible = this.utils.isElementVisible(w.frameElement);
   return { state: await this.checkElementStates(node, states, frameVisible), note: note || 0 };
 }
