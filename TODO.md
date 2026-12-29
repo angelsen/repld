@@ -86,7 +86,7 @@
 
 - [ ] **Closing a tab mid-wait ends the action up to 2.2 s later, and at 2.4 s the error says "iframe is clipped or hidden" for a closed tab** (oopif-raf tester, 7ada755d, 2026-12-29; master not compared).
 
-- [ ] **Not measured: whether `Emulation.setCPUThrottlingRate` on a parent tab's session slows an out-of-process iframe child** (2026-12-29; it is the suite's candidate for a slow page, since no Chrome launch flag slows painting deterministically).
+- **`Emulation.setCPUThrottlingRate` on a parent tab's session does not slow an out-of-process iframe child; set it on the child's own session** (measured 2026-12-29, headless Chrome 159, tester `repld.drag-slow-followup-test`, 3 of 3: parent 140 to 1400 ms, child unchanged at about 140 ms). It is the suite's candidate for a slow page, since no Chrome launch flag slows painting deterministically.
 
 - [ ] **Untested, carried from the 2026-12-28 rounds:** the bfcache fix in 9916d44e (`read_dom_watch` token) has no test and was not reproduced live; the lend-lease path of `_wait_first_document` (`pool._open_through_lease`) is untested, no lend broker in the suite; d959bff8 was not itself reviewed.
 
