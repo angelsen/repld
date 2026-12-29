@@ -9,8 +9,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - `browser_open` and `browser_navigate` take `tree=false`: the receipt prints the tree's node count and the `browser_tree` pointer in place of the new page's tree, for a page that is only read. The default is unchanged.
+- `browser_console` and `tab.console()` take `limit=` (default 200, the newest N).
 
 ### Changed
+
+- A `browser_click`, `browser_select`, `browser_key` or other mutation that loads a new document no longer prints the new page's tree: its receipt carries the node count, the root line (the page title) and the `browser_tree` pointer. Only `browser_open` and `browser_navigate` print the tree.
+- A pushState or hash-only URL change is diffed like any mutation on the same document; it was labelled "page navigated, tree replaced".
+- A receipt's network section prints failed and 4xx/5xx requests each, the first 8 others, and the rest as one count line naming `browser_network`; it printed every request.
+- A receipt counts errors by their first line, so one Error message logged from two call sites is one line with `(x2)`.
 
 ### Fixed
 

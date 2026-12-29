@@ -1079,7 +1079,7 @@ class Observation:
     tree: list[str]
     network: list[NetworkEntry]
     console: list[ConsoleEntry]
-    # None: no diff available (browser_open, or the page navigated).
+    # None: no diff available (browser_open).
     # []: diff computed, nothing changed.
     changes: list[str] | None = None
     # Dialogs auto-dismissed during this mutation (see `CDPSession._dialog_log`).
@@ -1191,6 +1191,9 @@ async def pre_observe(tab: Tab, session: BrowserSession) -> PreObservation:
 
 # URL path truncation length
 _PATH_TRUNCATE = 80
+
+# Requests a receipt prints after the failed ones, oldest first.
+_NETWORK_ROWS_MAX = 8
 
 
 def _truncate_path(url: str) -> str:
@@ -1371,17 +1374,18 @@ def _dom_delta_line(rec: dict) -> str | None:
 
 
 def _format_network_lines(network: list[NetworkEntry]) -> list[str]:
-    """Format network entries, splitting API calls from assets."""
+    """Failed requests one line each, the first `_NETWORK_ROWS_MAX` others, the rest and the assets as count lines."""
     api_entries = [e for e in network if not e.is_asset]
     asset_entries = [e for e in network if e.is_asset]
-
-    if not api_entries and not asset_entries:
+    if not network:
         return ["network (0 requests)"]
 
-    lines: list[str] = []
-    total = len(network)
-    lines.append(f"network ({total} requests):")
-    for e in api_entries:
+    failed = [e for e in api_entries if _is_failed_request(e)]
+    others = [e for e in api_entries if not _is_failed_request(e)]
+    shown = failed + others[:_NETWORK_ROWS_MAX]
+    rest = others[_NETWORK_ROWS_MAX:]
+    lines = [f"network ({len(network)} requests):"]
+    for e in shown:
         time_str = f"{e.time_ms}ms" if e.time_ms is not None else "?"
         # state is dropped for the common 'complete' case. Printing it on
         # every row would bury the one time it matters: a request that
@@ -1393,30 +1397,40 @@ def _format_network_lines(network: list[NetworkEntry]) -> list[str]:
             f"  {e.target}  {e.method}  {e.status} {e.path}{state_str}  "
             f"{time_str} {size_str(e.size)}"
         )
+    if rest:
+        pointers = "; ".join(
+            f"browser_network {t}" for t in dict.fromkeys(e.target for e in rest)
+        )
+        lines.append(f"  + {len(rest)} more requests ({pointers})")
     if asset_entries:
         total_asset_bytes = sum(e.size for e in asset_entries)
         lines.append(f"  + {len(asset_entries)} assets ({size_str(total_asset_bytes)})")
     return lines
 
 
+def _is_failed_request(entry: NetworkEntry) -> bool:
+    """Whether a request failed in transport or was answered 4xx/5xx."""
+    return entry.state == "failed" or entry.status >= 400
+
+
 def _format_console_lines(console: list[ConsoleEntry]) -> list[str]:
-    """Errors and failed asserts one line each, equal texts counted; every other level as one count line.
+    """Errors and failed asserts one line each, equal first lines counted; every other level as one count line.
 
     The receipt summarizes: `browser_console` returns the newest 200 entries.
     """
     if not console:
         return ["console (0 messages)"]
     shown: Counter[tuple[str, str, str]] = Counter(
-        (e.target, e.level, e.text) for e in console if e.level in _CONSOLE_SHOWN_LEVELS
+        (e.target, e.level, _first_console_line(e.text))
+        for e in console
+        if e.level in _CONSOLE_SHOWN_LEVELS
     )
     rest = [e for e in console if e.level not in _CONSOLE_SHOWN_LEVELS]
     others = Counter(e.level for e in rest)
     lines = [f"console ({len(console)} messages):"]
-    for (target, level, text), n in shown.items():
+    for (target, level, first), n in shown.items():
         repeat = f" (x{n})" if n > 1 else ""
-        first = next((ln for ln in text.splitlines() if ln.strip()), "")
-        first = first[:_CONSOLE_TEXT_MAX]
-        lines.append(f"  {target}  {level}: {first}{repeat}")
+        lines.append(f"  {target}  {level}: {first[:_CONSOLE_TEXT_MAX]}{repeat}")
     if others:
         levels = ", ".join(f"{n} {level}" for level, n in others.most_common())
         pointers = "; ".join(
@@ -1426,8 +1440,13 @@ def _format_console_lines(console: list[ConsoleEntry]) -> list[str]:
     return lines
 
 
-def format_observation(obs: Observation, *, tree: bool = True) -> str:
-    """Format the receipt as plain text, the whole tree only where no diff stands for it (an open, a navigation) and `tree` asks for it."""
+def _first_console_line(text: str) -> str:
+    """The first non-empty line of a console text: an Error's message without its stack."""
+    return next((ln for ln in text.splitlines() if ln.strip()), "")
+
+
+def format_observation(obs: Observation, *, tree: bool = False) -> str:
+    """Format the receipt as plain text, the whole tree only where no diff stands for it and `tree` asks for it."""
     parts: list[str] = []
 
     # Header
@@ -1478,18 +1497,20 @@ def format_observation(obs: Observation, *, tree: bool = True) -> str:
             parts.append("changes: none (AX tree unchanged)")
         parts.append("")
 
-    # A diffed receipt names the tree by its size: the tree carries no refs and
-    # on a heavy page would push the receipt past the inline preview.
-    tree_count = len(obs.tree)
+    # A receipt names the tree by its size unless the caller asked for the
+    # page: the tree carries no refs and on a heavy page would push the receipt
+    # past the inline preview. A new document adds its root line, the title.
     diffed = obs.changes is not None and obs.changes != [_NAVIGATED_LINE]
-    if diffed or not tree:
-        parts.append(
-            f"tree ({tree_count} nodes): browser_tree for the tree and its refs"
-        )
-        parts.extend(f"  ({crash})" for crash in obs.crashed_frames)
-    else:
-        parts.append(f"tree ({tree_count} nodes):")
+    if tree and not diffed:
+        parts.append(f"tree ({len(obs.tree)} nodes):")
         parts.extend("  " + line for line in obs.tree)
+    else:
+        parts.append(
+            f"tree ({len(obs.tree)} nodes): browser_tree for the tree and its refs"
+        )
+        if not diffed:
+            parts.extend("  " + line for line in obs.tree[:1])
+        parts.extend(f"  ({crash})" for crash in obs.crashed_frames)
 
     # Network
     parts.append("")
@@ -1514,13 +1535,13 @@ async def post_observe(
     timeout: float = 5.0,
     quiet: float = 0.5,
     extra_header: str | None = None,
-    tree: bool = True,
+    tree: bool = False,
 ) -> str:
     """Settle, build tree, compute deltas, format. Returns observation text.
 
     extra_header is prepended (e.g. 'target: 9222:f52dfc' for browser_open).
-    `tree=False` prints the node count where an open or a navigation would
-    print the tree.
+    `tree=True` prints the whole tree where no diff stands for it (a new
+    document); otherwise the receipt carries the node count.
     """
     all_tabs = [tab] + pre.iframe_children
 
@@ -1539,12 +1560,14 @@ async def post_observe(
 
     # Diff needs a pre signature *and* the same document. After a navigation
     # the whole tree is new, and reporting it as a few hundred appearances
-    # would bury the one section that exists to be short.
+    # would bury the one section that exists to be short. The DOM watch dies
+    # with its document, so one that reads back under a new URL means
+    # pushState or a hash change: same document, diffed.
     from . import inject
 
     dom_rec = await inject.read_dom_watch(tab) if pre.dom_watch else None
     changes: list[str] | None = None
-    if pre.tree_sigs is not None and tab.url != pre.url:
+    if pre.tree_sigs is not None and tab.url != pre.url and dom_rec is None:
         changes = [_NAVIGATED_LINE]
     elif pre.tree_sigs is not None:
         changes = tree_diff_lines(pre.tree_sigs, post_sigs, tab.target_id)

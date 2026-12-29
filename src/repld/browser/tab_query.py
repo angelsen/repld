@@ -98,8 +98,9 @@ class TabQueryMixin:
         level: str | None = None,
         source: str | None = None,
         since: float | None = None,
+        limit: int = 200,
     ) -> list[Row]:
-        """Return console entries, newest first, with optional filters."""
+        """Return the newest `limit` console entries, newest first, with optional filters."""
         conditions: list[str] = []
         bind_params: list[Any] = []
 
@@ -115,7 +116,10 @@ class TabQueryMixin:
             bind_params.append(since * 1000.0)
 
         rows = self._build_filtered_query(
-            "console_entries", conditions, bind_params, "ORDER BY id DESC LIMIT 200"
+            "console_entries",
+            conditions,
+            bind_params,
+            f"ORDER BY id DESC LIMIT {int(limit)}",
         )
         return Rows(_row_from_console(r, self._session) for r in rows)
 

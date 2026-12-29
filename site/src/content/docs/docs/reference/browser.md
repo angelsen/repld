@@ -285,7 +285,7 @@ Query captured requests. `url` uses LIKE matching (`*` → `%`). Assets excluded
 ### console
 
 ```python
-tab.console(level=, source=, since=) → Rows
+tab.console(level=, source=, since=, limit=200) → Rows
 ```
 
 Query console messages. Max 200 rows.

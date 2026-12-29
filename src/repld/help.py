@@ -1257,11 +1257,14 @@ MCP browser tools (browser_click, browser_type, browser_navigate, etc.) run
   "changes: none" means the page visibly ignored the action; a
   presentational reveal the AX tree can't see falls back to a
   "dom: +N −M elements" line from a MutationObserver) + the tree's
-  node count (the tree itself only after browser_open or a navigation, where
-  there is no diff; browser_tree has it, with refs) + network delta +
-  console delta (each distinct error or failed assert once, "(xN)" when the
-  same text repeated; warnings, logs and the other levels as one count line,
-  browser_console has the newest 200).  This means each MCP call returns only
+  node count (the tree itself only from browser_open and from a
+  browser_navigate to a new URL, and not with tree=false; a click that loads
+  a new document adds the root line, the page title; browser_tree has the
+  tree, with refs) + network delta (failed and 4xx/5xx requests each, the
+  first 8 others, the rest and the assets as count lines; browser_network
+  has them all) + console delta (each distinct error or failed assert once,
+  "(xN)" when its first line repeated; warnings, logs and the other levels
+  as one count line; browser_console has the newest 200, limit= for more).  This means each MCP call returns only
   after the page is stable — the next call's auto-wait (2s) rarely fires
   because the element is already in the DOM.
 
@@ -2144,7 +2147,7 @@ Tab (sync — DuckDB queries):
   tab.network(url=, method=, status=, type=, since=, include_assets=)  → Rows
   tab.request(request_id)                                              → dict
   tab.body(request_id)                                                 → dict
-  tab.console(level=, source=, since=)                                 → Rows
+  tab.console(level=, source=, since=, limit=200)                      → Rows
   tab.sse(url=, event_name=, since=)                                   → Rows
   tab.lifecycle(name=, since=)                                         → Rows
   since= on all four is epoch seconds (time.time()).

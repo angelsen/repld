@@ -399,6 +399,7 @@ class BrowserDispatchMixin:
         rows = tab.console(
             level=args.get("level"),
             source=args.get("source"),
+            limit=int(args.get("limit", 200)),
         )
         return [repr(r) for r in rows]
 
@@ -462,7 +463,7 @@ class BrowserDispatchMixin:
     # ------------------------------------------------------------------
 
     def _observed_mutation(
-        self, browser, tab, mutate, *, timeout: float, tree: bool = True
+        self, browser, tab, mutate, *, timeout: float, tree: bool = False
     ) -> str:
         """Run `pre_observe`, then `mutate()`, then `post_observe` around a tab mutation."""
         from .browser.observe import post_observe, pre_observe

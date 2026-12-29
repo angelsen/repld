@@ -3164,17 +3164,17 @@ def phase_6_oopif_crash(kernel: Kernel) -> None:
         )
         text = content_text(resp)
         assert_true(
-            "changes: (page navigated, tree replaced)" in text
-            and "parent-heading" in text
+            "page navigated" not in text
+            and "parent-heading" not in text
             and re.search(
-                r"^(\s*)\S.* -> " + re.escape(frame) + r"\n\1  \(tab \S+ has crashed; ",
+                r"^tree \(\d+ nodes\): browser_tree.*\n  \(tab \S+ has crashed; ",
                 text,
                 re.MULTILINE,
             )
             is not None,
-            f"a pushState receipt prints the whole tree, the crash under the frame's line ({text!r})",
+            f"a pushState receipt is diffed, the crash under the count ({text!r})",
         )
-        print("  ✓ oopif crash: a navigated receipt nests the crash under its iframe")
+        print("  ✓ oopif crash: a pushState receipt names the crash under its count")
 
         nav = b.tool(
             "browser_navigate",
@@ -5898,9 +5898,48 @@ def phase_6_observation_diff(kernel: Kernel) -> None:
                 and "one-page" not in text,
                 f"a navigate to the URL the tab shows is diffed, its tree a count ({text!r})",
             )
+            tid = m.group(1)
+            text = content_text(
+                h.tool("browser_click", {"target": tid, "selector": "#net"})
+            )
+            net = text[text.index("network (") :].split("\n\n")[0].splitlines()
+            assert_true(
+                " 404 /missing" in net[1]
+                and all(f" 200 /ok/{i} " in net[2 + i] for i in range(8))
+                and net[10] == f"  + 4 more requests (browser_network {tid})"
+                and len(net) == 11,
+                f"a receipt's network prints the failed request first, eight others, the rest as a count ({net!r})",
+            )
+            text = content_text(
+                h.tool("browser_click", {"target": tid, "selector": "#push"})
+            )
+            assert_true(
+                "/pushed.html" in text.splitlines()[2]
+                and "changes: none (AX tree unchanged)" in text
+                and "page navigated" not in text
+                and "one-page" not in text,
+                f"a pushState click is diffed as the same document ({text!r})",
+            )
+            text = content_text(
+                h.tool("browser_click", {"target": tid, "selector": "#next"})
+            )
+            assert_true(
+                "changes: (page navigated, tree replaced)" in text
+                and re.search(
+                    r"^tree \(\d+ nodes\): browser_tree.*\n  RootWebArea 'one-title'\n\n",
+                    text,
+                    re.MULTILINE,
+                )
+                is not None
+                and "one-page" not in text,
+                f"a click that loads a new document prints the count and the root line ({text!r})",
+            )
         finally:
             srv.shutdown()
-        print("  ✓ observation diff: a navigate to the same URL is diffed")
+        print(
+            "  ✓ observation diff: a navigate to the same URL and a pushState click are"
+            " diffed, a navigating click prints the count and the title, network capped"
+        )
     finally:
         h.close()
 
@@ -5909,10 +5948,20 @@ class _OnePage(http.server.BaseHTTPRequestHandler):
     """Serves one static page, whose text a receipt's tree would carry."""
 
     def do_GET(self) -> None:
-        """Answer every path with the same page."""
-        body = b"<p>one-page</p><button>Stay</button>"
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html")
+        """Answer every path with the same page, `/ok/*` with JSON and `/missing` with a 404."""
+        body = (
+            b"<title>one-title</title><p>one-page</p><button>Stay</button>"
+            b"<button id=push onclick=\"history.pushState({},'','/pushed.html'+location.search)\">Push</button>"
+            b"<button id=next onclick=\"location.assign('/b.html'+location.search)\">Next</button>"
+            b"<button id=net onclick=\"for(let i=0;i<12;i++)fetch('/ok/'+i);fetch('/missing')\">Net</button>"
+        )
+        if self.path.startswith("/ok/"):
+            body = b"{}"
+        self.send_response(404 if self.path.startswith("/missing") else 200)
+        self.send_header(
+            "Content-Type",
+            "application/json" if self.path.startswith("/ok/") else "text/html",
+        )
         self.end_headers()
         self.wfile.write(body)
 
@@ -5932,6 +5981,8 @@ def phase_6_receipt_console(kernel: Kernel) -> None:
             "for(let i=0;i<3;i++)console.error('same error');"
             "console.error('lone error');"
             "console.log('chatty');console.log('chatty')\">Go</button>"
+            "<button id=dup onclick=\"console.error(new Error('dup'));"
+            "console.error(new Error('dup'))\">Dup</button>"
         )
         text = content_text(h.tool("browser_click", {"target": tid, "selector": "#go"}))
         console = text[text.index("console (") :].split("\n\n")[0].splitlines()
@@ -5951,6 +6002,21 @@ def phase_6_receipt_console(kernel: Kernel) -> None:
             counts,
             {"same warning": 5, "same error": 3, "lone error": 1, "chatty": 2},
             "browser_console returns every entry the receipt summarized",
+        )
+        newest = content_text(h.tool("browser_console", {"target": tid, "limit": 2}))
+        assert_eq(
+            (newest.count("chatty"), newest.count("same")),
+            (2, 0),
+            "browser_console limit= returns the newest N",
+        )
+        text = content_text(
+            h.tool("browser_click", {"target": tid, "selector": "#dup"})
+        )
+        console = text[text.index("console (") :].split("\n\n")[0].splitlines()
+        assert_eq(
+            console,
+            ["console (2 messages):", f"  {tid}  error: Error: dup (x2)"],
+            "one Error message from two call sites is one counted line",
         )
 
         prefix = "x" * 130
@@ -6055,7 +6121,7 @@ def phase_6_receipt_console(kernel: Kernel) -> None:
             f"every reader has the receipt's text (dashboard {status} {body[:300]!r})",
         )
         print(
-            "  ✓ receipt console: errors and asserts collapsed by whole text with a"
+            "  ✓ receipt console: errors and asserts collapsed by first line with a"
             " count, other levels one line, none said, first non-empty line;"
             " receipt, browser_console, tab.console() and dashboard agree"
         )

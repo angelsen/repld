@@ -501,7 +501,7 @@ TOOLS = [
     },
     {
         "name": "browser_console",
-        "description": "Query captured console messages for a tab (console.log, errors, exceptions).",
+        "description": "Query captured console messages for a tab (console.log, errors, exceptions), newest first.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -511,6 +511,11 @@ TOOLS = [
                     "description": "Filter by level: log, info, warning, error",
                 },
                 "source": {"type": "string"},
+                "limit": {
+                    "type": "integer",
+                    "default": 200,
+                    "description": "Newest N entries",
+                },
             },
             "required": ["target"],
         },
