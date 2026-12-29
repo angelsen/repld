@@ -67,6 +67,12 @@ _BROWSER_SKILL_POINTER = (
 # all"), which is the distinction worth preserving over the uniformity.
 _TARGET_PARAM = {"type": "string", "description": _TARGET_DESC}
 
+_TREE_PARAM = {
+    "type": "boolean",
+    "default": True,
+    "description": "false: print the tree's node count, not the tree (browser_tree has it)",
+}
+
 _SELECTOR_PARAM = {
     "type": "string",
     "description": (
@@ -213,7 +219,7 @@ TOOLS = [
             "Navigate a tab to a URL. Returns observation (the new page's tree, or a changes: diff and "
             "the tree's node count when the URL is unchanged, then network + console delta). "
             "Blocked on iframe targets (would destroy embedded app session). Use click/fetch instead. "
-            "Pass force=true to override."
+            "Pass force=true to override. tree=false prints the node count in place of the new page's tree."
         ),
         "inputSchema": {
             "type": "object",
@@ -225,6 +231,7 @@ TOOLS = [
                     "default": False,
                     "description": "Override iframe navigation block",
                 },
+                "tree": _TREE_PARAM,
             },
             "required": ["target", "url"],
         },
@@ -236,6 +243,7 @@ TOOLS = [
             "Returns observation with target: header for the new tab ID. "
             "viewport='1440x900' emulates a fixed viewport at scale 1, so "
             "screenshot coordinates are page pixels with no multiplier math. "
+            "tree=false prints the node count in place of the tree, for a page you only read. "
             + _BROWSER_SKILL_POINTER
         ),
         "inputSchema": {
@@ -246,6 +254,7 @@ TOOLS = [
                     "type": "string",
                     "description": "Fixed viewport as 'WIDTHxHEIGHT', e.g. '1440x900'",
                 },
+                "tree": _TREE_PARAM,
             },
             "required": ["url"],
         },

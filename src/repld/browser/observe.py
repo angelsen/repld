@@ -1426,8 +1426,8 @@ def _format_console_lines(console: list[ConsoleEntry]) -> list[str]:
     return lines
 
 
-def format_observation(obs: Observation) -> str:
-    """Format the receipt as plain text, the whole tree only where no diff stands for it (an open, a navigation)."""
+def format_observation(obs: Observation, *, tree: bool = True) -> str:
+    """Format the receipt as plain text, the whole tree only where no diff stands for it (an open, a navigation) and `tree` asks for it."""
     parts: list[str] = []
 
     # Header
@@ -1481,7 +1481,8 @@ def format_observation(obs: Observation) -> str:
     # A diffed receipt names the tree by its size: the tree carries no refs and
     # on a heavy page would push the receipt past the inline preview.
     tree_count = len(obs.tree)
-    if obs.changes is not None and obs.changes != [_NAVIGATED_LINE]:
+    diffed = obs.changes is not None and obs.changes != [_NAVIGATED_LINE]
+    if diffed or not tree:
         parts.append(
             f"tree ({tree_count} nodes): browser_tree for the tree and its refs"
         )
@@ -1513,10 +1514,13 @@ async def post_observe(
     timeout: float = 5.0,
     quiet: float = 0.5,
     extra_header: str | None = None,
+    tree: bool = True,
 ) -> str:
     """Settle, build tree, compute deltas, format. Returns observation text.
 
     extra_header is prepended (e.g. 'target: 9222:f52dfc' for browser_open).
+    `tree=False` prints the node count where an open or a navigation would
+    print the tree.
     """
     all_tabs = [tab] + pre.iframe_children
 
@@ -1600,7 +1604,7 @@ async def post_observe(
         ],
     )
 
-    text = format_observation(obs)
+    text = format_observation(obs, tree=tree)
     captcha_mod.report(tab, captchas)
 
     # Detect blocking parent dialogs (iframe targets only)

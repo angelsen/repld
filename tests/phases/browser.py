@@ -5861,6 +5861,19 @@ def phase_6_observation_diff(kernel: Kernel) -> None:
             f"{_MARKER}-nav" in text,
             f"a navigation prints the new page's tree (got {text[:400]!r})",
         )
+
+        for name, call_args in (
+            ("browser_navigate", {"target": tid}),
+            ("browser_open", {}),
+        ):
+            url = f"data:text/html,<p>{_MARKER}-quiet-{name}</p>"
+            text = content_text(h.tool(name, {**call_args, "url": url, "tree": False}))
+            assert_true(
+                re.search(r"^tree \(\d+ nodes\): browser_tree", text, re.MULTILINE)
+                is not None
+                and f"{_MARKER}-quiet-{name}'" not in text,
+                f"{name} tree=false names the tree by its node count (got {text[:400]!r})",
+            )
         print(
             "  ✓ observation diff: appeared ×N, gone, state change, none, navigation;"
             " tree only on open and navigation"

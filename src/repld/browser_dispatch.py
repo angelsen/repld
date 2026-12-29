@@ -461,14 +461,18 @@ class BrowserDispatchMixin:
     # Browser handlers: tab mutations (with observe)
     # ------------------------------------------------------------------
 
-    def _observed_mutation(self, browser, tab, mutate, *, timeout: float) -> str:
+    def _observed_mutation(
+        self, browser, tab, mutate, *, timeout: float, tree: bool = True
+    ) -> str:
         """Run `pre_observe`, then `mutate()`, then `post_observe` around a tab mutation."""
         from .browser.observe import post_observe, pre_observe
 
         session = self._resolve_session(browser, tab)
         pre = self._run_async(pre_observe(tab, session))
         mutate()
-        text = self._run_async(post_observe(tab, session, pre, timeout=timeout))
+        text = self._run_async(
+            post_observe(tab, session, pre, timeout=timeout, tree=tree)
+        )
         _raise_on_unresolved_dialog(tab, pre)
         return text
 
@@ -521,6 +525,7 @@ class BrowserDispatchMixin:
             tab,
             lambda: self._run_async(tab.navigate(args["url"])),
             timeout=_SETTLE_NAVIGATION_S,
+            tree=args.get("tree", True),
         )
 
     def _bh_open(self, browser, args):
@@ -541,6 +546,7 @@ class BrowserDispatchMixin:
                 pre,
                 timeout=_SETTLE_NAVIGATION_S,
                 extra_header=f"target: {tab.target_id}",
+                tree=args.get("tree", True),
             )
         )
 

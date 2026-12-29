@@ -8,6 +8,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `browser_open` and `browser_navigate` take `tree=false`: the receipt prints the tree's node count and the `browser_tree` pointer in place of the new page's tree, for a page that is only read. The default is unchanged.
+
 ### Changed
 
 ### Fixed
