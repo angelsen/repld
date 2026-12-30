@@ -124,7 +124,10 @@ def _raise_on_unresolved_dialog(tab, pre) -> None:
     from .browser.cdp import unresolved_dialog_error, unresolved_filechooser_error
 
     for t in (tab, *pre.iframe_children):
-        exc = unresolved_dialog_error(t._session._dialog_log)
+        exc = unresolved_dialog_error(
+            t._session._dialog_log,
+            pre.dialog_starts.get(t._session.chrome_target_id, 0),
+        )
         if exc is not None:
             raise exc
         exc = unresolved_filechooser_error(t._session._filechooser_log)

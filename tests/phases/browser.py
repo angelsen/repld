@@ -3313,6 +3313,8 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
             if self.path == "/hang":
                 time.sleep(20)
                 return
+            if self.path == "/slow":
+                time.sleep(1.5)
             if self.path.startswith("/auth") and not self.headers.get("Authorization"):
                 self.send_response(401)
                 self.send_header("WWW-Authenticate", 'Basic realm="r"')
@@ -3332,6 +3334,19 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
                     " { const t = Date.now(); while (Date.now() - t < 6000); }"
                     " else location.href = e.data }</script>"
                 )
+            elif self.path.startswith("/nd-top"):
+                body = (
+                    "<button onclick=\"r = confirm('top?'); fetch('/slow')\">"
+                    "top-confirm</button>"
+                    f'<iframe src="http://localhost:{port_box[0]}/nd-mid"></iframe>'
+                )
+            elif self.path.startswith("/nd-mid"):
+                body = (
+                    "<button onclick=\"r = confirm('mid?')\">mid-confirm</button>"
+                    f'<iframe src="http://a.localhost:{port_box[0]}/nd-leaf"></iframe>'
+                )
+            elif self.path.startswith("/nd-leaf"):
+                body = _NESTED_LEAF
             elif self.path.startswith("/n1"):
                 body = f'n1<iframe src="http://a.localhost:{port_box[0]}/n2"></iframe>'
             elif self.path.startswith("/n2"):
@@ -3480,6 +3495,8 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
         _check_frame_crash_log_only(h, base)
         _check_frame_never_holds_tab(h, base)
         _check_frame_ref_routing(h, base)
+        _check_frame_nested_dialogs(h, base)
+        _check_frame_dialog_two_sessions(kernel, h, base)
         _check_frame_ref_watched(h, base)
         _check_frame_ref_gate(h, base)
         _check_frame_ref_drag_refused(h, base)
@@ -3890,6 +3907,105 @@ def _check_frame_ref_routing(h: _BridgeHarness, base: str) -> None:
     assert_true("take a fresh snapshot" in gone, f"nor one of a gone frame ({gone!r})")
     h.exec(f"await (await browser.get({tid!r})).close()")
     print("  ✓ frame refs: a drag between frames and a dead ref are refused")
+
+
+_NESTED_LEAF = """<button onclick="r = confirm('leaf?')">leaf-confirm</button>
+<button onclick="r = prompt('leaf name?')">leaf-prompt</button>
+<button onclick="alert('leaf alert'); r = 1">leaf-alert</button>
+<button onclick="onbeforeunload = e => { e.preventDefault(); e.returnValue = 1 };
+ location.href = '/nd-leaf?next'">leaf-unload</button>"""
+
+
+def _open_nested(h: _BridgeHarness, base: str) -> tuple[str, str, str]:
+    """(page, frame, frame inside the frame) target ids of an `open()` tab on
+    `/nd-top`: three sites, each frame out of process and attached. Granted
+    `loopbackNetwork` first, or Chrome blocks the localhost frames."""
+    tid = _open_for_frames(h, f"{base}/plain")
+    h.tool(
+        "browser_grant_permissions", {"target": tid, "permissions": ["loopbackNetwork"]}
+    )
+    h.tool("browser_navigate", {"target": tid, "url": f"{base}/nd-top?{_MARKER}"})
+    code = (
+        "import json\n"
+        "print(json.dumps({t.url.split('?')[0].rsplit('/', 1)[-1]: t.target_id"
+        " for t in browser.tabs if t._session.target_info.get('type') == 'iframe'}))"
+    )
+    frames: dict[str, str] = {}
+    deadline = time.monotonic() + 5
+    while {"nd-mid", "nd-leaf"} - frames.keys() and time.monotonic() < deadline:
+        frames = json.loads(h.exec(code).strip().splitlines()[-1])
+        time.sleep(0.1)
+    assert_true(
+        {"nd-mid", "nd-leaf"} <= frames.keys(), f"both frames are attached ({frames!r})"
+    )
+    return tid, frames["nd-mid"], frames["nd-leaf"]
+
+
+def _check_frame_nested_dialogs(h: _BridgeHarness, base: str) -> None:
+    """A click on the own target of a frame nested inside an attached
+    cross-site frame has its dialogs answered inside the action, as a
+    one-level frame's are: confirm() and prompt() reported at once,
+    alert() and beforeunload accepted and carried by the receipt."""
+    tid, _, leaf = _open_nested(h, base)
+    for label, expect in (
+        ("leaf-confirm", "confirm() dialog 'leaf?' was auto-rejected"),
+        ("leaf-prompt", "prompt() dialog 'leaf name?' was auto-rejected"),
+        ("leaf-alert", "dialog: alert 'leaf alert' → accepted (auto)"),
+        ("leaf-unload", "dialog: beforeunload '' → accepted (auto)"),
+    ):
+        t0 = time.monotonic()
+        text = content_text(
+            h.tool("browser_click", {"target": leaf, "selector": f"text={label}"})
+        )
+        took = time.monotonic() - t0
+        assert_true(
+            expect in text and took < 5,
+            f"{label} answered inside the click ({took:.1f} s, {text[:300]!r})",
+        )
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ frame dialogs: a frame two sites deep has its four dialogs answered")
+
+
+def _check_frame_dialog_two_sessions(
+    kernel: Kernel, h: _BridgeHarness, base: str
+) -> None:
+    """Two sessions each acting with a dialog, one on the page and one in its
+    frame while the first's receipt still settles: each receipt carries its
+    own rejected dialog, which a second actor's observation used to wipe."""
+    other = _BridgeHarness(kernel)
+    tid, mid, _ = _open_nested(h, base)
+    out: dict[str, str] = {}
+
+    def on_page() -> None:
+        h.tool("browser_dismiss_dialog", {"target": tid, "accept": False})
+        out["page"] = content_text(
+            h.tool("browser_click", {"target": tid, "selector": "text=top-confirm"})
+        )
+
+    def in_frame() -> None:
+        # Once the page's confirm is answered, while its click waits on `/slow`.
+        deadline = time.monotonic() + 10
+        while _js_value(other, tid, "typeof r") != "boolean":
+            assert_true(time.monotonic() < deadline, "the page's confirm opened")
+            time.sleep(0.05)
+        other.tool("browser_dismiss_dialog", {"target": tid, "accept": False})
+        out["frame"] = content_text(
+            other.tool("browser_click", {"target": mid, "selector": "text=mid-confirm"})
+        )
+
+    threads = [threading.Thread(target=on_page), threading.Thread(target=in_frame)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for who, message in (("page", "top?"), ("frame", "mid?")):
+        assert_true(
+            f"dialog: confirm '{message}' → rejected (pre-armed)" in out.get(who, ""),
+            f"the {who} actor's receipt carries its dialog ({out.get(who, '')[:400]!r})",
+        )
+    other.b.close()
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ frame dialogs: two sessions' receipts each carry their own dialog")
 
 
 def _check_frame_ref_watched(h: _BridgeHarness, base: str) -> None:

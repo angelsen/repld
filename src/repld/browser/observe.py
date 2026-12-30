@@ -1171,6 +1171,9 @@ class PreObservation:
     iframe_children: list[Tab] = field(default_factory=list)
     # `_page_of` the observed tab: whose dialog log an iframe's dialogs are in.
     page: list[Tab] = field(default_factory=list)
+    # Chrome target id to its `_dialog_log` length before the mutation, for
+    # every attached session; one missing (attached since, `browser_open`) is read from 0.
+    dialog_starts: dict[str, int] = field(default_factory=dict)
     # target_id to events.rowid high-water mark. One cutoff for both the
     # network and console deltas; see `_snapshot_max_ids` for why that is
     # sufficient. These were two separate fields until the cutoff moved to
@@ -1236,16 +1239,19 @@ async def pre_observe(tab: Tab, session: BrowserSession) -> PreObservation:
     if tab._session.crashed:
         # A dead renderer never answers the tree/DOM reads below, and each rides
         # out its full timeout; the mutation (navigate/reload) is the recovery.
-        return PreObservation(snapshots=_snapshot_max_ids([tab]), url=tab.url)
+        return PreObservation(
+            snapshots=_snapshot_max_ids([tab]),
+            url=tab.url,
+            dialog_starts=_dialog_starts(session),
+        )
     iframe_children = await _discover_iframe_children(tab, session)
     all_tabs = [tab] + iframe_children
     page = await _page_of(tab)
-    # Only report dialogs dismissed during *this* mutation, not stragglers
-    # from a prior one that never got read (e.g. a watch()-ed tab's ambient
-    # dialog, already surfaced via its own channel push).
-    for t in (*all_tabs, *page):
-        t._session._dialog_log.clear()
+    for t in all_tabs:
         t._session._filechooser_log.clear()
+    # A start, never a clear: another session acting in a frame of this page
+    # observes the same page log while this mutation's receipt still settles.
+    dialog_starts = _dialog_starts(session)
     tree_sigs: dict[str, TreeSig | None] | None = {}
     try:
         _, tree_sigs[tab.target_id] = await build_tree_sig(tab, max_depth=8)
@@ -1258,12 +1264,20 @@ async def pre_observe(tab: Tab, session: BrowserSession) -> PreObservation:
         tree_sigs = None
     return PreObservation(
         iframe_children=iframe_children,
+        dialog_starts=dialog_starts,
         page=page,
         snapshots=_snapshot_max_ids(all_tabs),
         tree_sigs=tree_sigs,
         url=tab.url,
         dom_watch=await inject.start_dom_watch(tab),
     )
+
+
+def _dialog_starts(session: BrowserSession) -> dict[str, int]:
+    """Each attached session's `_dialog_log` length, keyed by Chrome target id."""
+    return {
+        cdp.chrome_target_id: len(cdp._dialog_log) for cdp in session._sessions.values()
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1691,7 +1705,13 @@ async def post_observe(
         asyncio.to_thread(console_delta, all_tabs_post, pre.snapshots),
     )
 
-    dialogs = [d for t in (*all_tabs_post, *pre.page) for d in t._session._dialog_log]
+    dialogs = [
+        d
+        for t in (*all_tabs_post, *pre.page)
+        for d in t._session._dialog_log[
+            pre.dialog_starts.get(t._session.chrome_target_id, 0) :
+        ]
+    ]
     filechoosers = [f for t in all_tabs_post for f in t._session._filechooser_log]
     try:
         captchas = await captcha_mod.detect(tab)

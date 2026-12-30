@@ -26,7 +26,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - A ref read from an attached iframe's part of a tab's `browser_tree` works on that tab: click, hover, type, select, tap, scroll, `wait_for` and a drag inside the iframe run in it, and `browser_set_files` on the tab answers the iframe's file chooser. It failed with "aria-ref not found" unless the iframe's own target was named. A drag between frames by ref is refused before the press.
-- A click in an iframe that opens a `confirm()` or `prompt()` reports it at once (not yet in an iframe nested inside another cross-site one); it hung for 30 s, the dialog taken for a human's.
+- A click in an iframe that opens a `confirm()` or `prompt()` reports it at once, in an iframe nested inside another cross-site one too; it hung for 30 s, the dialog taken for a human's.
+- A receipt carries every dialog its own action opened while another session acts in a frame of the same page; that session's action wiped it from the receipt.
 - A ref from before a navigation always fails with "take a fresh snapshot"; once the new page had been snapshotted it could name another element.
 - A click, hover or drag in a same-origin iframe its page hides (`visibility:hidden`) said it was done and delivered nothing. It is now an error, `element not visible after 2s`.
 - A click, hover or drag the mouse cannot deliver said it was done: in an iframe that is zero-size, 1x1, off screen or clipped away by its parent, in a cross-origin iframe its page hides, and on a zero-size out-of-process iframe's own target. It is now an error, `element not visible after 2s`; an iframe revealed within those 2 s is waited for. A click below the fold in a `content-visibility:auto` block missed its button and now lands.

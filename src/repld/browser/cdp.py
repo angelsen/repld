@@ -752,10 +752,10 @@ def unresolved_dialog_error(
     """Build the error for an action whose confirm()/prompt() was
     auto-rejected, or None if `dialog_log[start:]` holds no such entry.
 
-    Shared by Tab's own action methods (start = the log length before the
-    action, so only *this* call's dialogs count) and browser_dispatch.py's
-    cross-tab mutation sweep (start = 0, since pre_observe already clears
-    the log per mutation). Only confirm/prompt raise: accepting one is
+    Shared by Tab's own action methods and browser_dispatch.py's cross-tab
+    mutation sweep, each passing the log length before its action
+    (`PreObservation.dialog_starts` for the sweep), so only *this* call's
+    dialogs count. Only confirm/prompt raise: accepting one is
     never a guess (alert has no other option; beforeunload reflects the
     pin's own guard_unload), so neither belongs here.
     """
@@ -928,8 +928,8 @@ class CDPSession:
         # One-shot pre-arm set by `tab.dismiss_dialog()`/`browser_dismiss_dialog`;
         # consumed (reset to None) by the next `Page.javascriptDialogOpening`.
         self._dialog_policy: dict | None = None
-        # Dialogs dismissed during the current observed mutation. Cleared by
-        # `pre_observe`, read by `post_observe` to report them.
+        # Every dialog seen on this session, never cleared: an action or an
+        # observation reads the entries past the length it noted at its start.
         self._dialog_log: list[dict] = []
 
         # File-chooser handler. Always-on, same reasoning as the dialog
@@ -978,8 +978,8 @@ class CDPSession:
         self._auth_policy: dict | None = None
         # Every challenge `_handle_auth` answered; no observation reads it.
         # Bounded so a page that re-challenges in a loop cannot grow the log
-        # without limit (unlike `_dialog_log`/`_filechooser_log`, which are
-        # cleared each observation by `pre_observe`).
+        # without limit (unlike `_filechooser_log`, which is cleared each
+        # observation by `pre_observe`).
         self._auth_log: collections.deque[dict] = collections.deque(maxlen=100)
 
         # Pin + label state lives here (not on Tab) because Tab wrappers are

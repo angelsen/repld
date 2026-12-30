@@ -748,23 +748,24 @@ class Tab(TabQueryMixin):
             return await self._session.execute(method, params, timeout)
 
     async def _front_target(self) -> Tab:
-        """The Tab whose window should actually be raised: self, unless self
-        is an iframe. `Page.bringToFront` only accepts top-level targets
-        (confirmed live: `browser_hover` on an iframe target raised
-        "Command can only be executed on top-level targets" the moment the
-        Chrome window itself lost OS focus, since `document.visibilityState`
-        is "hidden" for the iframe too and `_ensure_front` tried to front it
-        directly).
+        """The Tab whose window should actually be raised, and whose session
+        Chrome reports this tab's dialogs on: self, unless self is an iframe,
+        then the top-level page it sits in, however deep. `Page.bringToFront`
+        only accepts top-level targets (confirmed live: `browser_hover` on an
+        iframe target raised "Command can only be executed on top-level
+        targets" the moment the Chrome window itself lost OS focus, since
+        `document.visibilityState` is "hidden" for the iframe too and
+        `_ensure_front` tried to front it directly).
 
-        Resolves via `BrowserSession.find_frame_owner` (a `DOM.getFrameOwner`
-        call per attached page), not by matching `parentFrameId` against a
-        candidate's own `targetId`. Confirmed live: those two identifiers
-        are *not* reliably equal for an ordinary page target (`Page.
-        getFrameTree` showed a real target's own main frame id differing
-        from its Chrome target id), so that comparison silently found no
-        parent for a page whose ids happened to disagree. `CDPSession.
-        browser_session` is the same back-reference `_reattach()` already
-        relies on; a Tab only holds its own session, not the pool.
+        Walks the attached targets' `parentId` chain first, with no round
+        trip (`BrowserSession._find_frame_tab`). A chain with a gap falls back
+        to `BrowserSession.find_frame_owner` (a `DOM.getFrameOwner` call per
+        attached page), never to matching `parentFrameId` against a
+        candidate's own `targetId`: those two identifiers are *not* reliably
+        equal for an ordinary page target (`Page.getFrameTree` showed a real
+        target's own main frame id differing from its Chrome target id).
+        `CDPSession.browser_session` is the same back-reference `_reattach()`
+        already relies on; a Tab only holds its own session, not the pool.
 
         Falls back to self when no parent is attached or resolvable. The
         caller then skips `Page.bringToFront` rather than attempting it on
@@ -776,6 +777,9 @@ class Tab(TabQueryMixin):
         browser_session = self._session.browser_session
         if browser_session is None:
             return self
+        page = browser_session._find_frame_tab(self._session.target_info)
+        if page is not None:
+            return Tab(page, page.target_info.get("targetId", ""), self._port)
         found = await browser_session.find_frame_owner(self._chrome_target_id)
         if found is None:
             return self
