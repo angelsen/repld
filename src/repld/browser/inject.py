@@ -695,10 +695,11 @@ async def check_actionable(
             pointer=pointer,
             scrolled=scrolls > 0,
         )
-        payload = result.get("result", {}).get("value")
-        value = payload.get("state") if isinstance(payload, dict) else None
+        answer = result.get("result", {}).get("value")
+        payload = answer if isinstance(answer, dict) else {}
+        value = payload.get("state")
         # The first call consumes the expando; later polls see 0.
-        n = (payload.get("note") if isinstance(payload, dict) else 0) or n
+        n = payload.get("note") or n
         blocked = hidden = False
         if value is None and "exceptionDetails" not in result:
             blocked = payload.get("blocked")
