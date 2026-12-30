@@ -798,11 +798,13 @@ def dialogs_since(dialog_log: Iterable[dict], mark: DialogMark) -> list[dict]:
 
 def _log_dialog(cdp: CDPSession, entry: dict) -> None:
     """Append `entry` to the log, held to `_DIALOG_LOG_MAX` entries by dropping
-    the oldest one no reader fails on, else the oldest."""
+    the oldest earlier one no reader fails on, else the oldest."""
     log = cdp._dialog_log
     log.append(entry)
     if len(log) > _DIALOG_LOG_MAX:
-        del log[next((i for i, d in enumerate(log) if not _is_rejected_dialog(d)), 0)]
+        # Never `entry` itself: `_open_dialog` may hold it, and a reader is owed it.
+        older = log[:-1]
+        del log[next((i for i, d in enumerate(older) if not _is_rejected_dialog(d)), 0)]
 
 
 def _is_rejected_dialog(entry: dict) -> bool:

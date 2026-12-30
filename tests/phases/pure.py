@@ -3435,6 +3435,33 @@ def _nofile_limit() -> None:
     print("  ✓ open-file limit: capped target, never lowered, the raise sticks")
 
 
+def _dialog_log_bound() -> None:
+    """`_log_dialog` holds a tab's log at 500 entries, keeping an auto-rejected
+    confirm over later alerts and never dropping the entry it just logged."""
+    from types import SimpleNamespace
+
+    from repld.browser.cdp import _log_dialog
+
+    def entry(source: str, kind: str, n: object) -> dict:
+        return {"source": source, "type": kind, "n": n}
+
+    tab = SimpleNamespace(_dialog_log=[])
+    _log_dialog(tab, entry("auto", "confirm", "first"))  # pyright: ignore[reportArgumentType]
+    for i in range(600):
+        _log_dialog(tab, entry("auto", "alert", i))  # pyright: ignore[reportArgumentType]
+    kept = [d["n"] for d in tab._dialog_log]
+    assert_eq((len(kept), kept[0], kept[1]), (500, "first", 101), "the confirm is kept")
+    tab = SimpleNamespace(_dialog_log=[])
+    for i in range(500):
+        _log_dialog(tab, entry("auto", "confirm", i))       # pyright: ignore[reportArgumentType]
+    _log_dialog(tab, entry("pre-armed", "confirm", "new"))  # pyright: ignore[reportArgumentType]
+    kept = [d["n"] for d in tab._dialog_log]
+    assert_eq((len(kept), kept[0], kept[-1]), (500, 1, "new"), "a new entry is kept")
+    print(
+        "  ✓ dialog log: bounded at 500, a rejected confirm and the newest entry kept"
+    )
+
+
 def phase_2_pure() -> None:
     _own_group_signal()
     _gate_coercion()
@@ -3447,6 +3474,7 @@ def phase_2_pure() -> None:
     _render()
     _format_args()
     _check_arguments()
+    _dialog_log_bound()
     _field_property_subset()
     _tool_name_rules()
     _instruction_budget()
