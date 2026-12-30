@@ -1627,8 +1627,7 @@ class Tab(TabQueryMixin):
         """Threshold and micro-step moves at the start of a drag gesture.
 
         For a deferred target, crosses the dragstart threshold and resolves the
-        drop selector mid-gesture; if that fails the pointer leaves the page.
-        Otherwise, micro-steps out of a small origin
+        drop selector mid-gesture. Otherwise, micro-steps out of a small origin
         before the main arc. Returns the (possibly re-resolved) drop point.
         """
         if deferred_target:
@@ -1639,13 +1638,7 @@ class Tab(TabQueryMixin):
             for d in (2.0, 4.0):
                 await _move(x1 + d, y1 + d)
                 await asyncio.sleep(0.03)
-            try:
-                return await self._resolve_drag_point(to)
-            except BaseException:
-                # `drag` releases where the pointer is; on the source that
-                # would be a click.
-                await _move(-1, -1)
-                raise
+            return await self._resolve_drag_point(to)
         # Micro-steps first: a first move of distance/steps px exits a
         # small origin (a 10 px SVG port) before the app's drag-slop
         # threshold arms, and the whole gesture reads as a stray

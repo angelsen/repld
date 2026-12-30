@@ -7537,8 +7537,27 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
         "padded": "<style>#b{height:240px;padding-top:200px}</style>" + button,
         "combo": "<div role=combobox id=b>b</div><button id=e>e</button>",
         "contents": "<div id=b style='display:contents'><button>i</button></div><button id=e>e</button>",
+        "fill": "<style>body{overflow:hidden}#b{display:block;width:100vw;height:100vh;padding:0;border:0}</style>"
+        + button,
     }
     pages = {f"/{k}": f"<body style='margin:0'>{v}{send}" for k, v in contents.items()}
+    pages["/slider"] = (
+        "<div id=b style='position:absolute;left:100px;top:20px;width:40px;height:40px'></div>"
+        "<button id=r style='position:absolute;left:10px;top:90px'>r</button><script>let s = 0;"
+        " b.onmousedown = () => s = 1;"
+        " onmousemove = e => { if (s) b.style.left = e.clientX - 20 + 'px' };"
+        " onmouseup = () => { top.postMessage(`${s ? 'SAVED' : 'up'}:${b.style.left}`, '*'); s = 0 }</script>"
+    )
+    chip = (
+        "<div id=bar style='width:200px;height:60px'><span id=b>chip</span></div><script>"
+        "document.onmouseup = e => { const c = b, q = bar.getBoundingClientRect();"
+        " if (e.clientX < q.left || e.clientX > q.right || e.clientY < q.top || e.clientY > q.bottom) c.remove();"
+        " top.postMessage(c.isConnected ? 'kept' : 'removed', '*') }</script>"
+    )
+    captured = (
+        "<button id=b>b</button><script>b.onpointerdown = e => b.setPointerCapture(e.pointerId);"
+        " b.onpointerup = () => top.postMessage('pointerup', '*')</script>"
+    )
 
     class _Pages(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -7560,8 +7579,11 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
 
     h = _BridgeHarness(kernel)
 
-    def act(body: str, action: str, *, own: str = "") -> str:
-        """What `action` said and the events that arrived, on a page of `body` or its iframe `own`."""
+    def act(body: str, action: str, *, own: str = "", then: str = "") -> str:
+        """What `action` said and the events that arrived, on a page of `body` or its iframe `own`.
+
+        `then` is a second action, which must not raise.
+        """
         pages["/page"] = (
             "<!doctype html><script>ev=[];onmessage=m=>ev.push(m.data)</script>" + body
         )
@@ -7571,7 +7593,8 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
             f"_f = {target}\n"
             f"try: print('SAID', await _f.{action})\n"
             "except RuntimeError as e: print('ERR', e)\n"
-            "await asyncio.sleep(0.1)\n"
+            + (f"await _f.{then}\n" if then else "")
+            + "await asyncio.sleep(0.1)\n"
             "print('EVENTS', await _t.js('ev.join()'), '.')\n"
             "await _t.close()"
         )
@@ -7627,6 +7650,7 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
             ("an inert button in a drop zone", drop_zone + listen % "x" + send, drag, "mouseup@x", ""),
             ("a display:contents target", frame(src=f"{same}/contents"), click, "click", ""),
             ("an out-of-process iframe partly off to the left", frame("position:absolute;left:-100px;width:300px", f"{oopif}/button"), click, "click", f"{oopif}/button"),
+            ("a 2x2 out-of-process iframe its button fills", frame("width:2px;height:2px;border:0", f"{oopif}/fill"), click, "click", f"{oopif}/fill"),
             ("a page that scrolls back", below + frame() + back % 60, click, "click", ""),
             ("a page that scrolls back at once", below + frame() + "<script>onscroll = () => scrollTo(0, 0)</script>", hover, "mouseover", ""),
             ("an inert button under a cover", f"<div inert>{button}</div><div style='position:fixed;inset:0'></div>{send}", click, "click", ""),
@@ -7643,13 +7667,22 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
                 f"{what}: a drag does not click its source ({out!r})",
             )
 
-        out = act(button + send, "drag('#b', '#gone')")
-        assert_true(
-            "ERR" in out
-            and re.search(r"EVENTS mouseover,mousedown \.", out) is not None,
-            f"a drag whose target never appears does not click its source ({out!r})",
+        # A release off the page is lost in an in-process iframe and a drop
+        # outside on a top page; on the source it ends the page's own drag.
+        for what, body, then, events in (
+            ("a button", button + send + listen % "document", "", r"(?!.*mouseup.*mouseup).*mousedown.*,mouseup@x\b\S*"),
+            ("a slider in an iframe", frame(src=f"{same}/slider"), "click('#r')", r"SAVED:(\w+),up:\1"),
+            ("a chip removed by a drop outside its bar", chip, "", "kept"),
+            ("a source that captures the pointer", captured, "", "pointerup"),
+        ):  # fmt: skip
+            out = act(body, "drag('#b', '#gone')", then=then)
+            assert_true(
+                "ERR" in out and re.search(rf"EVENTS {events} \.", out) is not None,
+                f"{what}: a drag whose target never appears is released once, on its source ({out!r})",
+            )
+        print(
+            "  ✓ unreachable pointer: 11 layouts refused, 27 still land, 4 failed drags released"
         )
-        print("  ✓ unreachable pointer: 11 layouts refused, 26 still land")
     finally:
         h.close()
         for srv in srvs:
