@@ -20,6 +20,7 @@ import json
 import os
 import re
 import signal
+import subprocess
 import tempfile
 import threading
 import time
@@ -27,7 +28,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from harness import Bridge, Kernel, assert_eq, assert_true, content_text
+from harness import REPO, Bridge, Kernel, assert_eq, assert_true, content_text
 
 from phases.gates import _dashboard_rpc
 from repld import paths
@@ -3362,6 +3363,8 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
                 body = "n3"
             elif self.path.startswith("/plain"):
                 body = "<h1>plain</h1>"
+            elif self.path.startswith("/load-asks"):
+                body = "<script>r = confirm('load?')</script><h1>loaded</h1>"
             else:
                 body = (
                     "<h1>parent-heading</h1>"
@@ -3511,6 +3514,10 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
         _check_frame_dialog_pre_armed_other(kernel, h, base)
         _check_frame_dialog_ticker(h, base)
         _check_dialog_log_cap(h, base)
+        _check_dialog_own_cells(h, base)
+        _check_dialog_own_ext(kernel, h, base)
+        _check_dialog_alternating_calls(h, base)
+        _check_dialog_parallel_pairs(h, base)
         _check_frame_ref_watched(h, base)
         _check_frame_ref_gate(h, base)
         _check_frame_ref_drag_refused(h, base)
@@ -4338,6 +4345,225 @@ def _check_dialog_log_cap(h: _BridgeHarness, base: str) -> None:
     print(
         "  ✓ dialogs: a confirm before 499 or 600 alerts raises; the log stays bounded"
     )
+
+
+def _open_askers(h: _BridgeHarness, base: str) -> str:
+    """An `open()` tab on a page of three buttons: `ask-one` and `ask-two`
+    open the confirms `one?` and `two?`, `ask-none` opens nothing."""
+    tid = _open_for_frames(h, f"{base}/plain")
+    add = """for (const [name, act] of [['ask-one', () => confirm('one?')],
+  ['ask-two', () => confirm('two?')], ['ask-none', () => 0]]) {
+  const b = document.createElement('button');
+  b.textContent = name; b.onclick = act; document.body.append(b) } 1"""
+    h.tool("browser_js", {"target": tid, "code": add})
+    return tid
+
+
+def _names_only(text: str, message: str) -> bool:
+    """Whether `text` reports `message`'s rejected confirm and no other's."""
+    named = re.findall(r"confirm\(\) dialog '([^']*)' was auto-rejected", text)
+    return set(named) == {message}
+
+
+def _check_dialog_own_cells(h: _BridgeHarness, base: str) -> None:
+    """A cell's own rejected `confirm()` raises in the cell naming it, however
+    the click is awaited: directly, in a task, in a `gather`, from a worker
+    thread, or as a navigate. A click after the one that raised is clean."""
+    tid = _open_askers(h, base)
+    prelude = f"""import asyncio, json
+_t = await browser.get({tid!r})
+_loop = asyncio.get_running_loop()
+def _click(name): return _t.click('text=' + name)
+def _wrapped(): return asyncio.run_coroutine_threadsafe(_click('ask-one'), _loop).result(20)
+async def _said(*aws):
+    got = await asyncio.gather(*aws, return_exceptions=True)
+    return [str(x) if isinstance(x, Exception) else 'clean' for x in got]
+"""
+    forms = {
+        "a direct click, then a plain one": (
+            "await _said(_click('ask-one')) + await _said(_click('ask-none'))",
+            ("one?", None),
+        ),
+        "create_task": (
+            "await _said(asyncio.create_task(_click('ask-one')))",
+            ("one?",),
+        ),
+        "gather of two confirms": (
+            "await _said(_click('ask-one'), _click('ask-two'))",
+            ("one?", "two?"),
+        ),
+        "gather of a confirm and a plain click": (
+            "await _said(_click('ask-one'), _click('ask-none'))",
+            ("one?", None),
+        ),
+        "to_thread": ("await _said(asyncio.to_thread(_wrapped))", ("one?",)),
+        "run_in_executor": (
+            "await _said(_loop.run_in_executor(None, _wrapped))",
+            ("one?",),
+        ),
+        "navigate": (
+            f"await _said(_t.navigate({f'{base}/load-asks?{_MARKER}'!r}))",
+            ("load?",),
+        ),
+    }
+    for form, (code, wanted) in forms.items():
+        for _ in range(1 if form == "navigate" else 2):
+            out = h.exec(f"{prelude}print(json.dumps({code}))")
+            got = json.loads(out.strip().splitlines()[-1])
+            assert_eq(len(got), len(wanted), f"{form}: every click ended")
+            for text, message in zip(got, wanted, strict=True):
+                assert_true(
+                    text == "clean" if message is None else _names_only(text, message),
+                    f"{form}: {message=} is what the click says ({text[:300]!r})",
+                )
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ dialogs: a cell's own confirm raises in every form it awaits a click in")
+
+
+_ASK_GIST = '''"""Clicks for the smoketest's dialog cases."""
+import asyncio
+import repld
+
+_LOOP = asyncio.get_running_loop()
+
+
+async def _tool_smoke_ask(target: str, selector: str) -> str:
+    """Click `selector` in `target`."""
+    await (await repld.browser.get(target)).click(selector)
+    return "clean"
+
+
+def _tool_smoke_ask_sync(target: str, selector: str) -> str:
+    """Click `selector` in `target` from a sync handler."""
+    click = _tool_smoke_ask(target, selector)
+    return asyncio.run_coroutine_threadsafe(click, _LOOP).result(20)
+'''
+
+
+def _check_dialog_own_ext(kernel: Kernel, h: _BridgeHarness, base: str) -> None:
+    """An async and a sync gist tool whose click has a `confirm()` rejected
+    each raise naming it and return clean from a plain click after it, and
+    `repld exec` exits 1 naming its cell's."""
+    tid = _open_askers(h, base)
+    gist = kernel.cwd / "gists" / "smoke_ask.py"
+    gist.parent.mkdir(exist_ok=True)
+    gist.write_text(_ASK_GIST)
+    # Imported on the loop, which the gist reads at import.
+    h.exec("import smoke_ask")
+    try:
+        for tool in ("smoke_ask", "smoke_ask_sync"):
+            for _ in range(2):
+                asked = h.tool(tool, {"target": tid, "selector": "text=ask-one"})
+                assert_true(
+                    _names_only(_tool_error_text(asked), "one?"),
+                    f"{tool} raises naming its dialog ({str(asked)[:300]!r})",
+                )
+                plain = h.tool(tool, {"target": tid, "selector": "text=ask-none"})
+                assert_eq(content_text(plain), "clean", f"{tool}'s plain click")
+    finally:
+        gist.unlink()
+    code = f"await (await browser.get({tid!r})).click('text=ask-one')"
+    for _ in range(2):
+        ran = subprocess.run(
+            ["uv", "run", "--project", str(REPO), "repld", "exec", code],
+            cwd=kernel.cwd,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        said = ran.stdout + ran.stderr
+        assert_eq(ran.returncode, 1, f"`repld exec` fails ({said[-300:]!r})")
+        assert_true(
+            _names_only(said, "one?"), f"and names its dialog ({said[-300:]!r})"
+        )
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ dialogs: a gist tool's and a CLI cell's own confirm raise naming it")
+
+
+def _check_dialog_alternating_calls(h: _BridgeHarness, base: str) -> None:
+    """A ticker's and a cell's rejected confirms, alternating after a tool
+    call's on one tab, are logged under no call and under that cell's id:
+    never under an earlier call's token."""
+    tid = _open_askers(h, base)
+    h.exec(f"""_at = await browser.get({tid!r})
+_go = False; _ticked = []
+@every(0.05)
+async def _ask_tick():
+    global _go
+    if not _go: return
+    _go = False
+    try: await _at.click('text=ask-two')
+    except Exception as e: _ticked.append(str(e))
+    else: _ticked.append('clean')
+None""")
+    last = "_d = _at._session._dialog_log[-1]\n"
+    for i in range(6):
+        asked = h.tool("browser_click", {"target": tid, "selector": "text=ask-one"})
+        assert_true(
+            _names_only(_tool_error_text(asked), "one?"),
+            f"round {i}: the tool call names its dialog ({str(asked)[:300]!r})",
+        )
+        if i % 2:
+            out = h.exec(
+                "import asyncio\n_ticked.clear(); _go = True\n"
+                "async with asyncio.timeout(10):\n"
+                "    while not _ticked: await asyncio.sleep(0.02)\n"
+                f"{last}print(_d['message'], _d['call'], _ticked[0])"
+            )
+            assert_true(
+                out.startswith("two? None ") and _names_only(out, "two?"),
+                f"round {i}: the ticker's entry has no call ({out[:300]!r})",
+            )
+        else:
+            out = h.exec(
+                "from repld import tasks\n"
+                "try: await _at.click('text=ask-two')\n"
+                "except Exception as e: _said = str(e)\n"
+                "else: _said = 'clean'\n"
+                f"{last}print(_d['message'], _d['call'] == tasks.current_task_id(), _said)"
+            )
+            assert_true(
+                out.startswith("two? True ") and _names_only(out, "two?"),
+                f"round {i}: the cell's entry has its id ({out[:300]!r})",
+            )
+    h.exec("_ask_tick.cancel()")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ dialogs: alternating ticker and cell confirms keep their own calls")
+
+
+def _check_dialog_parallel_pairs(h: _BridgeHarness, base: str) -> None:
+    """Two parallel tool calls of one session, each opening its own confirm,
+    on one page and on a page and its frame: each names its own and never
+    the other's, whichever starts first by up to 0.2 s."""
+    page = _open_askers(h, base)
+    top, mid, _ = _open_nested(h, base)
+    for where, first, second in (
+        ("one page", (page, "ask-one", "one?"), (page, "ask-two", "two?")),
+        ("page and frame", (top, "top-confirm", "top?"), (mid, "mid-confirm", "mid?")),
+    ):
+        for i in range(5):
+            said: dict[str, str] = {}
+
+            def ask(tab: str, name: str, message: str, said=said) -> None:
+                click = {"target": tab, "selector": f"text={name}"}
+                said[message] = _tool_error_text(h.tool("browser_click", click))
+
+            threads = [threading.Thread(target=ask, args=a) for a in (first, second)]
+            threads[0].start()
+            time.sleep(i * 0.05)
+            threads[1].start()
+            for t in threads:
+                t.join()
+            for message in (first[2], second[2]):
+                text = said.get(message, "")
+                assert_true(
+                    _names_only(text, message),
+                    f"{where}, pair {i}: {message} is all its call names ({text[:300]!r})",
+                )
+    for tid in (page, top):
+        h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ dialogs: parallel calls' confirms each named by their own call only")
 
 
 def _check_frame_ref_watched(h: _BridgeHarness, base: str) -> None:
