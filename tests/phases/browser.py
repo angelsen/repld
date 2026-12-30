@@ -7535,6 +7535,7 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
         "<input type=checkbox id=b>text</label><button id=e>e</button>",
         "boxless": "<button id=b><span style='display:contents'>b</span></button><button id=e>e</button>",
         "padded": "<style>#b{height:240px;padding-top:200px}</style>" + button,
+        "combo": "<div role=combobox id=b>b</div><button id=e>e</button>",
         "contents": "<div id=b style='display:contents'><button>i</button></div><button id=e>e</button>",
     }
     pages = {f"/{k}": f"<body style='margin:0'>{v}{send}" for k, v in contents.items()}
@@ -7580,6 +7581,7 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
 
     click, hover, drag = "click('#b')", "hover('#b')", "drag('#b', '#e')"
     below = "<div style='height:3000px'></div>"
+    back = "<script>onscroll = () => setTimeout(() => scrollTo(0, 0), %d)</script>"
     skipped = "<div style='content-visibility:auto'><p style='height:700px'>x</p>"
     try:
         h.exec("import asyncio")
@@ -7591,6 +7593,8 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
             ("an iframe off to the left", frame("position:absolute;left:-9999px"), click, ""),
             ("a zero-height clipping parent", f"<div style='height:0;overflow:hidden'>{frame()}</div>", click, ""),
             ("a hidden cross-origin iframe", frame("visibility:hidden", f"{cross}/button"), click, ""),
+            ("a combobox in a 0x0 iframe", frame("width:0;height:0", f"{same}/combo"), "select_option('#b', 'x')", ""),
+            ("a hidden cross-origin iframe on a page that scrolls back", below + frame("visibility:hidden", f"{cross}/button") + back % 60, click, ""),
             ("a zero-size out-of-process iframe", frame("width:0;height:0", f"{oopif}/button"), click, f"{oopif}/button"),
             ("a skipped block off to the left", f"<div style='content-visibility:auto;position:absolute;left:-3000px'>{button}</div>{send}", click, ""),
         ):  # fmt: skip
@@ -7623,7 +7627,7 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
             ("an inert button in a drop zone", drop_zone + listen % "x" + send, drag, "mouseup@x", ""),
             ("a display:contents target", frame(src=f"{same}/contents"), click, "click", ""),
             ("an out-of-process iframe partly off to the left", frame("position:absolute;left:-100px;width:300px", f"{oopif}/button"), click, "click", f"{oopif}/button"),
-            ("a page that scrolls back", below + frame() + "<script>onscroll = () => setTimeout(() => scrollTo(0, 0), 60)</script>", click, "click", ""),
+            ("a page that scrolls back", below + frame() + back % 60, click, "click", ""),
             ("a page that scrolls back at once", below + frame() + "<script>onscroll = () => scrollTo(0, 0)</script>", hover, "mouseover", ""),
             ("an inert button under a cover", f"<div inert>{button}</div><div style='position:fixed;inset:0'></div>{send}", click, "click", ""),
             ("a modal dialog in an inert parent", f"<div inert><dialog id=d>{button}</dialog></div><script>d.showModal()</script>{send}", click, "click", ""),
@@ -7645,7 +7649,7 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
             and re.search(r"EVENTS mouseover,mousedown \.", out) is not None,
             f"a drag whose target never appears does not click its source ({out!r})",
         )
-        print("  ✓ unreachable pointer: 9 layouts refused, 26 still land")
+        print("  ✓ unreachable pointer: 11 layouts refused, 26 still land")
     finally:
         h.close()
         for srv in srvs:

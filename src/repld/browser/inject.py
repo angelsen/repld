@@ -617,10 +617,12 @@ async function(node, states, pointer, inChildFrame, inOwnTab, scrolled) {"""
   // One reading in reach is enough: a page that scrolls back has done so by the
   // time the state check has waited out its frames.  So after a scroll that
   // reading ends the wait too, the element having been stable before it.
-  let blocked = pointer, io, reach, hasRead = false;
+  let blocked = pointer, io, reach, answer, hasRead = false;
   const reached = new Promise(resolve => { reach = resolve; });
+  const answered = new Promise(resolve => { answer = resolve; });
   const read = entries => {
     hasRead = true;
+    answer();
     try { blocked = blocked && isBlocked(entries); } catch (e) { blocked = false; }
     if (!blocked) reach();
   };
@@ -633,6 +635,9 @@ async function(node, states, pointer, inChildFrame, inOwnTab, scrolled) {"""
   if (scrolled) waits.push(reached.then(() =>
     this.checkElementStates(node, states.filter(s => s !== "stable"), frameVisible)));
   const state = await Promise.race(waits);
+  // Without `stable` among the states nothing has waited for a frame yet.
+  if (io && inChildFrame && !state && !hasRead)
+    await Promise.race([answered, new Promise(resolve => setTimeout(resolve, 250))]);
   if (io) try {
     const last = io.takeRecords();
     if (last.length || !hasRead) read(last);
@@ -678,7 +683,7 @@ async def check_actionable(
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     n = 0
-    scrolled = False
+    scrolls = 0
     moved = False
     while True:
         result = await _check_states(
@@ -688,39 +693,47 @@ async def check_actionable(
             selector=selector,
             timeout=timeout,
             pointer=pointer,
-            scrolled=scrolled,
+            scrolled=scrolls > 0,
         )
         payload = result.get("result", {}).get("value")
         value = payload.get("state") if isinstance(payload, dict) else None
         # The first call consumes the expando; later polls see 0.
         n = (payload.get("note") if isinstance(payload, dict) else 0) or n
-        blocked = False
+        blocked = hidden = False
         if value is None and "exceptionDetails" not in result:
-            blocked = payload.get("blocked") or (
-                el.frame_id is not None
+            blocked = payload.get("blocked")
+            hidden = (
+                not blocked
+                and el.frame_id is not None
                 and payload.get("crossOrigin")
                 and await _is_frame_hidden(tab, el.frame_id)
             )
-            if not blocked or (moved and loop.time() >= deadline):
+            # Any element below the fold is moved by the first scroll; only a
+            # page that scrolls back has it moved by a later one.
+            scrolls_back = blocked and moved and scrolls > 1
+            if not (blocked or hidden) or (scrolls_back and loop.time() >= deadline):
                 return replace(el, note=f"{n} matches, 1 visible") if n else el
         if value == "error:notconnected":
             raise RuntimeError(
                 f"element for {selector!r} detached from the DOM mid-action"
             )
         missing = value.get("missingState") if isinstance(value, dict) else None
-        if blocked:
+        if blocked or hidden:
             missing = "visible"
-        if loop.time() >= deadline and (scrolled or not blocked):
+        # A blocked element is refused only once a scroll has had its chance.
+        if loop.time() >= deadline and not (
+            blocked and (scrolls == 0 or (moved and scrolls == 1))
+        ):
             raise NotActionableError(
                 f"element not {missing or 'actionable'} after {timeout:.0f}s: {selector}",
                 missing,
             )
-        if scrolled or not blocked:
+        if scrolls or not blocked:
             await asyncio.sleep(_POLL_S)
         if blocked:
             # Every time: a page still loading can push the element away again.
             moved = await _scroll_into_view(tab, el)
-            scrolled = True
+            scrolls += 1
 
 
 async def _check_states(
