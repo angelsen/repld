@@ -7503,8 +7503,8 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
 
     Each refused layout reported `clicked:` with no event on the button. The
     landing ones are where a stricter check goes wrong: an event that reaches
-    the button's label, its clickable card or, through `element.click()`, a
-    covered inert button.
+    the button's label, a listener on an inert button's card or document or,
+    through `element.click()`, a covered inert button.
     """
     _check_chrome("phase 6 unreachable pointer")
     import http.server
@@ -7515,9 +7515,16 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
         "<script>for (const [t, i] of [['click','b'],['mouseover','b'],['mousedown','b'],['mouseup','e']])"
         " document.getElementById(i).addEventListener(t, () => top.postMessage(t, '*'))</script>"
     )
-    card = (
-        "<div style='cursor:pointer' onclick=\"top.postMessage('click', '*')\">"
-        "<div inert><button id=b>b</button></div></div><button id=e>e</button>"
+    listen = (
+        "<script>for (const t of ['click', 'mouseenter', 'mouseup'])"
+        " %s.addEventListener(t, () => top.postMessage(t + '@x', '*'))</script>"
+    )
+    inert = (
+        "<div id=x style='padding:20px'><div inert><button id=b>b</button></div></div>"
+    )
+    drop_zone = (
+        "<button id=b>b</button><div id=x style='padding:30px'>"
+        "<button inert id=e>e</button></div>"
     )
     contents = {
         "button": button,
@@ -7528,6 +7535,7 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
         "<input type=checkbox id=b>text</label><button id=e>e</button>",
         "boxless": "<button id=b><span style='display:contents'>b</span></button><button id=e>e</button>",
         "padded": "<style>#b{height:240px;padding-top:200px}</style>" + button,
+        "contents": "<div id=b style='display:contents'><button>i</button></div><button id=e>e</button>",
     }
     pages = {f"/{k}": f"<body style='margin:0'>{v}{send}" for k, v in contents.items()}
 
@@ -7575,23 +7583,20 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
     skipped = "<div style='content-visibility:auto'><p style='height:700px'>x</p>"
     try:
         h.exec("import asyncio")
-        for what, body, action, missing, own in (
-            ("a 0x0 iframe with a border", frame("width:0;height:0"), click, "visible", ""),
-            ("a 0x0 iframe with a border", frame("width:0;height:0"), hover, "visible", ""),
-            ("a 0x0 iframe with a border", frame("width:0;height:0"), drag, "visible", ""),
-            ("a 1x1 iframe", frame("width:1px;height:1px"), click, "visible", ""),
-            ("an iframe off to the left", frame("position:absolute;left:-9999px"), click, "visible", ""),
-            ("a zero-height clipping parent", f"<div style='height:0;overflow:hidden'>{frame()}</div>", click, "visible", ""),
-            ("a hidden cross-origin iframe", frame("visibility:hidden", f"{cross}/button"), click, "visible", ""),
-            ("a zero-size out-of-process iframe", frame("width:0;height:0", f"{oopif}/button"), click, "visible", f"{oopif}/button"),
-            ("a skipped block off to the left", f"<div style='content-visibility:auto;position:absolute;left:-3000px'>{button}</div>{send}", click, "visible", ""),
-            ("an inert button", f"<div inert><p>{button}</div>{send}", click, "enabled", ""),
-            ("an inert button", f"<div inert><p>{button}</div>{send}", hover, "enabled", ""),
-            ("an inert cross-origin iframe", f"<div inert>{frame(src=f'{cross}/button')}</div>", click, "enabled", ""),
+        for what, body, action, own in (
+            ("a 0x0 iframe with a border", frame("width:0;height:0"), click, ""),
+            ("a 0x0 iframe with a border", frame("width:0;height:0"), hover, ""),
+            ("a 0x0 iframe with a border", frame("width:0;height:0"), drag, ""),
+            ("a 1x1 iframe", frame("width:1px;height:1px"), click, ""),
+            ("an iframe off to the left", frame("position:absolute;left:-9999px"), click, ""),
+            ("a zero-height clipping parent", f"<div style='height:0;overflow:hidden'>{frame()}</div>", click, ""),
+            ("a hidden cross-origin iframe", frame("visibility:hidden", f"{cross}/button"), click, ""),
+            ("a zero-size out-of-process iframe", frame("width:0;height:0", f"{oopif}/button"), click, f"{oopif}/button"),
+            ("a skipped block off to the left", f"<div style='content-visibility:auto;position:absolute;left:-3000px'>{button}</div>{send}", click, ""),
         ):  # fmt: skip
             out = act(body, action, own=own)
             assert_true(
-                f"ERR element not {missing} after 2s" in out and "EVENTS  ." in out,
+                "ERR element not visible after 2s" in out and "EVENTS  ." in out,
                 f"{what}: {action} is refused ({out!r})",
             )
 
@@ -7612,10 +7617,16 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
             ("an iframe pushed below the fold twice", "<div id=g style='height:3000px'></div>" + frame() + "<script>onscroll = () => { onscroll = null; g.style.height = '9000px'; scrollTo(0, 0) }</script>", click, "click", ""),
             ("a skipped block below the fold", f"{below}{skipped}{button}</div>{send}", click, "click", ""),
             ("a skipped block below the fold", f"{below}{skipped}{button}</div>{send}", hover, "mouseover", ""),
-            ("an inert button in a clickable card", card + send, click, "click", ""),
+            ("an inert button in a listening card", inert + listen % "x", click, "click@x", ""),
+            ("an inert button in a listening card", inert + listen % "x", hover, "mouseenter@x", ""),
+            ("an inert button on a listening document", inert + listen % "document", click, "click@x", ""),
+            ("an inert button in a drop zone", drop_zone + listen % "x" + send, drag, "mouseup@x", ""),
+            ("a display:contents target", frame(src=f"{same}/contents"), click, "click", ""),
+            ("an out-of-process iframe partly off to the left", frame("position:absolute;left:-100px;width:300px", f"{oopif}/button"), click, "click", f"{oopif}/button"),
+            ("a page that scrolls back", below + frame() + "<script>onscroll = () => setTimeout(() => scrollTo(0, 0), 60)</script>", click, "click", ""),
+            ("a page that scrolls back at once", below + frame() + "<script>onscroll = () => scrollTo(0, 0)</script>", hover, "mouseover", ""),
             ("an inert button under a cover", f"<div inert>{button}</div><div style='position:fixed;inset:0'></div>{send}", click, "click", ""),
             ("a modal dialog in an inert parent", f"<div inert><dialog id=d>{button}</dialog></div><script>d.showModal()</script>{send}", click, "click", ""),
-            ("a button inert for a second", f"<div inert id=h>{button}</div><script>setTimeout(() => h.inert = false, 1000)</script>{send}", click, "click", ""),
         ):  # fmt: skip
             out = act(body, action, own=own)
             got = re.search(r"EVENTS (\S*) \.", out)
@@ -7623,7 +7634,18 @@ def phase_6_unreachable_pointer(kernel: Kernel) -> None:
                 "SAID" in out and got is not None and events in got[1].split(","),
                 f"{what}: {action} lands ({out!r})",
             )
-        print("  ✓ unreachable pointer: 12 layouts refused, 20 still land")
+            assert_true(
+                action != drag or got is None or "click" not in got[1].split(","),
+                f"{what}: a drag does not click its source ({out!r})",
+            )
+
+        out = act(button + send, "drag('#b', '#gone')")
+        assert_true(
+            "ERR" in out
+            and re.search(r"EVENTS mouseover,mousedown \.", out) is not None,
+            f"a drag whose target never appears does not click its source ({out!r})",
+        )
+        print("  ✓ unreachable pointer: 9 layouts refused, 26 still land")
     finally:
         h.close()
         for srv in srvs:
