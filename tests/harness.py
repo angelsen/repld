@@ -256,6 +256,9 @@ class Bridge:
         self._reader.start()
         threading.Thread(target=self._drain_stderr, daemon=True).start()
         self._next_id = 1
+        # Two threads may call at once on one bridge (one session's parallel
+        # tool calls): `call` takes its reply from `_notifs` if the other read it.
+        self._send_lock = threading.Lock()
 
     def _read_loop(self) -> None:
         assert self.proc.stdout is not None
@@ -338,9 +341,6 @@ class Bridge:
         if params is not None:
             req["params"] = params
         if not notif:
-            req["id"] = self._next_id
-            self._next_id += 1
-        if not notif:
             stamp = {
                 MCP_META + "protocolVersion": MCP_VERSION,
                 MCP_META + "clientCapabilities": self.caps,
@@ -349,8 +349,12 @@ class Bridge:
             params["_meta"] = {**stamp, **params.get("_meta", {})}
             req["params"] = params
         assert self.proc.stdin is not None
-        self.proc.stdin.write(json.dumps(req) + "\n")
-        self.proc.stdin.flush()
+        with self._send_lock:
+            if not notif:
+                req["id"] = self._next_id
+                self._next_id += 1
+            self.proc.stdin.write(json.dumps(req) + "\n")
+            self.proc.stdin.flush()
         return req.get("id")
 
     def call(
@@ -359,13 +363,20 @@ class Bridge:
         rid = self.send(method, params)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
+            mine = next((m for m in self._notifs if m.get("id") == rid), None)
+            if mine is not None:
+                self._notifs.remove(mine)
+                return mine
             try:
-                msg = self.inbox.get(timeout=deadline - time.monotonic())
+                msg = self.inbox.get(
+                    timeout=max(0.001, min(0.05, deadline - time.monotonic()))
+                )
             except Empty:
-                break
+                continue
             if msg.get("id") == rid:
                 return msg
-            # Unsolicited notification: stash it so wait_notification finds it.
+            # A notification, or a reply to a call on another thread: stashed
+            # for `wait_notification` or that call.
             self._notifs.append(msg)
         tail = "\n".join(self.stderr_tail)
         raise TimeoutError(

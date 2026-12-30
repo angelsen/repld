@@ -18,7 +18,8 @@ from . import tasks
 from .kernel_context import KernelContext
 
 # ipc.Session for the tool call currently dispatching on this IPC reader
-# thread, if any. `_run_async` hands it to `tasks._tool_caller` so the
+# thread, if any, as `.current`, and that call's own token as `.call`.
+# `_run_async` hands them to `tasks._tool_caller` and `cdp.tool_call` so the
 # tab's action window can name the caller.  Thread-local because
 # `_browser_tool` runs on the reader thread, one per connection; a module
 # global would let two sessions' calls race each other.
@@ -146,6 +147,8 @@ class BrowserDispatchMixin:
         from .protocol import _tool_error
 
         _dispatch_session.current = session
+        # One token per call: a session's parallel calls are told apart by it.
+        _dispatch_session.call = object()
         try:
             result = self._browser_dispatch(name, args)
             if isinstance(result, str):
@@ -157,6 +160,7 @@ class BrowserDispatchMixin:
             return _tool_error(rid, f"{name}: {exc}")
         finally:
             _dispatch_session.current = None
+            _dispatch_session.call = None
 
     def _build_spill_response(self, rid, text: str, label: str = "output") -> dict:
         """Build a tool/resource response using the unified spill pipeline."""
@@ -188,10 +192,16 @@ class BrowserDispatchMixin:
         async gist tool) can legitimately outrun 30 s.
         """
         caller = getattr(_dispatch_session, "current", None)
+        call = getattr(_dispatch_session, "call", None)
 
         async def _scoped():
-            """Bind the IPC session as `_tool_caller` for action-window routing."""
+            """Bind the IPC session as `_tool_caller` for action-window routing,
+            and the browser tool call as `cdp.tool_call` for its dialogs."""
             tasks._tool_caller.set(caller)
+            if call is not None:
+                from .browser.cdp import tool_call
+
+                tool_call.set(call)
             return await coro
 
         fut = asyncio.run_coroutine_threadsafe(_scoped(), self.ctx.loop)
@@ -541,7 +551,7 @@ class BrowserDispatchMixin:
         session = self._resolve_session(browser, tab)
         key = tab.target_id
         # A tab of this call's own making: every dialog so far is its load's.
-        mark = DialogMark(0.0, getattr(_dispatch_session, "current", None))
+        mark = DialogMark(0.0, getattr(_dispatch_session, "call", None))
         pre = PreObservation(mark, iframe_children=[], snapshots={key: 0})
         return self._run_async(
             post_observe(

@@ -3340,6 +3340,7 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
                     "top-confirm</button>"
                     '<button onclick="n = (window.n || 0) + 1">top-plain</button>'
                     "<button onclick=\"r = fetch('/slow')\">top-slow</button>"
+                    "<button onclick=\"r = confirm('top ask?')\">top-ask</button>"
                     f'<iframe src="http://localhost:{port_box[0]}/nd-mid"></iframe>'
                 )
             elif self.path.startswith("/nd-mid"):
@@ -3506,6 +3507,10 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
         _check_frame_dialog_other_session(kernel, h, base)
         _check_dialog_overlapping_spans(kernel, h, base)
         _check_dialog_old_after_redial(h, base)
+        _check_frame_dialog_same_session(h, base)
+        _check_frame_dialog_pre_armed_other(kernel, h, base)
+        _check_frame_dialog_ticker(h, base)
+        _check_dialog_log_cap(h, base)
         _check_frame_ref_watched(h, base)
         _check_frame_ref_gate(h, base)
         _check_frame_ref_drag_refused(h, base)
@@ -4153,6 +4158,186 @@ None""")
     assert_eq(_js_value(h, tid, "n"), 1, "and landed once")
     h.exec(f"await (await browser.get({tid!r})).close()")
     print("  ✓ dialogs: a click across a redial does not fail on an old dialog")
+
+
+def _check_frame_dialog_same_session(h: _BridgeHarness, base: str) -> None:
+    """A plain click whose receipt still settles is not failed by, and does
+    not report, the `confirm()` a second call of the same session rejected
+    meanwhile: a parallel tool call in the frame or on the page (with and
+    without a plain click after it), a cell's click and a `defer()` task's.
+    The second call names its own dialog."""
+    tid, mid, _ = _open_nested(h, base)
+    get = "_t = await browser.get({tab!r})\n"
+    cell = (
+        get + "try: await _t.click('text={confirm}')\n"
+        "except Exception as e: print(e)\nawait _t.click('text={plain}')"
+    )
+    deferred = (
+        get + "async def _b():\n"
+        "    try: await _t.click('text={confirm}')\n"
+        "    except Exception as e: globals()['_said'] = str(e)\n"
+        "    await _t.click('text={plain}')\n"
+        "_said = None\ndefer(_b(), 'same-session-confirm')"
+    )
+
+    def by_tool(tab: str, confirm: str, plain: str | None) -> str:
+        said = content_text(
+            h.tool("browser_click", {"target": tab, "selector": f"text={confirm}"})
+        )
+        # On the page the second call's receipt waits out the first's fetch too.
+        assert_true(page.is_alive(), "the slow click still settles past the dialog")
+        if plain is not None:
+            h.tool("browser_click", {"target": tab, "selector": f"text={plain}"})
+        return said
+
+    def by_cell(tab: str, confirm: str, plain: str | None) -> str:
+        return h.exec(cell.format(tab=tab, confirm=confirm, plain=plain))
+
+    def by_defer(tab: str, confirm: str, plain: str | None) -> str:
+        h.exec(deferred.format(tab=tab, confirm=confirm, plain=plain))
+        deadline = time.monotonic() + 10
+        while (said := h.exec("print(_said)").strip()) == "None":
+            assert_true(time.monotonic() < deadline, "the deferred click ended")
+            time.sleep(0.1)
+        return said
+
+    slow = {"target": tid, "selector": "text=top-slow"}
+    for how, act, tab, confirm, plain, message in (
+        ("a tool call in the frame", by_tool, mid, "mid-confirm", None, "mid?"),
+        ("a tool call in the frame", by_tool, mid, "mid-confirm", "mid-plain", "mid?"),
+        ("a tool call on the page", by_tool, tid, "top-ask", "top-plain", "top ask?"),
+        ("a cell on the page", by_cell, tid, "top-ask", "top-plain", "top ask?"),
+        (
+            "a defer() task on the page",
+            by_defer,
+            tid,
+            "top-ask",
+            "top-plain",
+            "top ask?",
+        ),
+    ):
+        _js_value(h, tid, "delete window.r")
+        out: list[dict] = []
+        page = threading.Thread(
+            target=lambda out=out: out.append(h.tool("browser_click", slow))
+        )
+        page.start()
+        deadline = time.monotonic() + 10
+        while _js_value(h, tid, "typeof r") == "undefined":
+            assert_true(time.monotonic() < deadline, "the slow click landed")
+            time.sleep(0.05)
+        said = act(tab, confirm, plain)
+        page.join()
+        assert_true(
+            f"confirm() dialog '{message}' was auto-rejected" in said,
+            f"{how}: the second call names its dialog ({said[:300]!r})",
+        )
+        text = content_text(out[0])
+        assert_true(
+            text.startswith("clicked") and message not in text,
+            f"{how}, {plain=}: the slow click is clean ({text[:300]!r})",
+        )
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ dialogs: a session's second call fails none of its first's clicks")
+
+
+def _check_frame_dialog_pre_armed_other(
+    kernel: Kernel, h: _BridgeHarness, base: str
+) -> None:
+    """The page's pre-arm answers another session's `confirm()` in the frame
+    while the arming session's click settles: the confirm is accepted, and
+    its receipt is the frame actor's alone."""
+    other = _BridgeHarness(kernel)
+    tid, mid, _ = _open_nested(h, base)
+    out: list[dict] = []
+    h.tool("browser_dismiss_dialog", {"target": tid, "accept": True})
+    slow = {"target": tid, "selector": "text=top-slow"}
+    page = threading.Thread(target=lambda: out.append(h.tool("browser_click", slow)))
+    page.start()
+    deadline = time.monotonic() + 10
+    while _js_value(other, tid, "typeof r") == "undefined":
+        assert_true(time.monotonic() < deadline, "the page's click landed")
+        time.sleep(0.05)
+    theirs = content_text(
+        other.tool("browser_click", {"target": mid, "selector": "text=mid-confirm"})
+    )
+    assert_true(page.is_alive(), "the page's receipt was still settling")
+    page.join()
+    assert_eq(_js_value(other, mid, "r"), True, "the pre-armed confirm returned true")
+    assert_true(
+        "dialog: confirm 'mid?' → accepted (pre-armed)" in theirs,
+        f"the frame actor's receipt names it ({theirs[:400]!r})",
+    )
+    text = content_text(out[0])
+    assert_true(
+        text.startswith("clicked") and "mid?" not in text,
+        f"the arming session's receipt does not ({text[:400]!r})",
+    )
+    other.b.close()
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ dialogs: a pre-arm another session's confirm used is in its receipt")
+
+
+def _check_frame_dialog_ticker(h: _BridgeHarness, base: str) -> None:
+    """A `confirm()` an `@every` ticker's click rejects in the frame, while a
+    tool click on the page settles, fails that click: a dialog with no caller
+    is every reader's."""
+    tid, mid, _ = _open_nested(h, base)
+    out: list[dict] = []
+    slow = {"target": tid, "selector": "text=top-slow"}
+    page = threading.Thread(target=lambda: out.append(h.tool("browser_click", slow)))
+    page.start()
+    deadline = time.monotonic() + 10
+    while _js_value(h, tid, "typeof r") == "undefined":
+        assert_true(time.monotonic() < deadline, "the page's click landed")
+        time.sleep(0.05)
+    h.exec(
+        f"_ft = await browser.get({mid!r})\n"
+        "@every(3600)\nasync def _confirm_tick():\n"
+        "    await _ft.click('text=mid-confirm')"
+    )
+    page.join()
+    h.exec("_confirm_tick.cancel()")
+    text = content_text(out[0])
+    assert_true(
+        "confirm() dialog 'mid?' was auto-rejected" in text,
+        f"the tool click names the ticker's dialog ({text[:300]!r})",
+    )
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ dialogs: a ticker's rejected confirm fails a settling click")
+
+
+def _check_dialog_log_cap(h: _BridgeHarness, base: str) -> None:
+    """A click whose `confirm()` is followed by 499 or by 600 alerts still
+    raises on it, the log keeping a rejected entry over an accepted alert,
+    and 2,400 alerts across four clicks leave the log at its bound."""
+    tid = _open_for_frames(h, f"{base}/plain")
+    many = (
+        "b = document.createElement('button'); b.textContent = 'many';"
+        " b.onclick = () => { r = confirm('first?'); for (let i = 0; i < n; i++) alert(i) };"
+        " document.body.append(b); 1"
+    )
+    h.tool("browser_js", {"target": tid, "code": many})
+    for n in (499, 600):
+        _js_value(h, tid, f"n = {n}")
+        text = content_text(
+            h.tool(
+                "browser_click", {"target": tid, "selector": "text=many"}, timeout=60
+            )
+        )
+        assert_true(
+            "confirm() dialog 'first?' was auto-rejected" in text,
+            f"a confirm then {n} alerts raises ({text[:300]!r})",
+        )
+    _js_value(h, tid, "n = 600")
+    for _ in range(2):
+        h.tool("browser_click", {"target": tid, "selector": "text=many"}, timeout=60)
+    kept = h.exec(f"print(len((await browser.get({tid!r}))._session._dialog_log))")
+    assert_eq(kept.strip(), "500", "the log holds its bound")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print(
+        "  ✓ dialogs: a confirm before 499 or 600 alerts raises; the log stays bounded"
+    )
 
 
 def _check_frame_ref_watched(h: _BridgeHarness, base: str) -> None:
@@ -5849,7 +6034,7 @@ def phase_6_dialog_policy(_kernel: Kernel) -> None:
             self._pin_guard_unload = guard_unload
             self._dialog_policy: dict | None = None
             self._dialog_log: list[dict] = []
-            self.window_origin = None
+            self.window_call = None
             self._open_dialog: dict | None = None
             self._dialog_waiters: set = set()
             self.sent: list[dict] = []

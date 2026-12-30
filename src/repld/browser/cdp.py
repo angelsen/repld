@@ -14,6 +14,7 @@ mode, command execution, event handling, query interface, cleanup).
 import asyncio
 import collections
 import contextlib
+import contextvars
 import json
 import logging
 import os
@@ -40,6 +41,9 @@ logger = logging.getLogger(__name__)
 # generation tables, the older dropped whole when the newer fills.
 MAX_EVENTS = 50_000
 GENERATION_EVENTS = MAX_EVENTS // 2
+
+# Entries a tab's `_dialog_log` keeps (`_log_dialog`).
+_DIALOG_LOG_MAX = 500
 
 # Backstop for requests that never report a terminal event. The bound that
 # matters is the longest deadline any *caller* gives settle, not the 5s default
@@ -403,7 +407,7 @@ async def _handle_dialog(cdp: CDPSession, params: dict) -> None:
     """
     dialog_type = params.get("type", "")
     message = params.get("message", "")
-    origin = cdp.window_origin
+    call = cdp.window_call
 
     policy = cdp._dialog_policy
     if policy is not None:
@@ -436,15 +440,16 @@ async def _handle_dialog(cdp: CDPSession, params: dict) -> None:
         logger.debug("handleJavaScriptDialog failed: %s", exc)
         return
 
-    cdp._dialog_log.append(
+    _log_dialog(
+        cdp,
         {
             "type": dialog_type,
             "message": message,
             "accepted": accept,
             "source": source,
-            "origin": origin,
+            "call": call,
             "at": time.monotonic(),
-        }
+        },
     )
     if source == "auto" and accept and dialog_type in ("alert", "beforeunload"):
         return  # routine: the observation's `dialog:` line carries it
@@ -470,10 +475,10 @@ def _leave_dialog_to_human(cdp: CDPSession, dialog_type: str, message: str) -> N
         "message": message,
         "accepted": None,
         "source": "human",
-        "origin": None,
+        "call": None,
         "at": time.monotonic(),
     }
-    cdp._dialog_log.append(entry)
+    _log_dialog(cdp, entry)
     cdp._open_dialog = {
         "type": dialog_type,
         "message": message,
@@ -752,29 +757,59 @@ async def _handle_auth(cdp: CDPSession, params: dict) -> None:
         )
 
 
+# The MCP tool call a coroutine serves, bound by `browser_dispatch._run_async`
+# on each of the call's hops to the loop, so that they read as one caller.
+tool_call: contextvars.ContextVar[object | None] = contextvars.ContextVar(
+    "repld_browser_tool_call", default=None
+)
+
+
+def current_call() -> object | None:
+    """Whom an action is for: the running cell or `defer()` task's id, else
+    the MCP tool call's token, else None (a ticker, other ambient code)."""
+    task_id = tasks.current_task_id()
+    return task_id if task_id is not None else tool_call.get()
+
+
 class DialogMark(NamedTuple):
     """Which `_dialog_log` entries an action reads: those since `at` that are
-    `origin`'s. A time and not a log length, so it holds for a session that is
-    out of `_sessions` in a redial, and for a log that has dropped entries."""
+    `call`'s or no one call's. A time and not a log length, so it holds for a
+    session that is out of `_sessions` in a redial, and for a log that has
+    dropped entries."""
 
     at: float
-    origin: Session | None
+    call: object | None
 
 
 def mark_dialogs() -> DialogMark:
     """The mark of an action the current caller starts now."""
-    return DialogMark(time.monotonic(), tasks.current_origin())
+    return DialogMark(time.monotonic(), current_call())
 
 
 def dialogs_since(dialog_log: Iterable[dict], mark: DialogMark) -> list[dict]:
-    """The entries logged since `mark` that are its caller's or no one session's."""
-    # A copy: `browser_dispatch` reads on the IPC thread while the loop appends,
-    # and a deque raises when it grows under an iteration.
+    """The entries logged since `mark` that are its call's or no one call's."""
+    # A copy: `browser_dispatch` reads on the IPC thread while the loop appends.
     return [
         d
         for d in list(dialog_log)
-        if d["at"] >= mark.at and (d["origin"] is None or d["origin"] is mark.origin)
+        if d["at"] >= mark.at and (d["call"] is None or d["call"] == mark.call)
     ]
+
+
+def _log_dialog(cdp: CDPSession, entry: dict) -> None:
+    """Append `entry` to the log, held to `_DIALOG_LOG_MAX` entries by dropping
+    the oldest one no reader fails on, else the oldest."""
+    log = cdp._dialog_log
+    log.append(entry)
+    if len(log) > _DIALOG_LOG_MAX:
+        del log[next((i for i, d in enumerate(log) if not _is_rejected_dialog(d)), 0)]
+
+
+def _is_rejected_dialog(entry: dict) -> bool:
+    """Whether the action that opened `entry` failed on it: an auto-rejected
+    confirm or prompt. Accepting an alert is never a guess, and beforeunload
+    reflects the pin's own `guard_unload`."""
+    return entry["source"] == "auto" and entry["type"] in ("confirm", "prompt")
 
 
 def unresolved_dialog_error(
@@ -786,12 +821,10 @@ def unresolved_dialog_error(
 
     Shared by Tab's own action methods and browser_dispatch.py's cross-tab
     mutation sweep, each passing the mark it took before its action, so only
-    *this* call's dialogs count. Only confirm/prompt raise: accepting one is
-    never a guess (alert has no other option; beforeunload reflects the
-    pin's own guard_unload), so neither belongs here.
+    *this* call's dialogs count. Only `_is_rejected_dialog` entries raise.
     """
     for d in dialogs_since(dialog_log, mark):
-        if d["source"] == "auto" and d["type"] in ("confirm", "prompt"):
+        if _is_rejected_dialog(d):
             return RuntimeError(
                 f"{d['type']}() dialog {d['message']!r} was auto-rejected "
                 "(no explicit decision): call browser_dismiss_dialog"
@@ -880,14 +913,14 @@ class CDPSession:
         self.last_caller_task: str | None = None
         # Action window: depth of Tab input methods in flight (`action()`),
         # the session that opened it, and the monotonic end of its grace tail.
-        # `_action_stack` holds one `(sentinel, origin)` per live span so that
+        # `_action_stack` holds one `(sentinel, origin, call)` per live span so that
         # an out-of-order exit (navigate/reload/invoke take no front flock)
         # removes only its own entry, and the current origin is always the
         # topmost live span. `_action_toggled` tracks whether any span in the
         # nesting turned the file-chooser intercept on, so the last span to
         # reach depth 0 re-evaluates it regardless of which span toggled.
         self._action_depth, self._action_origin = 0, None  # type: ignore[assignment]
-        self._action_stack: list[tuple[object, Session | None]] = []
+        self._action_stack: list[tuple[object, Session | None, object | None]] = []
         self._action_toggled, self._action_until = False, 0.0
         # Session that claimed the tab: `open()`, `take()`, a `watch()` pattern
         # (inherited by tabs it auto-attaches), cleared by `release()`.
@@ -960,9 +993,9 @@ class CDPSession:
         # consumed (reset to None) by the next `Page.javascriptDialogOpening`.
         self._dialog_policy: dict | None = None
         # Never cleared, since another actor's receipt may still read it: a
-        # reader takes the entries past its own `DialogMark`. Bounded so a page
-        # alerting in a loop cannot grow it without limit.
-        self._dialog_log: collections.deque[dict] = collections.deque(maxlen=500)
+        # reader takes the entries past its own `DialogMark`. Bounded by
+        # `_log_dialog` so a page alerting in a loop cannot grow it without limit.
+        self._dialog_log: list[dict] = []
 
         # File-chooser handler. Always-on, same reasoning as the dialog
         # handler: `Page.setInterceptFileChooserDialog` is part of
@@ -1112,15 +1145,14 @@ class CDPSession:
         return None
 
     @property
-    def window_origin(self) -> Session | None:
-        """The one session acting on this tab now, None when nobody is or two
-        are. `_action_origin` names the latest span, which under an overlap
-        (navigate/reload/invoke take no front flock) may not be the span whose
-        dialog this is."""
-        origins = [origin for _, origin in self._action_stack]
-        if not origins or any(o is not origins[0] for o in origins):
+    def window_call(self) -> object | None:
+        """The one caller (`current_call`) acting on this tab now, None when
+        nobody is or two are. The topmost span may not be the one whose dialog
+        this is: navigate/reload/invoke take no front flock and can overlap."""
+        calls = [call for _, _, call in self._action_stack]
+        if not calls or any(c != calls[0] for c in calls):
             return None
-        return origins[0]
+        return calls[0]
 
     @property
     def is_inherited_frame(self) -> bool:
@@ -1170,7 +1202,7 @@ class CDPSession:
         )
         origin = tasks.current_origin()
         sentinel = object()
-        self._action_stack.append((sentinel, origin))
+        self._action_stack.append((sentinel, origin, current_call()))
         self._action_depth += 1
         self._action_origin = origin
         if should_toggle:
