@@ -124,10 +124,7 @@ def _raise_on_unresolved_dialog(tab, pre) -> None:
     from .browser.cdp import unresolved_dialog_error, unresolved_filechooser_error
 
     for t in (tab, *pre.iframe_children):
-        exc = unresolved_dialog_error(
-            t._session._dialog_log,
-            pre.dialog_starts.get(t._session.chrome_target_id, 0),
-        )
+        exc = unresolved_dialog_error(t._session._dialog_log, pre.dialog_mark)
         if exc is not None:
             raise exc
         exc = unresolved_filechooser_error(t._session._filechooser_log)
@@ -534,6 +531,7 @@ class BrowserDispatchMixin:
 
     def _bh_open(self, browser, args):
         """Open a new tab at a URL and observe the initial page load."""
+        from .browser.cdp import DialogMark
         from .browser.observe import PreObservation, post_observe
 
         tab = self._run_async(browser.open(args["url"]))
@@ -542,7 +540,9 @@ class BrowserDispatchMixin:
             self._run_async(tab.set_viewport(int(w), int(h)))
         session = self._resolve_session(browser, tab)
         key = tab.target_id
-        pre = PreObservation(iframe_children=[], snapshots={key: 0})
+        # A tab of this call's own making: every dialog so far is its load's.
+        mark = DialogMark(0.0, getattr(_dispatch_session, "current", None))
+        pre = PreObservation(mark, iframe_children=[], snapshots={key: 0})
         return self._run_async(
             post_observe(
                 tab,

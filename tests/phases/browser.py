@@ -3338,15 +3338,21 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
                 body = (
                     "<button onclick=\"r = confirm('top?'); fetch('/slow')\">"
                     "top-confirm</button>"
+                    '<button onclick="n = (window.n || 0) + 1">top-plain</button>'
+                    "<button onclick=\"r = fetch('/slow')\">top-slow</button>"
                     f'<iframe src="http://localhost:{port_box[0]}/nd-mid"></iframe>'
                 )
             elif self.path.startswith("/nd-mid"):
                 body = (
                     "<button onclick=\"r = confirm('mid?')\">mid-confirm</button>"
+                    "<button onclick='r = 2'>mid-plain</button>"
                     f'<iframe src="http://a.localhost:{port_box[0]}/nd-leaf"></iframe>'
                 )
             elif self.path.startswith("/nd-leaf"):
                 body = _NESTED_LEAF
+            elif self.path.split("?")[0] in _NESTS:
+                src = _NESTS[self.path.split("?")[0]].format(port=port_box[0])
+                body = f'<iframe width="700" height="400" src="{src}"></iframe>'
             elif self.path.startswith("/n1"):
                 body = f'n1<iframe src="http://a.localhost:{port_box[0]}/n2"></iframe>'
             elif self.path.startswith("/n2"):
@@ -3497,6 +3503,9 @@ def phase_6_open_attaches_frames(kernel: Kernel) -> None:
         _check_frame_ref_routing(h, base)
         _check_frame_nested_dialogs(h, base)
         _check_frame_dialog_two_sessions(kernel, h, base)
+        _check_frame_dialog_other_session(kernel, h, base)
+        _check_dialog_overlapping_spans(kernel, h, base)
+        _check_dialog_old_after_redial(h, base)
         _check_frame_ref_watched(h, base)
         _check_frame_ref_gate(h, base)
         _check_frame_ref_drag_refused(h, base)
@@ -3909,6 +3918,16 @@ def _check_frame_ref_routing(h: _BridgeHarness, base: str) -> None:
     print("  ✓ frame refs: a drag between frames and a dead ref are refused")
 
 
+# Page path to the frame it holds: `/deep0` puts the leaf three sites deep,
+# `/so-top` puts it in a same-origin frame of an out-of-process one.
+_NESTS = {
+    "/deep0": "http://localhost:{port}/deep1",
+    "/deep1": "http://a.localhost:{port}/deep2",
+    "/deep2": "http://b.localhost:{port}/nd-leaf",
+    "/so-top": "http://localhost:{port}/so-mid",
+    "/so-mid": "/nd-leaf",
+}
+
 _NESTED_LEAF = """<button onclick="r = confirm('leaf?')">leaf-confirm</button>
 <button onclick="r = prompt('leaf name?')">leaf-prompt</button>
 <button onclick="alert('leaf alert'); r = 1">leaf-alert</button>
@@ -3916,15 +3935,20 @@ _NESTED_LEAF = """<button onclick="r = confirm('leaf?')">leaf-confirm</button>
  location.href = '/nd-leaf?next'">leaf-unload</button>"""
 
 
-def _open_nested(h: _BridgeHarness, base: str) -> tuple[str, str, str]:
-    """(page, frame, frame inside the frame) target ids of an `open()` tab on
-    `/nd-top`: three sites, each frame out of process and attached. Granted
+def _open_nested(
+    h: _BridgeHarness,
+    base: str,
+    top: str = "nd-top",
+    wanted: tuple[str, ...] = ("nd-mid", "nd-leaf"),
+) -> tuple[str, ...]:
+    """Target ids of an `open()` tab on the page `top`, then of each frame in
+    `wanted`: every one out of process and attached. Granted
     `loopbackNetwork` first, or Chrome blocks the localhost frames."""
     tid = _open_for_frames(h, f"{base}/plain")
     h.tool(
         "browser_grant_permissions", {"target": tid, "permissions": ["loopbackNetwork"]}
     )
-    h.tool("browser_navigate", {"target": tid, "url": f"{base}/nd-top?{_MARKER}"})
+    h.tool("browser_navigate", {"target": tid, "url": f"{base}/{top}?{_MARKER}"})
     code = (
         "import json\n"
         "print(json.dumps({t.url.split('?')[0].rsplit('/', 1)[-1]: t.target_id"
@@ -3932,21 +3956,35 @@ def _open_nested(h: _BridgeHarness, base: str) -> tuple[str, str, str]:
     )
     frames: dict[str, str] = {}
     deadline = time.monotonic() + 5
-    while {"nd-mid", "nd-leaf"} - frames.keys() and time.monotonic() < deadline:
+    while set(wanted) - frames.keys() and time.monotonic() < deadline:
         frames = json.loads(h.exec(code).strip().splitlines()[-1])
         time.sleep(0.1)
-    assert_true(
-        {"nd-mid", "nd-leaf"} <= frames.keys(), f"both frames are attached ({frames!r})"
-    )
-    return tid, frames["nd-mid"], frames["nd-leaf"]
+    assert_true(set(wanted) <= frames.keys(), f"{wanted} are attached ({frames!r})")
+    return tid, *(frames[name] for name in wanted)
 
 
 def _check_frame_nested_dialogs(h: _BridgeHarness, base: str) -> None:
     """A click on the own target of a frame nested inside an attached
     cross-site frame has its dialogs answered inside the action, as a
     one-level frame's are: confirm() and prompt() reported at once,
-    alert() and beforeunload accepted and carried by the receipt."""
-    tid, _, leaf = _open_nested(h, base)
+    alert() and beforeunload accepted and carried by the receipt. The same
+    three frames deep, and in a same-origin frame of an out-of-process one,
+    where the out-of-process frame is the target."""
+    for top, wanted in (
+        ("nd-top", ("nd-mid", "nd-leaf")),
+        ("deep0", ("deep1", "deep2", "nd-leaf")),
+        ("so-top", ("so-mid",)),
+    ):
+        tid, *_, leaf = _open_nested(h, base, top, wanted)
+        _check_leaf_dialogs(h, leaf, top)
+        h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ frame dialogs: a frame two and three sites deep, and a same-origin")
+    print("    one inside a cross-site one, have their four dialogs answered")
+
+
+def _check_leaf_dialogs(h: _BridgeHarness, leaf: str, where: str) -> None:
+    """Each dialog of `_NESTED_LEAF`, clicked on the target `leaf`, is reported
+    under a second."""
     for label, expect in (
         ("leaf-confirm", "confirm() dialog 'leaf?' was auto-rejected"),
         ("leaf-prompt", "prompt() dialog 'leaf name?' was auto-rejected"),
@@ -3959,11 +3997,9 @@ def _check_frame_nested_dialogs(h: _BridgeHarness, base: str) -> None:
         )
         took = time.monotonic() - t0
         assert_true(
-            expect in text and took < 5,
-            f"{label} answered inside the click ({took:.1f} s, {text[:300]!r})",
+            expect in text and took < 1,
+            f"{where} {label} answered in the click ({took:.1f} s, {text[:300]!r})",
         )
-    h.exec(f"await (await browser.get({tid!r})).close()")
-    print("  ✓ frame dialogs: a frame two sites deep has its four dialogs answered")
 
 
 def _check_frame_dialog_two_sessions(
@@ -4006,6 +4042,117 @@ def _check_frame_dialog_two_sessions(
     other.b.close()
     h.exec(f"await (await browser.get({tid!r})).close()")
     print("  ✓ frame dialogs: two sessions' receipts each carry their own dialog")
+
+
+def _check_frame_dialog_other_session(
+    kernel: Kernel, h: _BridgeHarness, base: str
+) -> None:
+    """A plain click on the page whose receipt still settles is not failed by,
+    and does not report, the `confirm()` another session's click in the frame
+    had rejected meanwhile, whether or not that session clicks again. The
+    other session's own call names it."""
+    other = _BridgeHarness(kernel)
+    tid, mid, _ = _open_nested(h, base)
+    out: list[dict] = []
+    slow = {"target": tid, "selector": "text=top-slow"}
+    for again in (False, True):
+        _js_value(h, tid, "delete window.r")
+        out.clear()
+        page = threading.Thread(
+            target=lambda: out.append(h.tool("browser_click", slow))
+        )
+        page.start()
+        deadline = time.monotonic() + 10
+        while _js_value(other, tid, "typeof r") == "undefined":
+            assert_true(time.monotonic() < deadline, "the page's click landed")
+            time.sleep(0.05)
+        theirs = content_text(
+            other.tool("browser_click", {"target": mid, "selector": "text=mid-confirm"})
+        )
+        if again:
+            other.tool("browser_click", {"target": mid, "selector": "text=mid-plain"})
+        assert_true(page.is_alive(), "the page's receipt was still settling")
+        page.join()
+        assert_true(
+            "confirm() dialog 'mid?' was auto-rejected" in theirs,
+            f"the frame actor's call names its dialog ({theirs[:300]!r})",
+        )
+        text = content_text(out[0])
+        assert_true(
+            text.startswith("clicked") and "mid?" not in text,
+            f"the page actor's click is clean, {again=} ({text[:300]!r})",
+        )
+    other.b.close()
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ frame dialogs: another session's rejected confirm fails no plain click")
+
+
+def _check_dialog_overlapping_spans(
+    kernel: Kernel, h: _BridgeHarness, base: str
+) -> None:
+    """A `confirm()` one session's control opens while a later `invoke` of
+    another session is in flight on the same tab still fails the first call:
+    a dialog two sessions could have opened is read by both."""
+    other = _BridgeHarness(kernel)
+    tid = _open_for_frames(h, f"{base}/plain")
+    controls = """held = 0; asked = 0; sleep = ms => new Promise(r => setTimeout(r, ms));
+window.controls = { describeAll: () => ({}), invoke: async (c, action) => {
+  if (action === 'hold') { held = 1; await sleep(500); return { ok: 1 } }
+  asked = 1; while (!held) await sleep(20);
+  return { ok: confirm('ask?') } } }; 1"""
+    h.tool("browser_js", {"target": tid, "code": controls})
+    out: list[dict] = []
+    ask = {"target": tid, "control": "c", "action": "ask"}
+    asker = threading.Thread(target=lambda: out.append(h.tool("browser_invoke", ask)))
+    asker.start()
+    deadline = time.monotonic() + 10
+    while _js_value(other, tid, "asked") != 1:
+        assert_true(time.monotonic() < deadline, "the first invoke is in flight")
+        time.sleep(0.05)
+    other.tool("browser_invoke", ask | {"action": "hold"})
+    asker.join()
+    text = content_text(out[0])
+    assert_true(
+        "confirm() dialog 'ask?' was auto-rejected" in text,
+        f"the asking call raises under another session's span ({text[:300]!r})",
+    )
+    other.b.close()
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ dialogs: one opened under two sessions' overlapping spans still raises")
+
+
+def _check_dialog_old_after_redial(h: _BridgeHarness, base: str) -> None:
+    """A redial that has the tab out of `_sessions` while a click takes its
+    snapshot does not make the click report a dialog an earlier one had."""
+    tid = _open_for_frames(h, f"{base}/nd-top")
+    old = h.tool("browser_click", {"target": tid, "selector": "text=top-confirm"})
+    assert_true("'top?' was auto-rejected" in content_text(old), "an old dialog")
+    h.exec(f"""import asyncio
+from repld.browser import observe as _o
+_s = (await browser.get({tid!r}))._session; _bs = _s.browser_session
+_page_of = _o._page_of
+async def _redialing(tab):
+    _o._page_of = _page_of
+    page = await _page_of(tab)
+    _bs._ws.transport.abort()
+    while _bs._is_connected(): await asyncio.sleep(0)
+    globals()['_redial'] = asyncio.create_task(_bs._reconnect())
+    while _bs.find_by_target_id(_s.chrome_target_id): await asyncio.sleep(0)
+    return page
+_o._page_of = _redialing
+None""")
+    text = content_text(
+        h.tool("browser_click", {"target": tid, "selector": "text=top-plain"})
+    )
+    ran = h.exec("await _redial\nprint(_o._page_of is _page_of)").strip()
+    assert_eq(ran, "True", "the click ran into the redial")
+    assert_true(
+        text.startswith("clicked") and "'top?'" not in text,
+        f"a click across a redial reports no old dialog ({text[:300]!r})",
+    )
+    assert_eq(_js_value(h, tid, "n"), 1, "and landed once")
+    h.exec(f"await (await browser.get({tid!r})).close()")
+    print("  ✓ dialogs: a click across a redial does not fail on an old dialog")
 
 
 def _check_frame_ref_watched(h: _BridgeHarness, base: str) -> None:
@@ -5702,6 +5849,7 @@ def phase_6_dialog_policy(_kernel: Kernel) -> None:
             self._pin_guard_unload = guard_unload
             self._dialog_policy: dict | None = None
             self._dialog_log: list[dict] = []
+            self.window_origin = None
             self._open_dialog: dict | None = None
             self._dialog_waiters: set = set()
             self.sent: list[dict] = []
@@ -5800,10 +5948,10 @@ def phase_6_dialog_policy(_kernel: Kernel) -> None:
             cdp._dialog_log[-1]["accepted"], True, "closed event fills the answer"
         )
 
-        # Shared tab, no browser handler (headless): only CDP can answer.
+        # Shared tab, no browser handler: only CDP can answer.
         cdp = _Cdp(mode="shared")
         await _handle_dialog(cdp, {"type": "confirm", "message": "Sure?"})  # type: ignore[arg-type]
-        assert_eq(cdp.sent[-1], {"accept": False}, "shared + headless: auto policy")
+        assert_eq(cdp.sent[-1], {"accept": False}, "shared, no handler: auto policy")
 
         # Shared tab, pre-armed: explicit agent intent still answers.
         cdp = _Cdp(mode="shared")

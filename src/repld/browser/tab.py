@@ -28,6 +28,7 @@ from .cdp import (
     CDPSession,
     DialogPendingError,
     _push_tab,
+    mark_dialogs,
     unresolved_dialog_error,
     unresolved_filechooser_error,
 )
@@ -872,10 +873,10 @@ class Tab(TabQueryMixin):
             # choosers arrive on its own session.
             page = front_target._session
             async with page.action(), self._session.action():
-                dialog_start = len(page._dialog_log)
+                mark = mark_dialogs()
                 filechooser_start = len(self._session._filechooser_log)
                 yield
-                exc = unresolved_dialog_error(page._dialog_log, dialog_start)
+                exc = unresolved_dialog_error(page._dialog_log, mark)
                 if exc is not None:
                     raise exc
                 for _ in range(_FILECHOOSER_POLL_ITERS):
@@ -2468,12 +2469,12 @@ class Tab(TabQueryMixin):
     async def navigate(self, url: str) -> None:
         """Navigate to URL, then wait for the ready signal."""
         async with self._session.action():
-            dialog_start = len(self._session._dialog_log)
+            mark = mark_dialogs()
             filechooser_start = len(self._session._filechooser_log)
             await self._exec("Page.navigate", {"url": url})
             await self._wait_ready()
             await self._refresh_target_info()
-            exc = unresolved_dialog_error(self._session._dialog_log, dialog_start)
+            exc = unresolved_dialog_error(self._session._dialog_log, mark)
             if exc is not None:
                 raise exc
             exc = unresolved_filechooser_error(
@@ -2586,7 +2587,7 @@ class Tab(TabQueryMixin):
     async def invoke(self, control: str, action: str, args: dict | None = None) -> dict:
         """Invoke a control action via window.controls.invoke(). Returns InvokeResult."""
         async with self._session.action():
-            dialog_start = len(self._session._dialog_log)
+            mark = mark_dialogs()
             filechooser_start = len(self._session._filechooser_log)
             args_js = json.dumps(args) if args else "{}"
             code = f"window.controls.invoke({json.dumps(control)}, {json.dumps(action)}, {args_js})"
@@ -2594,7 +2595,7 @@ class Tab(TabQueryMixin):
                 "Runtime.evaluate",
                 {"expression": code, "returnByValue": True, "awaitPromise": True},
             )
-            exc = unresolved_dialog_error(self._session._dialog_log, dialog_start)
+            exc = unresolved_dialog_error(self._session._dialog_log, mark)
             if exc is not None:
                 raise exc
             exc = unresolved_filechooser_error(

@@ -20,7 +20,8 @@ import os
 import re
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .. import bg, tasks
 from ..channel import push_channel
@@ -397,11 +398,12 @@ async def _handle_dialog(cdp: CDPSession, params: dict) -> None:
     A dialog outside any agent claim (`taken`, or an action in flight)
     belongs to the human: with no pre-arm and a native dialog UI to show it
     (`hasBrowserHandler`), it is left open and reported by
-    `_record_dialog_closed`. Without a browser handler (headless) nothing
+    `_record_dialog_closed`. Without a browser handler nothing
     could answer it but CDP, so the auto policy applies.
     """
     dialog_type = params.get("type", "")
     message = params.get("message", "")
+    origin = cdp.window_origin
 
     policy = cdp._dialog_policy
     if policy is not None:
@@ -440,6 +442,8 @@ async def _handle_dialog(cdp: CDPSession, params: dict) -> None:
             "message": message,
             "accepted": accept,
             "source": source,
+            "origin": origin,
+            "at": time.monotonic(),
         }
     )
     if source == "auto" and accept and dialog_type in ("alert", "beforeunload"):
@@ -466,6 +470,8 @@ def _leave_dialog_to_human(cdp: CDPSession, dialog_type: str, message: str) -> N
         "message": message,
         "accepted": None,
         "source": "human",
+        "origin": None,
+        "at": time.monotonic(),
     }
     cdp._dialog_log.append(entry)
     cdp._open_dialog = {
@@ -746,20 +752,45 @@ async def _handle_auth(cdp: CDPSession, params: dict) -> None:
         )
 
 
+class DialogMark(NamedTuple):
+    """Which `_dialog_log` entries an action reads: those since `at` that are
+    `origin`'s. A time and not a log length, so it holds for a session that is
+    out of `_sessions` in a redial, and for a log that has dropped entries."""
+
+    at: float
+    origin: Session | None
+
+
+def mark_dialogs() -> DialogMark:
+    """The mark of an action the current caller starts now."""
+    return DialogMark(time.monotonic(), tasks.current_origin())
+
+
+def dialogs_since(dialog_log: Iterable[dict], mark: DialogMark) -> list[dict]:
+    """The entries logged since `mark` that are its caller's or no one session's."""
+    # A copy: `browser_dispatch` reads on the IPC thread while the loop appends,
+    # and a deque raises when it grows under an iteration.
+    return [
+        d
+        for d in list(dialog_log)
+        if d["at"] >= mark.at and (d["origin"] is None or d["origin"] is mark.origin)
+    ]
+
+
 def unresolved_dialog_error(
-    dialog_log: list[dict], start: int = 0
+    dialog_log: Iterable[dict], mark: DialogMark
 ) -> RuntimeError | None:
     """Build the error for an action whose confirm()/prompt() was
-    auto-rejected, or None if `dialog_log[start:]` holds no such entry.
+    auto-rejected, or None if `dialogs_since(dialog_log, mark)` holds no such
+    entry.
 
     Shared by Tab's own action methods and browser_dispatch.py's cross-tab
-    mutation sweep, each passing the log length before its action
-    (`PreObservation.dialog_starts` for the sweep), so only *this* call's
-    dialogs count. Only confirm/prompt raise: accepting one is
+    mutation sweep, each passing the mark it took before its action, so only
+    *this* call's dialogs count. Only confirm/prompt raise: accepting one is
     never a guess (alert has no other option; beforeunload reflects the
     pin's own guard_unload), so neither belongs here.
     """
-    for d in dialog_log[start:]:
+    for d in dialogs_since(dialog_log, mark):
         if d["source"] == "auto" and d["type"] in ("confirm", "prompt"):
             return RuntimeError(
                 f"{d['type']}() dialog {d['message']!r} was auto-rejected "
@@ -928,9 +959,10 @@ class CDPSession:
         # One-shot pre-arm set by `tab.dismiss_dialog()`/`browser_dismiss_dialog`;
         # consumed (reset to None) by the next `Page.javascriptDialogOpening`.
         self._dialog_policy: dict | None = None
-        # Every dialog seen on this session, never cleared: an action or an
-        # observation reads the entries past the length it noted at its start.
-        self._dialog_log: list[dict] = []
+        # Never cleared, since another actor's receipt may still read it: a
+        # reader takes the entries past its own `DialogMark`. Bounded so a page
+        # alerting in a loop cannot grow it without limit.
+        self._dialog_log: collections.deque[dict] = collections.deque(maxlen=500)
 
         # File-chooser handler. Always-on, same reasoning as the dialog
         # handler: `Page.setInterceptFileChooserDialog` is part of
@@ -1078,6 +1110,17 @@ class CDPSession:
         if live_action and self.in_action:
             return a
         return None
+
+    @property
+    def window_origin(self) -> Session | None:
+        """The one session acting on this tab now, None when nobody is or two
+        are. `_action_origin` names the latest span, which under an overlap
+        (navigate/reload/invoke take no front flock) may not be the span whose
+        dialog this is."""
+        origins = [origin for _, origin in self._action_stack]
+        if not origins or any(o is not origins[0] for o in origins):
+            return None
+        return origins[0]
 
     @property
     def is_inherited_frame(self) -> bool:
